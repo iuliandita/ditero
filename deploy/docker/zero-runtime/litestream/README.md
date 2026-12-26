@@ -5,23 +5,23 @@ The Dockerfile rebuilds the exact sources shipped by Zero 1.11.1:
 - Legacy: Rocicorp `v0.3.13-zero.11`, commit `f82952e1b377d94199b0979081a5679dad1e0f3d`.
 - V5: Rocicorp `v0.5.18-zero.16`, commit `f4438c26c2d800fa7f2b952ab7b0e11232c194a9`.
 
-Archive checksums and the Go 1.27.3 toolchain are pinned in the Dockerfile. Each directory contains
+Archive checksums and the Go 1.27.5 toolchain are pinned in the Dockerfile. Each directory contains
 replacement Go module manifests and checksums, generated from that source with:
 
 ```sh
-go get golang.org/x/crypto@v0.57.0 google.golang.org/grpc@v1.83.2
+go get golang.org/x/crypto@v0.60.0 google.golang.org/grpc@v1.83.2
 go get go.opentelemetry.io/otel/sdk@v1.45.0
 # Legacy only:
 go get filippo.io/age@v1.2.1
 # Both variants:
-go get golang.org/x/net@v0.60.0
+go get golang.org/x/net@v0.64.0
 # V5 only:
-go get github.com/klauspost/compress@v1.18.7
+go get github.com/klauspost/compress@v1.20.2
 go mod tidy
 ```
 
 The remaining module upgrades follow those packages' minimum requirements. Builds
-use `-mod=readonly`; no upstream application source is patched. The `-ditero.1`
+use `-mod=readonly`; no upstream application source is patched. The `-ditero.2`
 version suffix identifies the dependency rebuild. Keep both binaries: the legacy
 fork supplies Zero's watermark integration and V5 restores the newer LTX format.
 

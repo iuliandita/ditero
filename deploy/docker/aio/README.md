@@ -14,12 +14,13 @@ optional bundle or include it in the standard release assets.
 Build from the repository root with `deploy/docker/Dockerfile.all-in-one`.
 `ZERO_RUNTIME_IMAGE` must be a qualified Alpine Ditero Zero runtime pinned by
 immutable digest; arbitrary upstream Zero images are not interchangeable. The
-Bun builder and architecture package artifacts retain their existing pins.
+Bun builder is pinned by digest. The architecture package lock pins PostgreSQL
+18.7 and the Alpine packages by version, URL and SHA-256.
 Failed pinned downloads report the artifact filename and HTTP status. The build
 stops before installing that artifact; checksum verification remains required.
 
-`LITESTREAM_IMAGE` is required separately and supplies only
-`/usr/local/bin/litestream` and `/usr/local/bin/litestream-v5`, after the qualified
+`LITESTREAM_IMAGE` is required separately. It supplies both Litestream binaries,
+their matching configuration, and the Zero dependency tree after the qualified
 Zero base assertions. Build the existing Dockerfile's `zero-runtime` target from
 the same checked-out commit for the final image's platform. This supplies current
 backup binaries even when the qualified base predates a security fix. It does not

@@ -2928,7 +2928,12 @@ mod tests {
     #[tokio::test]
     async fn cold_link_restores_only_selected_session_and_waits_for_verification() {
         let mut host = actor(false);
-        let stored = session();
+        let stored = Session {
+            expires_at: chrono::DateTime::from_timestamp_millis((now() + 3_600_000) as i64)
+                .unwrap()
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            ..session()
+        };
         let mut registry = Registry::default();
         registry.selected = Some(stored.origin.clone());
         registry
