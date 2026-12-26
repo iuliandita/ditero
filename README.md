@@ -249,7 +249,7 @@ All configuration is environment-driven. The common variables:
 | `DITERO_TRUSTED_PROXIES` | empty | Comma-separated CIDRs allowed to supply forwarding headers. |
 | `PUBLIC_ZERO_URL` | `http://localhost:4848` | Address browsers dial zero-cache on. Served to the web client at runtime and used for the CSP. |
 | `DITERO_ZERO_SHARD_SCHEMA` | `zero_0` | Schema zero-cache keeps sync bookkeeping in. Both app roles need access to it; see [database roles](docs/runbooks/database-roles.md). |
-| `DITERO_IMAGE_TAG` | `nightly` | Image tag the Compose stack runs. The zero-cache image is that tag plus `-zero`. |
+| `DITERO_IMAGE_TAG` | the release named in the Compose file | Image tag the Compose stack runs. The zero-cache image is that tag plus `-zero`. |
 | `DITERO_REGISTRATION_MODE` | `bootstrap` | `open`, `bootstrap` (first account plus eligible invitations), or `closed` (eligible invitations only). |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | empty | Optional Google sign-in from your own OAuth client; both are required. See [sign-in providers](docs/runbooks/sign-in-providers.md). |
 | `DITERO_OIDC_PROVIDERS`, `MICROSOFT_*`, `GITHUB_*`, `DISCORD_*`, `FACEBOOK_*`, `APPLE_*` | empty | Optional generic OpenID Connect providers (`DITERO_OIDC_<ID>_*`) and Microsoft, GitHub, Discord, Apple and Facebook sign-in; every secret also accepts `_FILE`. See [sign-in providers](docs/runbooks/sign-in-providers.md). |
