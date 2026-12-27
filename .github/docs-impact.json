@@ -12,18 +12,24 @@
 			"note": "Document environment secrets, the Compose release default and the version synchronization command. Prepare beta.5 with Android code 17 and retain prerelease publication limits."
 		},
 		"configuration": {
-			"sourceDigest": "a7b439a5d57845ac446b980f563f20be5333410cdeefa3cc81d487a6573ded20",
-			"docs": ["deploy/helm/ditero/README.md", "deploy/kustomize/README.md"],
-			"note": "Document the beta.5 Compose image default and explicit nightly selection, and align the packaged Helm and Kustomize image examples. The auth and all-in-one URL settings accept HTTP(S) origins without credentials, paths, queries or fragments and normalize trailing slashes. Empty auth settings fall back to the public URL. Other settings retain their meanings."
+			"sourceDigest": "3e3a415ec0947019705b537520036d632e4c6188758134b34732912827bd33cb",
+			"docs": [
+				"deploy/docker/aio/README.md",
+				"deploy/docker/zero-runtime/litestream/README.md"
+			],
+			"note": "Document the pinned PostgreSQL and Alpine packages, the Zero runtime contents supplied by the source build, and the Litestream dependency recipe."
 		},
 		"deployment": {
-			"sourceDigest": "1cfb5f2d1bd3b74e4635548ba0e0c969dd4cc98f5909f6f203bd6ba1735cecbc",
-			"docs": ["deploy/helm/ditero/README.md", "deploy/kustomize/README.md"],
-			"note": "Record the deployed Compose image tag for recovery; the default now follows beta.5, and the packaged Helm and Kustomize guides match their image tags. Image packages, including musl, are pinned. The all-in-one wrapper validates public URLs as origins and normalizes trailing slashes. Remove paths, queries and fragments before upgrading. No image topology, credential format or storage migration changes."
+			"sourceDigest": "382f41f34894306491f59487f563901727dccc4ecad6595f0741459faaf3f5bd",
+			"docs": [
+				"deploy/docker/aio/README.md",
+				"deploy/docker/zero-runtime/litestream/README.md"
+			],
+			"note": "Document the refreshed all-in-one package lock and the Go toolchain and module versions for rebuilding both Litestream backup formats."
 		},
 		"native": {
-			"sourceDigest": "f10b7a1f6b78e982452c03fd61b44d3ffdcf243ab523364b7d2b86f58a195d4c",
-			"noImpact": "Refuse Capacitor file, content and HTTP proxy resources for every WebView request, clear exported Activity task affinity and explicitly exclude native session and push preferences from Android cloud backup and device transfer. Preserve the release-only manifest guard and trusted-server choice of HTTPS sync origin. Source/build checks do not qualify Android runtime behavior. Native sync follows the bundled Zero 1.11.1 client: Android and desktop accept exactly /sync/v53/connect on the configured Zero origin (was v51, so beta.1 native apps never opened a sync socket) and relay inbound binary poke chunks up to 1 MiB to the page as base64, rebuilt as ArrayBuffers; malformed frames end the socket, an oversized frame gives the page one abnormal close before any later frame, and the page still sends text frames only. A pin test reads the installed Zero client and fails when either native path or inbound bound drifts. Grant, session, JWT splicing, refusal fences and canonical HTTPS checks are unchanged; no migration, storage or server change. The shared migration response parser also preserves optional retained-deleted quota details for browser feedback; native request, bridge and ciphertext formats remain compatible. Require a verified current native session before dispatching file, archive export or E2E bridge operations. Restored vault credentials alone cannot authorize them before session.read. Existing offline proof, request-fence recovery, captured ownership and private saved-file permissions remain unchanged. Unit and web checks do not qualify installed native runtime behavior."
+			"sourceDigest": "ce5540cdbe11623488ed62f1d1a57eb0428dbb1b6795ff9c266d00c1e580661e",
+			"noImpact": "The desktop cold-link test creates a session with an expiry one hour after the test starts. Desktop session verification, link delivery and expiry behavior are unchanged."
 		},
 		"authentication": {
 			"sourceDigest": "907c9202fed51d5676bf8a58c73f39412d61bc963971826323c773f9be53f6e0",
