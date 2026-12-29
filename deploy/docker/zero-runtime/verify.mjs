@@ -15,16 +15,8 @@ assert.equal(requireZero("postgres").zeroPatch, 1);
 for (const file of ["/etc/litestream.yml", "/etc/litestream-v5.yml"])
 	assert.ok(existsSync(file), `Missing backup configuration ${file}`);
 assert.equal(requireZero("fastify/package.json").version, "5.12.7");
-const rimrafManifest = requireZero.resolve("rimraf/package.json");
-const requireRimraf = createRequire(realpathSync(rimrafManifest));
-assert.deepEqual(
-	requireRimraf("glob")
-		.globSync("{package.json,pnpm-workspace.yaml}", {
-			cwd: new URL(".", import.meta.url),
-		})
-		.sort(),
-	["package.json", "pnpm-workspace.yaml"],
-);
+const { gcpDetector } = requireZero("@opentelemetry/resource-detector-gcp");
+assert.equal(typeof gcpDetector.detect, "function");
 
 const cloudeventsManifest = requireZero.resolve("cloudevents/package.json");
 const requireCloudEvents = createRequire(realpathSync(cloudeventsManifest));
@@ -129,10 +121,36 @@ if (existsSync(new URL("fastify/package.json", modules))) {
 }
 let fastifyCopies = 0;
 let undiciCopies = 0;
-let braceExpansionCopies = 0;
 let zeroCopies = 0;
 const fastUriVersions = new Set();
+const removedPackages = new Set([
+	"brace-expansion",
+	"glob",
+	"minimatch",
+	"rimraf",
+]);
+const pinnedPackages = new Map([
+	["gaxios", "7.1.4"],
+	["protobufjs", "7.6.6"],
+	["semver", "7.8.6"],
+]);
+const pinnedCopies = new Set();
 for (const path of packagePaths) {
+	if (path.endsWith("/package.json")) {
+		const name = path.split("/").at(-2);
+		assert.ok(
+			!removedPackages.has(name),
+			`Unexpected physical package ${name}`,
+		);
+		if (pinnedPackages.has(name)) {
+			assert.equal(
+				JSON.parse(readFileSync(new URL(path, modules), "utf8")).version,
+				pinnedPackages.get(name),
+				path,
+			);
+			pinnedCopies.add(name);
+		}
+	}
 	if (path.endsWith("/@rocicorp/zero/package.json")) {
 		zeroCopies += 1;
 		assert.equal(
@@ -152,16 +170,6 @@ for (const path of packagePaths) {
 			`Unexpected fast-uri ${version}`,
 		);
 		fastUriVersions.add(version);
-	}
-	if (
-		path === "brace-expansion/package.json" ||
-		path.endsWith("/brace-expansion/package.json")
-	) {
-		braceExpansionCopies += 1;
-		assert.equal(
-			JSON.parse(readFileSync(new URL(path, modules), "utf8")).version,
-			"2.1.7",
-		);
 	}
 	if (
 		path === "fastify/package.json" ||
@@ -192,15 +200,12 @@ assert.deepEqual([...fastUriVersions].sort(), ["3.1.9", "4.2.3"]);
 assert.ok(fastifyCopies > 0, "No physical Fastify package found");
 assert.ok(zeroCopies > 0, "No physical Zero package found");
 assert.ok(undiciCopies > 0, "No physical undici package found");
-assert.ok(
-	braceExpansionCopies > 0,
-	"No physical brace-expansion package found",
-);
+assert.deepEqual(pinnedCopies, new Set(pinnedPackages.keys()));
 
 const Database = requireZero("@rocicorp/zero-sqlite3");
 const db = new Database(":memory:");
 assert.equal(db.prepare("select 1 as value").get().value, 1);
 db.close();
 console.log(
-	`Zero 1.11.1, Fastify 5.12.7, fast-uri 3.1.9/4.2.3 consumers, UUID 11.1.1, brace-expansion 2.1.7, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.1, SQLite ${process.platform}/${process.arch} verified`,
+	`Zero 1.11.1, Fastify 5.12.7, fast-uri 3.1.9/4.2.3 consumers, UUID 11.1.1, Gaxios 7.1.4, protobufjs 7.6.6, semver 7.8.6, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.1, SQLite ${process.platform}/${process.arch} verified`,
 );

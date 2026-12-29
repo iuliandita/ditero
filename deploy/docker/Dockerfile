@@ -54,7 +54,7 @@ RUN tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src
 COPY deploy/docker/zero-runtime/litestream/legacy/go.mod deploy/docker/zero-runtime/litestream/legacy/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=v0.3.13-zero.11-ditero.2 -extldflags '-static'" \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=v0.3.13-zero.11-ditero.3 -extldflags '-static'" \
     -tags osusergo,netgo,sqlite_omit_load_extension -o /out/litestream ./cmd/litestream
 
 FROM litestream-build AS litestream-v5
@@ -63,7 +63,7 @@ RUN tar -xzf /tmp/source.tar.gz --strip-components=1 -C /src
 COPY deploy/docker/zero-runtime/litestream/v5/go.mod deploy/docker/zero-runtime/litestream/v5/go.sum ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg \
-    go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=v0.5.18-zero.16-ditero.2 -extldflags '-static'" \
+    go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=v0.5.18-zero.16-ditero.3 -extldflags '-static'" \
     -tags osusergo,netgo,sqlite_omit_load_extension -o /out/litestream-v5 ./cmd/litestream
 
 FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS zero-runtime

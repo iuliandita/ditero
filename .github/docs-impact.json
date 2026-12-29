@@ -12,20 +12,20 @@
 			"note": "Document environment secrets, the Compose release default and the version synchronization command. Prepare beta.5 with Android code 17 and retain prerelease publication limits."
 		},
 		"configuration": {
-			"sourceDigest": "3e3a415ec0947019705b537520036d632e4c6188758134b34732912827bd33cb",
+			"sourceDigest": "9ef580b591deb17c2b1859b06bb12fcb2eb0b2d7016b057f2d6df9a41d21b47e",
 			"docs": [
 				"deploy/docker/aio/README.md",
 				"deploy/docker/zero-runtime/litestream/README.md"
 			],
-			"note": "Document the pinned PostgreSQL and Alpine packages, the Zero runtime contents supplied by the source build, and the Litestream dependency recipe."
+			"note": "Document the source-built Zero dependency pins and the removal of the Gaxios runtime chain through rimraf, glob and minimatch. The image build verifies the pinned versions and rejects installed copies of the removed packages. The Litestream build guide lists the pinned modules for the legacy and V5 configurations."
 		},
 		"deployment": {
-			"sourceDigest": "382f41f34894306491f59487f563901727dccc4ecad6595f0741459faaf3f5bd",
+			"sourceDigest": "030f0d6961ada6d543c05cc0d8130bdc70d96f2023f0ef25ef01502483fbe9d3",
 			"docs": [
 				"deploy/docker/aio/README.md",
 				"deploy/docker/zero-runtime/litestream/README.md"
 			],
-			"note": "Document the refreshed all-in-one package lock and the Go toolchain and module versions for rebuilding both Litestream backup formats."
+			"note": "Document the Go module pins and new build suffix for both Litestream binaries, alongside the rebuilt Zero dependency tree consumed by the all-in-one image. Keep the existing legacy and V5 restore checks for both formats."
 		},
 		"native": {
 			"sourceDigest": "ce5540cdbe11623488ed62f1d1a57eb0428dbb1b6795ff9c266d00c1e580661e",

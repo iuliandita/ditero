@@ -23,10 +23,14 @@ stops before installing that artifact; checksum verification remains required.
 their matching configuration, and the Zero dependency tree after the qualified
 Zero base assertions. Build the existing Dockerfile's `zero-runtime` target from
 the same checked-out commit for the final image's platform. This supplies current
-backup binaries even when the qualified base predates a security fix. It does not
-replace the base or qualify the resulting image. CI does this for amd64; manual
-publication does it independently for amd64 and arm64. The final bundle still
-requires its strict scan and runtime checks.
+backup binaries even when the qualified base predates a security fix. The
+source-built Zero tree pins semver 7.8.6 and protobufjs 7.6.6. Gaxios 7.1.4
+drops the runtime dependency chain through rimraf, glob and minimatch. The Zero
+build verifies the three installed versions and rejects copies of the removed
+packages, including brace-expansion.
+CI builds this source layer for amd64. Manual publication builds it independently
+for amd64 and arm64. The final bundle still requires its strict scan and runtime
+checks.
 
 The final image defaults to API UID1000. No runtime role switches UID, adds
 capabilities or repairs volume ownership. No supervisor or Docker socket runs

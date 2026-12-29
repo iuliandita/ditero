@@ -10,18 +10,24 @@ replacement Go module manifests and checksums, generated from that source with:
 
 ```sh
 go get golang.org/x/crypto@v0.60.0 google.golang.org/grpc@v1.83.2
-go get go.opentelemetry.io/otel/sdk@v1.45.0
 # Legacy only:
 go get filippo.io/age@v1.2.1
 # Both variants:
-go get golang.org/x/net@v0.64.0
+go get golang.org/x/net@v0.64.0 github.com/go-jose/go-jose/v4@v4.1.6
+go get go.opentelemetry.io/otel@v1.47.0 go.opentelemetry.io/otel/trace@v1.47.0 \
+  go.opentelemetry.io/otel/metric@v1.47.0 go.opentelemetry.io/otel/sdk@v1.47.0 \
+  go.opentelemetry.io/otel/sdk/metric@v1.47.0
+go get github.com/mattn/go-shellwords@v1.0.18 github.com/mattn/go-sqlite3@v1.14.55 \
+  github.com/pierrec/lz4/v4@v4.2.0 github.com/pkg/sftp@v1.13.13
 # V5 only:
-go get github.com/klauspost/compress@v1.20.2
+go get github.com/klauspost/compress@v1.20.2 github.com/mattn/go-isatty@v0.0.24 \
+  golang.org/x/crypto/x509roots/fallback@v0.0.0-20261222204925-9fdfd382df7f
+go mod edit -toolchain=none
 go mod tidy
 ```
 
 The remaining module upgrades follow those packages' minimum requirements. Builds
-use `-mod=readonly`; no upstream application source is patched. The `-ditero.2`
+use `-mod=readonly`; no upstream application source is patched. The `-ditero.3`
 version suffix identifies the dependency rebuild. Keep both binaries: the legacy
 fork supplies Zero's watermark integration and V5 restores the newer LTX format.
 
