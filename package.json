@@ -122,7 +122,7 @@
 		"@hpke/common": "1.10.1",
 		"source-map-js": "1.2.2",
 		"tinypool": "2.1.2",
-		"cross-spawn": "7.1.1",
+		"cross-spawn": "7.1.2",
 		"ws": "8.23.0"
 	},
 	"patchedDependencies": {
