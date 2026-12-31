@@ -12,20 +12,12 @@
 			"note": "Document environment secrets, the Compose release default and the version synchronization command. Prepare beta.5 with Android code 17 and retain prerelease publication limits."
 		},
 		"configuration": {
-			"sourceDigest": "9ef580b591deb17c2b1859b06bb12fcb2eb0b2d7016b057f2d6df9a41d21b47e",
-			"docs": [
-				"deploy/docker/aio/README.md",
-				"deploy/docker/zero-runtime/litestream/README.md"
-			],
-			"note": "Document the source-built Zero dependency pins and the removal of the Gaxios runtime chain through rimraf, glob and minimatch. The image build verifies the pinned versions and rejects installed copies of the removed packages. The Litestream build guide lists the pinned modules for the legacy and V5 configurations."
+			"sourceDigest": "9dbb0eb870a9230fa34a0294b2154ee02e2bcb11043dfefbbd057be9a3b207df",
+			"noImpact": "Refresh pinned Alpine musl packages and patched ws, undici, fastify, fast-uri and cross-spawn versions. Settings, commands, volumes, image layout and the documented build steps are unchanged."
 		},
 		"deployment": {
-			"sourceDigest": "030f0d6961ada6d543c05cc0d8130bdc70d96f2023f0ef25ef01502483fbe9d3",
-			"docs": [
-				"deploy/docker/aio/README.md",
-				"deploy/docker/zero-runtime/litestream/README.md"
-			],
-			"note": "Document the Go module pins and new build suffix for both Litestream binaries, alongside the rebuilt Zero dependency tree consumed by the all-in-one image. Keep the existing legacy and V5 restore checks for both formats."
+			"sourceDigest": "61890c2daa9c94fac3679d4e06552dc1fe551861b07b979945f92a5dcc23a97c",
+			"noImpact": "Refresh pinned Alpine musl packages and patched ws, undici, fastify, fast-uri and cross-spawn versions. Settings, commands, volumes, image layout and the documented build steps are unchanged."
 		},
 		"native": {
 			"sourceDigest": "ce5540cdbe11623488ed62f1d1a57eb0428dbb1b6795ff9c266d00c1e580661e",

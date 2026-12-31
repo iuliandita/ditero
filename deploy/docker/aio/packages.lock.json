@@ -34,16 +34,16 @@
 		{
 			"architecture": "x86_64",
 			"name": "musl",
-			"version": "1.2.6-r3",
-			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/musl-1.2.6-r3.apk",
-			"sha256": "e142255d0fa397f14318996bc10378093dcc069dc3dd1b6818c8f28a789c21da"
+			"version": "1.2.6-r5",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/musl-1.2.6-r5.apk",
+			"sha256": "68a66da8e260dfc2b9e9e79ca7dc27a86761f2ef37ce528691e4f703fd8b004a"
 		},
 		{
 			"architecture": "x86_64",
 			"name": "musl-utils",
-			"version": "1.2.6-r3",
-			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/musl-utils-1.2.6-r3.apk",
-			"sha256": "47263d05842c5e12d01e0369e5b5bea51733323501c00ca21968a5102de137ca"
+			"version": "1.2.6-r5",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/x86_64/musl-utils-1.2.6-r5.apk",
+			"sha256": "d631fd288e7e80895ffa25afc0bd37ee56396c6c4a2cb0235503855f458531d2"
 		},
 		{
 			"architecture": "x86_64",
@@ -230,16 +230,16 @@
 		{
 			"architecture": "aarch64",
 			"name": "musl",
-			"version": "1.2.6-r3",
-			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-1.2.6-r3.apk",
-			"sha256": "2e17864102278d9049c3a56f1bceed9e8cf287065617e579325123443daed8a5"
+			"version": "1.2.6-r5",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-1.2.6-r5.apk",
+			"sha256": "04912da3d3c9e625407deda74692705f3d714eb9ff9bf0d3a051fe3dede515ac"
 		},
 		{
 			"architecture": "aarch64",
 			"name": "musl-utils",
-			"version": "1.2.6-r3",
-			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-utils-1.2.6-r3.apk",
-			"sha256": "bb460bdc009e88989bd5adca8a7c8298c339cba99da11c6196c818e042fbaf49"
+			"version": "1.2.6-r5",
+			"url": "https://dl-cdn.alpinelinux.org/alpine/v3.24/main/aarch64/musl-utils-1.2.6-r5.apk",
+			"sha256": "c64e9e210b0dac440480f9456ff27e59459395eb4107af148dd46cd7df14e03f"
 		},
 		{
 			"architecture": "aarch64",

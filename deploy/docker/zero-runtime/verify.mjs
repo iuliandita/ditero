@@ -14,7 +14,7 @@ const requireZero = createRequire(realpathSync(zeroManifest));
 assert.equal(requireZero("postgres").zeroPatch, 1);
 for (const file of ["/etc/litestream.yml", "/etc/litestream-v5.yml"])
 	assert.ok(existsSync(file), `Missing backup configuration ${file}`);
-assert.equal(requireZero("fastify/package.json").version, "5.12.7");
+assert.equal(requireZero("fastify/package.json").version, "5.12.10");
 const { gcpDetector } = requireZero("@opentelemetry/resource-detector-gcp");
 assert.equal(typeof gcpDetector.detect, "function");
 
@@ -53,7 +53,7 @@ const requireStringifier = createRequire(
 	realpathSync(requireFastify.resolve("fast-json-stringify/package.json")),
 );
 for (const consumer of [requireCompiler, requireStringifier]) {
-	assert.equal(consumer("fast-uri/package.json").version, "4.2.3");
+	assert.equal(consumer("fast-uri/package.json").version, "4.2.4");
 	assert.equal(
 		consumer("fast-uri").resolve(
 			"https://example.test/schemas/root.json",
@@ -166,7 +166,7 @@ for (const path of packagePaths) {
 			readFileSync(new URL(path, modules), "utf8"),
 		).version;
 		assert.ok(
-			["3.1.9", "4.2.3"].includes(version),
+			["3.1.9", "4.2.4"].includes(version),
 			`Unexpected fast-uri ${version}`,
 		);
 		fastUriVersions.add(version);
@@ -178,14 +178,14 @@ for (const path of packagePaths) {
 		fastifyCopies += 1;
 		assert.equal(
 			JSON.parse(readFileSync(new URL(path, modules), "utf8")).version,
-			"5.12.7",
+			"5.12.10",
 		);
 	}
 	if (path === "undici/package.json" || path.endsWith("/undici/package.json")) {
 		undiciCopies += 1;
 		assert.equal(
 			JSON.parse(readFileSync(new URL(path, modules), "utf8")).version,
-			"7.30.1",
+			"7.30.5",
 		);
 	}
 	if (path === "uuid/package.json" || path.endsWith("/uuid/package.json")) {
@@ -196,7 +196,7 @@ for (const path of packagePaths) {
 	}
 }
 
-assert.deepEqual([...fastUriVersions].sort(), ["3.1.9", "4.2.3"]);
+assert.deepEqual([...fastUriVersions].sort(), ["3.1.9", "4.2.4"]);
 assert.ok(fastifyCopies > 0, "No physical Fastify package found");
 assert.ok(zeroCopies > 0, "No physical Zero package found");
 assert.ok(undiciCopies > 0, "No physical undici package found");
@@ -207,5 +207,5 @@ const db = new Database(":memory:");
 assert.equal(db.prepare("select 1 as value").get().value, 1);
 db.close();
 console.log(
-	`Zero 1.11.1, Fastify 5.12.7, fast-uri 3.1.9/4.2.3 consumers, UUID 11.1.1, Gaxios 7.1.4, protobufjs 7.6.6, semver 7.8.6, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.1, SQLite ${process.platform}/${process.arch} verified`,
+	`Zero 1.11.1, Fastify 5.12.10, fast-uri 3.1.9/4.2.4 consumers, UUID 11.1.1, Gaxios 7.1.4, protobufjs 7.6.6, semver 7.8.6, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.5, SQLite ${process.platform}/${process.arch} verified`,
 );

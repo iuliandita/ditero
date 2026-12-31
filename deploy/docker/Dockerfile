@@ -69,7 +69,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS zero-runtime
 RUN apk add --no-cache 'ca-certificates=20261020-r0' 'curl=8.23.0-r0' 'brotli-libs=1.2.1-r0' \
 		'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'zlib=1.4-r0' 'libstdc++=15.2.0-r5' 'readline=8.3.3-r1' \
-		'musl=1.2.6-r3' 'musl-utils=1.2.6-r3' \
+		'musl=1.2.6-r5' 'musl-utils=1.2.6-r5' \
 		'busybox=1.37.0-r35' 'busybox-binsh=1.37.0-r35' 'ssl_client=1.37.0-r35'
 COPY --from=zero-node /usr/local/bin/node /usr/local/bin/node
 COPY --from=litestream-legacy /out/litestream /usr/local/bin/litestream
@@ -108,7 +108,7 @@ ENV DITERO_GIT_SHA=${DITERO_GIT_SHA}
 FROM ${RUNTIME_IMAGE} AS runtime-alpine
 # Bump these pins when Alpine rolls a revision; missing versions fail the build.
 RUN apk add --no-cache 'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'zlib=1.4-r0' \
-		'musl=1.2.5-r13' 'musl-utils=1.2.5-r13' \
+		'musl=1.2.5-r14' 'musl-utils=1.2.5-r14' \
 		'busybox=1.37.0-r24' 'busybox-binsh=1.37.0-r24' 'ssl_client=1.37.0-r24'
 RUN mkdir -p /data/attachments && chown bun:bun /data/attachments
 
