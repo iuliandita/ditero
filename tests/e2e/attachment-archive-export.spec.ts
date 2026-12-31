@@ -24,7 +24,10 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
-import { fetchPortabilityRead } from "./portability-reads.ts";
+import {
+	fetchPortabilityRead,
+	readPortabilityExport,
+} from "./portability-reads.ts";
 
 const ACCOUNT_SECRET = "correct horse battery staple";
 const ARCHIVE_SECRET = "separate fictional archive secret";
@@ -142,14 +145,15 @@ async function seed(page: Page, extras = true, signup = true) {
 		expect((await saved).ok()).toBe(true);
 	}
 	await expect
-		.poll(async () => {
-			const response = await page.request.get(
-				"/api/portability/export?version=2",
-			);
-			expect(response.ok()).toBe(true);
-			const value: PortableExportV2 = await response.json();
-			return value.data.attachments.length;
-		})
+		.poll(
+			async () => {
+				const response = await readPortabilityExport(page, "?version=2");
+				expect(response.ok()).toBe(true);
+				const value: PortableExportV2 = await response.json();
+				return value.data.attachments.length;
+			},
+			{ timeout: 20_000 },
+		)
 		.toBe(extras ? 3 : 1);
 	return { listName, taskName };
 }
@@ -719,14 +723,17 @@ test("archive export: accepted writes wait and closing cancels a real content re
 		hold.release();
 	}
 	await expect
-		.poll(async () => {
-			const r = await page.request.get("/api/portability/export?version=2");
-			expect(r.ok()).toBe(true);
-			const v: PortableExportV2 = await r.json();
-			return v.data.tasks.some(
-				(task) => task.title === "Receipt accepted locally",
-			);
-		})
+		.poll(
+			async () => {
+				const r = await readPortabilityExport(page, "?version=2");
+				expect(r.ok()).toBe(true);
+				const v: PortableExportV2 = await r.json();
+				return v.data.tasks.some(
+					(task) => task.title === "Receipt accepted locally",
+				);
+			},
+			{ timeout: 20_000 },
+		)
 		.toBe(true);
 	let release = () => {};
 	const barrier = new Promise<void>((resolve) => {
@@ -942,7 +949,7 @@ test("archive export: a real shared file without its key is explained and unsele
 		await waitWorkspaceReady(member);
 		await snapshot("after-return");
 		await switchWorkspace(member, "Fictional archive household");
-		const saved = await member.request.get("/api/portability/export?version=2");
+		const saved = await readPortabilityExport(member, "?version=2");
 		expect(saved.ok()).toBe(true);
 		const value: PortableExportV2 = await saved.json();
 		expect(value.data.attachments).toHaveLength(1);
@@ -1038,9 +1045,7 @@ test("archive export: explicit paging preserves selection and refuses a 65th sel
 	await expect
 		.poll(
 			async () => {
-				const response = await page.request.get(
-					"/api/portability/export?version=2",
-				);
+				const response = await readPortabilityExport(page, "?version=2");
 				expect(response.ok()).toBe(true);
 				const value: PortableExportV2 = await response.json();
 				return value.data.attachments.length;

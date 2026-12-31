@@ -10,6 +10,7 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
+import { readPortabilityExport } from "./portability-reads.ts";
 
 const fixture = readFileSync(
 	new URL(
@@ -23,9 +24,7 @@ test("Trello JSON requires exclusion approval and imports plain open cards throu
 }, testInfo) => {
 	await signUp(page, uniqueEmail("trello-import"));
 	await waitWorkspaceReady(page);
-	const original = await (
-		await page.request.get("/api/portability/export")
-	).json();
+	const original = await (await readPortabilityExport(page)).json();
 	await goToSettings(page);
 	const panel = page.getByRole("region", { name: "Plan an import" });
 	await chooseOption(
@@ -101,9 +100,7 @@ test("Trello JSON requires exclusion approval and imports plain open cards throu
 		panel.getByRole("button", { name: "Resume import", exact: true }),
 	).toHaveCount(0);
 	await expect(apply).toHaveCount(0);
-	const imported = await (
-		await page.request.get("/api/portability/export")
-	).json();
+	const imported = await (await readPortabilityExport(page)).json();
 	expect(imported.data.tasks).toHaveLength(4);
 	expect(
 		imported.data.tasks.every(
@@ -159,10 +156,9 @@ test("Trello JSON requires exclusion approval and imports plain open cards throu
 	await expect(panel.getByRole("alert")).toContainText(
 		"Choose New source explicitly",
 	);
-	expect(
-		(await (await page.request.get("/api/portability/export")).json()).data
-			.tasks,
-	).toEqual(imported.data.tasks);
+	expect((await (await readPortabilityExport(page)).json()).data.tasks).toEqual(
+		imported.data.tasks,
+	);
 	await leaveSettings(page);
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await sidebarLists(page)
@@ -231,8 +227,7 @@ test("Trello file replacement resets approval and archived or foreign cards cann
 		buffer: fixture,
 	});
 	await expect(panel.getByTestId("import-provider-policy")).not.toBeChecked();
-	expect(
-		(await (await page.request.get("/api/portability/export")).json()).data
-			.tasks,
-	).toEqual([]);
+	expect((await (await readPortabilityExport(page)).json()).data.tasks).toEqual(
+		[],
+	);
 });

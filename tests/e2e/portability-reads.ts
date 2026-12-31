@@ -24,12 +24,17 @@ async function retryRead(
 	}
 }
 
-export async function readPortabilityExport(page: Page, query = "") {
+// The account's own page reads can hold the one admitted portability read.
+export async function readPortability(page: Page, path: string) {
 	const response = await retryRead((timeout) =>
-		page.request.get(`/api/portability/export${query}`, { timeout }),
+		page.request.get(`/api/portability/${path}`, { timeout }),
 	);
 	expect(response.status()).toBe(200);
 	return response;
+}
+
+export async function readPortabilityExport(page: Page, query = "") {
+	return readPortability(page, `export${query}`);
 }
 
 // Capture a successful read before holding its response for a retirement check.

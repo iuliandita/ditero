@@ -18,7 +18,11 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
-import { fetchPortabilityRead } from "./portability-reads.ts";
+import {
+	fetchPortabilityRead,
+	readPortability,
+	readPortabilityExport,
+} from "./portability-reads.ts";
 
 const ACCOUNT_SECRET = "correct horse battery staple";
 const ARCHIVE_SECRET = "separate fictional migration secret";
@@ -223,9 +227,7 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 		"Import completed.",
 		{ timeout: 20_000 },
 	);
-	const run = await page.request.get(
-		`/api/portability/import/plans/${job.id}/run`,
-	);
+	const run = await readPortability(page, `import/plans/${job.id}/run`);
 	expect(run.ok()).toBe(true);
 	expect((await run.json()).run.state).toBe("completed");
 
@@ -639,7 +641,7 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 		panel.getByRole("button", { name: "Import selected files", exact: true }),
 	).toBeFocused();
 	await leaveSettings(page);
-	const readback = await page.request.get("/api/portability/export?version=2");
+	const readback = await readPortabilityExport(page, "?version=2");
 	expect(readback.ok()).toBe(true);
 	const destination: PortableExportV2 = await readback.json();
 	const row = destination.data.attachments.find(
