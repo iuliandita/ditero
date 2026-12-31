@@ -1,9 +1,11 @@
 // Zero keeps each client schema version in its own IndexedDB database. A new
 // Zero protocol (1.9 to 1.11) or Ditero schema starts an empty one, and edits
 // that never reached the server stay behind in the earlier one: Zero runs
-// without mutation recovery, and its collector drops a database once its
-// clients have been idle for two days. This only reads. It opens databases
-// the browser already lists, so it never creates one, and writes nothing.
+// without mutation recovery. Ditero's Zero patch keeps its collector from
+// dropping them. The running database can hold such edits too: when the server
+// lost or reset its sync state, Zero disables the client group and starts
+// another. This only reads. It opens databases the browser already lists, so it
+// never creates one, and writes nothing.
 // The layout matches Zero's replicache format 7 (1.9 through 1.11): a
 // databases registry, then per database a "client-groups" head whose chunk
 // maps each client group to its local and server-acknowledged mutation IDs.
@@ -17,6 +19,7 @@ type RegistryEntry = {
 	replicacheFormatVersion?: unknown;
 };
 type ClientGroup = {
+	disabled?: boolean;
 	mutationIDs?: Record<string, number>;
 	lastServerAckdMutationIDs?: Record<string, number>;
 };
@@ -31,7 +34,7 @@ export type EarlierEditsScan = {
 export type EarlierEditsScanOptions = {
 	idb?: IDBFactory;
 	// Per IndexedDB request. A blocked open or a frozen tab must not hold the
-	// scan, and the collector may delete the databases a few minutes in.
+	// scan.
 	requestTimeoutMs?: number;
 	// Whole scan, across every database.
 	totalTimeoutMs?: number;
@@ -134,24 +137,27 @@ async function databaseHasPending(
 	idb: IDBFactory,
 	name: string,
 	ms: () => number,
+	disabledOnly: boolean,
 ): Promise<boolean> {
 	const db = await openExisting(idb, name, ms());
 	try {
 		if (!db.objectStoreNames.contains(STORE)) return false;
-		const [head] = await read(db, ["h/client-groups"], ms());
+		// One transaction, or a write in between could delete the chunk.
+		const store = db.transaction(STORE, "readonly").objectStore(STORE);
+		const head = await request(store.get("h/client-groups"), ms());
 		if (typeof head !== "string") return false;
-		const [groups] = await read(db, [`c/${head}/d`], ms());
+		const groups: unknown = await request(store.get(`c/${head}/d`), ms());
 		if (typeof groups !== "object" || groups === null) return false;
 		return Object.values(groups as Record<string, ClientGroup>).some(
-			hasPending,
+			(group) => hasPending(group) && (!disabledOnly || group.disabled),
 		);
 	} finally {
 		db.close();
 	}
 }
 
-// Checks the other databases of this account and storage scope for edits the
-// server never acknowledged. `idbName` is the running Zero's database. Every
+// Checks this account and storage scope for edits the server never acknowledged
+// and the running Zero, whose database is `idbName`, will not send. Every
 // request, the whole scan and the candidate count are bounded; whatever could
 // not be checked sets `incomplete`. `onSnapshot` receives each new state as
 // soon as it is known, so one blocked database never hides another's result.
@@ -208,7 +214,6 @@ export async function scanEarlierUnsyncedEdits(
 	}
 	const candidates = entries.flatMap((entry) =>
 		typeof entry.name === "string" &&
-		entry.name !== idbName &&
 		entry.replicacheName === scope &&
 		entry.replicacheFormatVersion === FORMAT &&
 		listed.has(entry.name)
@@ -219,7 +224,7 @@ export async function scanEarlierUnsyncedEdits(
 	await Promise.all(
 		candidates.slice(0, maxCandidates).map(async (name) => {
 			try {
-				if (await databaseHasPending(idb, name, step)) {
+				if (await databaseHasPending(idb, name, step, name === idbName)) {
 					state.found.push(name);
 					publish();
 				}

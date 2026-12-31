@@ -3,6 +3,7 @@ allowBuilds:
   esbuild: true
   protobufjs: true
 patchedDependencies:
+  '@rocicorp/zero@1.11.1': patches/@rocicorp__zero@1.11.1.patch
   postgres@3.4.7: patches/postgres@3.4.7.patch
 overrides:
   '@grpc/grpc-js': 1.14.7

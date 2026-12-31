@@ -162,7 +162,9 @@ describe("deriveSyncPhase", () => {
 		expect(deriveSyncPhase({ ...failed, rejected: true })).toBe(
 			"storage-failed",
 		);
-		expect(deriveSyncPhase({ ...failed, connection: "error" })).toBe("stopped");
+		expect(deriveSyncPhase({ ...failed, connection: "error" })).toBe(
+			"storage-offline",
+		);
 	});
 
 	it.each([

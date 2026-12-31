@@ -82,7 +82,8 @@ export function deriveSyncPhase({
 		connection === "error" ||
 		connection === "closed"
 	)
-		return "stopped";
+		// "stopped" suggests a reload, which would lose edits kept in memory.
+		return storageFailed ? "storage-offline" : "stopped";
 	// Storage failure must override any wording that promises device durability.
 	if (storageFailed) {
 		if (connection === "needs-auth" && sessionExpired) return "storage-reauth";

@@ -12,6 +12,16 @@ const zeroManifest = new URL(
 assert.equal(JSON.parse(readFileSync(zeroManifest, "utf8")).version, "1.11.1");
 const requireZero = createRequire(realpathSync(zeroManifest));
 assert.equal(requireZero("postgres").zeroPatch, 1);
+assert.match(
+	readFileSync(
+		new URL(
+			"./node_modules/@rocicorp/zero/out/zero-cache/src/services/mutagen/pusher.js",
+			import.meta.url,
+		),
+		"utf8",
+	),
+	/#fanOutResponses\(response, connCtx\)/,
+);
 for (const file of ["/etc/litestream.yml", "/etc/litestream-v5.yml"])
 	assert.ok(existsSync(file), `Missing backup configuration ${file}`);
 assert.equal(requireZero("fastify/package.json").version, "5.12.10");

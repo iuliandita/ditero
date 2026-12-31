@@ -230,3 +230,34 @@ it("closes its connection when another tab upgrades or deletes the database", as
 	expect(await within(500, deleteIsBlocked(earlier))).toBe(false);
 	expect((await scan).incomplete).toBe(true);
 });
+
+it("finds edits while another tab replaces the client groups", async () => {
+	const name = `zero-${randomUUID()}-key`;
+	const earlier = await earlierClient(name, 1);
+	const head = "h/client-groups";
+	const get = IDBObjectStore.prototype.get;
+	let replaced = false;
+	const spy = vi.spyOn(IDBObjectStore.prototype, "get");
+	spy.mockImplementation(function (this: IDBObjectStore, key) {
+		const read = get.call(this, key);
+		if (key !== head || replaced) return read;
+		replaced = true;
+		const store = this.transaction.db
+			.transaction("chunks", "readwrite")
+			.objectStore("chunks");
+		const old = get.call(store, head);
+		old.onsuccess = () => {
+			const chunk = get.call(store, `c/${old.result}/d`);
+			chunk.onsuccess = () => {
+				store.put(chunk.result, "c/new/d");
+				store.put("new", head);
+				store.delete(`c/${old.result}/d`);
+			};
+		};
+		return read;
+	});
+	expect(
+		await findEarlierUnsyncedEdits(makeIDBName(name, "52.current")),
+	).toEqual([earlier]);
+	expect(replaced).toBe(true);
+});
