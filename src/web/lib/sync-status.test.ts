@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createSyncTracker,
 	deriveSyncPhase,
 	OFFLINE_EDIT_WINDOW_MS,
 	refuseUnsavedOfflineEdits,
 	trackMutations,
+	watchQueuedEdits,
 	ZERO_HIDDEN_REASON,
 } from "./sync-status.ts";
 
@@ -334,4 +335,73 @@ it("matches the hidden-tab reason the installed Zero emits", () => {
 		"utf8",
 	);
 	expect(source).toContain(`message: "${ZERO_HIDDEN_REASON}"`);
+});
+
+describe("watchQueuedEdits", () => {
+	afterEach(() => vi.useRealTimers());
+
+	function setup(waiting: number) {
+		vi.useFakeTimers();
+		const state = { waiting, connected: true };
+		const tracker = createSyncTracker();
+		const pendingMutations = vi.fn(async () => state.waiting);
+		const watch = watchQueuedEdits(
+			{ pendingMutations },
+			tracker,
+			() => state.connected,
+		);
+		const pending = () => tracker.getSnapshot().pending;
+		return { state, tracker, pendingMutations, watch, pending };
+	}
+
+	it("counts edits from an earlier page until the server confirms them", async () => {
+		const { state, pendingMutations, watch, pending } = setup(2);
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending()).toBe(2);
+		state.waiting = 0;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(pending()).toBe(0);
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(pendingMutations).toHaveBeenCalledTimes(2);
+	});
+
+	it("does not count this page's own edits twice", async () => {
+		const { state, tracker, watch, pending } = setup(1);
+		const own = mutation();
+		tracker.track(own.handle);
+		state.waiting = 2;
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending()).toBe(2);
+		own.client(ok);
+		own.server(ok);
+		state.waiting = 1;
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(pending()).toBe(1);
+		watch.stop();
+	});
+
+	it("waits for the next connect while offline", async () => {
+		const { state, pendingMutations, watch, pending } = setup(1);
+		state.connected = false;
+		watch.check();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(pending()).toBe(1);
+		expect(pendingMutations).toHaveBeenCalledOnce();
+		state.connected = true;
+		state.waiting = 0;
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending()).toBe(0);
+	});
+
+	it("stops checking once the client is closed", async () => {
+		const { pendingMutations, watch } = setup(1);
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		watch.stop();
+		await vi.advanceTimersByTimeAsync(10_000);
+		expect(pendingMutations).toHaveBeenCalledOnce();
+	});
 });

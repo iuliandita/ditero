@@ -21,6 +21,7 @@ import {
 	refuseUnsavedOfflineEdits,
 	type SyncTracker,
 	trackMutations,
+	watchQueuedEdits,
 } from "./sync-status.ts";
 import { watchZeroAuth } from "./zero-auth.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
@@ -112,6 +113,7 @@ export function AppZeroProvider({
 		let owner: ReturnType<typeof registerZeroClient> | undefined;
 		let stopAuthRefresh: (() => void) | undefined;
 		let stopConnectionWatch: (() => void) | undefined;
+		let stopQueueWatch: (() => void) | undefined;
 		let stopExportWatch: (() => void) | undefined;
 		let exportBoundary: ReturnType<typeof createExportBoundary> | undefined;
 		let cancelled = false;
@@ -142,6 +144,7 @@ export function AppZeroProvider({
 						() => {
 							stopAuthRefresh?.();
 							stopConnectionWatch?.();
+							stopQueueWatch?.();
 							stopExportWatch?.();
 							exportBoundary?.dispose();
 						},
@@ -187,8 +190,18 @@ export function AppZeroProvider({
 						window.removeEventListener("storage", refreshExport);
 						window.removeEventListener("offline", refreshExport);
 					};
+					const queue = watchQueuedEdits(
+						instance,
+						tracker,
+						() => instance.connection.state.current.name === "connected",
+					);
+					queue.check();
+					stopQueueWatch = queue.stop;
 					stopConnectionWatch = instance.connection.state.subscribe((state) => {
-						if (state.name === "connected") tracker.connected();
+						if (state.name === "connected") {
+							tracker.connected();
+							queue.check();
+						}
 						boundary.connectionChanged();
 					});
 					stopAuthRefresh = watchZeroAuth(
