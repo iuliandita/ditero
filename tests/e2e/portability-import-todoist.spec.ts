@@ -9,6 +9,7 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
+import { readPortabilityExport } from "./portability-reads.ts";
 
 const fixture = readFileSync(
 	new URL(
@@ -21,9 +22,7 @@ test("Todoist snapshot requires open-copy approval, resets changed input, preser
 }) => {
 	await signUp(page, uniqueEmail("todoist-snapshot"));
 	await waitWorkspaceReady(page);
-	const original = await (
-		await page.request.get("/api/portability/export")
-	).json();
+	const original = await (await readPortabilityExport(page)).json();
 	await goToSettings(page);
 	const panel = page.getByRole("region", { name: "Plan an import" });
 	await chooseOption(
@@ -121,9 +120,7 @@ test("Todoist snapshot requires open-copy approval, resets changed input, preser
 	await expect(panel.getByTestId("import-apply-status")).toContainText(
 		"completed",
 	);
-	const imported = await (
-		await page.request.get("/api/portability/export")
-	).json();
+	const imported = await (await readPortabilityExport(page)).json();
 	expect(imported.data.tasks).toHaveLength(3);
 	expect(
 		imported.data.tasks.every(
@@ -161,10 +158,9 @@ test("Todoist snapshot requires open-copy approval, resets changed input, preser
 	await expect(panel.getByRole("alert")).toContainText(
 		"Choose New source explicitly",
 	);
-	expect(
-		(await (await page.request.get("/api/portability/export")).json()).data
-			.tasks,
-	).toEqual(imported.data.tasks);
+	expect((await (await readPortabilityExport(page)).json()).data.tasks).toEqual(
+		imported.data.tasks,
+	);
 	await chooseOption(page, panel.getByTestId("import-source"), "New source");
 	await panel.getByLabel("Source label").fill("Separate snapshot");
 	await expect(policy).not.toBeChecked();

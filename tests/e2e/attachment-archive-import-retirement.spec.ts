@@ -10,7 +10,11 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
-import { fetchPortabilityRead } from "./portability-reads.ts";
+import {
+	fetchPortabilityRead,
+	readPortability,
+	readPortabilityExport,
+} from "./portability-reads.ts";
 
 const ACCOUNT_SECRET = "correct horse battery staple";
 const ARCHIVE_SECRET = "separate fictional migration secret";
@@ -315,9 +319,7 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 		"Import completed.",
 		{ timeout: 20_000 },
 	);
-	const run = await page.request.get(
-		`/api/portability/import/plans/${job.id}/run`,
-	);
+	const run = await readPortability(page, `import/plans/${job.id}/run`);
 	expect(run.ok()).toBe(true);
 	expect((await run.json()).run.state).toBe("completed");
 
@@ -411,9 +413,7 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 	expect(await absentAfter.json()).toMatchObject({
 		code: "migration-not-found",
 	});
-	const aliveResponse = await page.request.get(
-		"/api/portability/export?version=2",
-	);
+	const aliveResponse = await readPortabilityExport(page, "?version=2");
 	expect(aliveResponse.ok()).toBe(true);
 	const alive: PortableExportV2 = await aliveResponse.json();
 	expect(alive.data.attachments.some((row) => row.id === source.id)).toBe(true);
@@ -520,8 +520,9 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 		m.archive_import_uncertain(),
 	);
 	expect(interruptedTarget).toMatch(/^migration_/);
-	const retainedBefore = await page.request.get(
-		`/api/portability/import/plans/${job.id}/attachment-migrations?ordinal=${parent.ordinal}`,
+	const retainedBefore = await readPortability(
+		page,
+		`import/plans/${job.id}/attachment-migrations?ordinal=${parent.ordinal}`,
 	);
 	expect(retainedBefore.ok()).toBe(true);
 	const previous = await retainedBefore.json();
@@ -629,8 +630,9 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 	});
 	expect(recoveryRequest.prepared.id).not.toBe(interruptedTarget);
 	expect(repeatedContentApplies).toEqual([]);
-	const retainedAfter = await page.request.get(
-		`/api/portability/import/plans/${job.id}/attachment-migrations?ordinal=${parent.ordinal}`,
+	const retainedAfter = await readPortability(
+		page,
+		`import/plans/${job.id}/attachment-migrations?ordinal=${parent.ordinal}`,
 	);
 	expect(retainedAfter.ok()).toBe(true);
 	const completed = await retainedAfter.json();
@@ -641,9 +643,7 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 		committed: true,
 		destinationParent: parent.destinationParent,
 	});
-	const afterRecoveryExport = await page.request.get(
-		"/api/portability/export?version=2",
-	);
+	const afterRecoveryExport = await readPortabilityExport(page, "?version=2");
 	expect(afterRecoveryExport.ok()).toBe(true);
 	const afterRecovery: PortableExportV2 = await afterRecoveryExport.json();
 	expect(

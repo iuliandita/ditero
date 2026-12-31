@@ -8,6 +8,7 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
+import { readPortabilityExport } from "./portability-reads.ts";
 
 const ACCOUNT_SECRET = "correct horse battery staple";
 const deriveTimeout = 30_000;
@@ -37,7 +38,7 @@ async function capture(page: Page, name: string) {
 }
 
 async function exported(page: Page): Promise<PortableExportV2> {
-	const response = await page.request.get("/api/portability/export?version=2");
+	const response = await readPortabilityExport(page, "?version=2");
 	expect(response.ok()).toBe(true);
 	return await response.json();
 }
