@@ -335,3 +335,65 @@ test("a row announces its title once, with labeled subtask progress and priority
 
 	await expectNoSeriousA11y(page, "list rows");
 });
+
+// #1276: the phone list mounts the composer in a different place when the list
+// fills or empties, so focus and the caret have to follow it.
+test("the phone composer keeps focus and caret when it moves", async ({
+	browser,
+}) => {
+	const { ctx, page } = await phone(browser);
+	const field = page.getByTestId("new-task");
+	const empty = page.getByTestId("list-empty");
+	await expect(empty).toBeVisible();
+
+	// Adding the first task fills the list.
+	await field.fill("Bread");
+	await field.press("Enter");
+	await expect(empty).toHaveCount(0);
+	await expect(field).toBeFocused();
+
+	// The same move caused from elsewhere, with a half-typed draft.
+	const other = await ctx.newPage();
+	await other.setViewportSize({ width: 1280, height: 800 });
+	await other.goto("/");
+	await waitWorkspaceReady(other);
+	await sidebarLists(other)
+		.getByRole("button", { name: "Errands", exact: true })
+		.click();
+	const checkbox = other.getByRole("checkbox", { name: "Bread", exact: true });
+	await expect(checkbox).toBeVisible({ timeout: 15000 });
+	const remove = async (title: string) => {
+		await rowOf(other, title).getByTestId("row-actions").focus();
+		await other.keyboard.press("Enter");
+		await other.getByRole("menuitem", { name: "Delete" }).click();
+		await other
+			.getByRole("alertdialog")
+			.getByRole("button", { name: "Delete", exact: true })
+			.click();
+	};
+
+	await page.bringToFront();
+	await field.fill("Oat milk");
+	await field.evaluate((el: HTMLInputElement) => el.setSelectionRange(1, 3));
+	await other.bringToFront();
+	await remove("Bread");
+	await page.bringToFront();
+	await expect(empty).toBeVisible({ timeout: 15000 });
+	await expect(field).toBeFocused();
+	await expect(field).toHaveValue("Oat milk");
+	expect(
+		await field.evaluate((el: HTMLInputElement) => [
+			el.selectionStart,
+			el.selectionEnd,
+		]),
+	).toEqual([1, 3]);
+
+	// A composer that was not focused does not take focus when it moves.
+	await field.blur();
+	await other.bringToFront();
+	await inlineAdd(other, "Eggs");
+	await page.bringToFront();
+	await expect(empty).toHaveCount(0, { timeout: 15000 });
+	await expect(field).not.toBeFocused();
+	await ctx.close();
+});

@@ -2,9 +2,8 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "d736ce38c7e4d528ed9a3421223b180684ee55ecdee61cbe51091850e5c74e26",
-			"docs": ["docs/security.md"],
-			"note": "Preserve Arabic dir=auto on typed text and rendered notes/comments, isolation of names/titles/chips inside translations, and increased link underline offset. Existing behavior, permissions, data and keyboard shortcuts stay unchanged. All six locales explain retained deleted attachment quota and restore windows; writable uploaders retain own-file deletion. Member avatars reject foreign URLs and use initials. Browser refresh rejects absent or mismatched token subjects and requires sign-in without reconnecting another account. Invitation, managed-account, assignment-invitation and mention-invitation dialogs show localized 5xx fallbacks; intended 4xx handling is unchanged. HTTP logs retain only correlation ID, class and SQLSTATE; body limits preserve offline sync and signed callbacks. Import source/status reads retry temporary admission refusals twice within 15 seconds, honor short Retry-After and cancel on teardown; persistent failures retain explicit recovery. Apply mutations and three-global/one-account admission stay unchanged. Email setup distinguishes recipient confirmation, SMTP, public URL and mail capacity. Every enabled unconfirmed email channel warns, even with working alternatives. Queued unconfirmed mail is discarded; exhausted capacity defers without spending attempts. Typography guidance stays applicable. Invite previews mask addresses and carry matching tokens into registration. Mailbox confirmation is verify-only, supports same-account sign-in and directs browser/native invitees back to the original tab before joining; reload never exposes Join. All six locales explain this continuation. Account mailbox proof and notification channel acknowledgement remain separate."
+			"sourceDigest": "b30f2fea8f950a36f3234fb945926c359fa3b6ed278f596d51eeb54ce45847b5",
+			"noImpact": "Names inside translated text use the shared bidi helper, and the phone list composer keeps focus and caret when the layout moves it. No setting, permission, stored data or documented behavior changes."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
