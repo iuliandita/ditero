@@ -123,7 +123,7 @@
 		"source-map-js": "1.2.2",
 		"tinypool": "2.1.2",
 		"cross-spawn": "7.1.1",
-		"ws": "8.23.0"
+		"ws": "8.23.4"
 	},
 	"patchedDependencies": {
 		"rrule@2.8.1": "patches/rrule@2.8.1.patch",
