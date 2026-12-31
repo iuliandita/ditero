@@ -606,6 +606,21 @@ describe("allocatePorts", () => {
 		expect(checked).toBe(true);
 		expect(events.filter((event) => event.startsWith("close"))).toHaveLength(3);
 	});
+	test("binds a requested fixed port and fails when it is taken", async () => {
+		const blocker = createServer();
+		await new Promise<void>((resolve) =>
+			blocker.listen(0, "127.0.0.1", resolve),
+		);
+		const { port } = blocker.address() as { port: number };
+		const fixed = [{ name: "api", host: "127.0.0.1", port }] as const;
+		await expect(allocatePorts(fixed, bindEphemeral)).rejects.toThrow(
+			"EADDRINUSE",
+		);
+		await new Promise((resolve) => blocker.close(resolve));
+		await expect(allocatePorts(fixed, bindEphemeral)).resolves.toEqual({
+			api: port,
+		});
+	});
 	test("releases reservations when container startup fails", async () => {
 		const { bind, events } = fakeBinder([41000, 41001, 41002]);
 		await expect(
