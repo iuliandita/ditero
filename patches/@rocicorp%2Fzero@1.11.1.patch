@@ -116,18 +116,9 @@ index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d8
   * It is a `cannot-open` storage failure, or `full` when the browser says so
   * (WebKit's IndexedDB is SQLite underneath and reports `database or disk is
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..32ea91b 100644
+index 0732d55..170ca7c 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
-@@ -16,7 +16,7 @@ import { DEFAULT_HEAD_NAME, baseSnapshotFromHash, isLocalMetaDD31 } from "./db/c
- import { readFromDefaultHead } from "./db/read.js";
- import { newWriteLocal } from "./db/write.js";
- import { withRead, withWrite, withWriteNoImplicitCommit } from "./with-transactions.js";
--import { disableClientGroup } from "./persist/client-groups.js";
-+import { clientGroupHasPendingMutations, disableClientGroup, getClientGroups } from "./persist/client-groups.js";
- import { makeClientID } from "./persist/make-client-id.js";
- import { ClientStateNotFoundError, hasClientState, initClientV6 } from "./persist/clients.js";
- import { getKVStoreProvider } from "./get-kv-store-provider.js";
 @@ -172,6 +172,10 @@ var ReplicacheImpl = class {
  	#idbDatabases;
  	#lc;
@@ -269,25 +260,29 @@ index 0732d55..32ea91b 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -961,6 +1007,17 @@ var ReplicacheImpl = class {
+@@ -961,6 +1007,21 @@ var ReplicacheImpl = class {
  		this.isClientGroupDisabled = true;
  		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
  	}
 +	/**
-+	* For a caller about to drop this database: if any client group in it still
-+	* has unsent mutations, disables the current group instead and returns true.
++	* Disables a client group the server refused, saving its mutations first.
++	* Returns false if some could not be saved. This instance then holds the only
++	* copy, so the caller must not reload.
 +	*/
-+	async keepPendingMutations() {
-+		await this.persist().catch((e) => this.#lc.error?.("Persisting before a reset failed", e));
-+		const clientGroups = await withRead(this.perdag, getClientGroups);
-+		if (![...clientGroups.values()].some(clientGroupHasPendingMutations)) return false;
-+		await this.disableClientGroup();
-+		return true;
++	async retireClientGroup() {
++		try {
++			await this.disableClientGroup();
++			await this.persist();
++			if (!this.#storageFailure) return true;
++		} catch (e) {
++			this.#lc.error?.("Saving a refused client group failed", e);
++		}
++		return (await this.experimentalPendingMutations()).length === 0;
 +	}
  	#fireOnUpdateNeeded(reason) {
  		this.#lc.debug?.(`Update needed, reason: ${reason}`);
  		this.onUpdateNeeded?.(reason);
-@@ -1076,8 +1133,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1137,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -300,7 +295,7 @@ index 0732d55..32ea91b 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1206,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1210,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -354,9 +349,18 @@ index 3e3090d3fcaee6af14801d1e915b56a9d978f646..69d526fab1ce2918e919117ebc974792
  		case AbruptClose:
  		case CleanClose:
 diff --git a/out/zero-client/src/client/zero.js b/out/zero-client/src/client/zero.js
-index a1fec24..29d563e 100644
+index a1fec24..efef9b0 100644
 --- a/out/zero-client/src/client/zero.js
 +++ b/out/zero-client/src/client/zero.js
+@@ -4,7 +4,7 @@ import { AbortError } from "../../../shared/src/abort-error.js";
+ import { sleep, sleepWithAbort } from "../../../shared/src/sleep.js";
+ import { parse } from "../../../shared/src/valita.js";
+ import "../../../replicache/src/deleted-clients.js";
+-import { dropDatabase, dropMatchingDatabases } from "../../../replicache/src/persist/collect-idb-databases.js";
++import { dropMatchingDatabases } from "../../../replicache/src/persist/collect-idb-databases.js";
+ import { must } from "../../../shared/src/must.js";
+ import { clientToServer } from "../../../zero-schema/src/name-mapper.js";
+ import { h64 } from "../../../shared/src/hash.js";
 @@ -212,6 +212,8 @@ var Zero = class Zero {
  	#socketResolver = resolver();
  	#connectionReadyResolver = connectionReadyResolver();
@@ -437,19 +441,55 @@ index a1fec24..29d563e 100644
  		}
  	}
  	#onMessage = (e) => {
-@@ -831,8 +849,10 @@ var Zero = class Zero {
- 			await this.#rep.disableClientGroup();
- 			this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message));
+@@ -785,8 +803,7 @@ var Zero = class Zero {
+ 					message: "A WebSocket message exceeded the server message size limit. This is usually caused by a mutation's args containing a large value such as a base64-encoded image. Consider uploading large files to object storage and storing only the URL in Zero." + recentMessagesInfo
+ 				});
+ 				this.#disconnect(lc, messageTooLargeError);
+-				await this.#rep.disableClientGroup();
+-				this.#onClientStateNotFound(InvalidMessage, messageTooLargeError.message);
++				if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(InvalidMessage, messageTooLargeError.message);
+ 			} else {
+ 				const closeError = new ClientError(wasClean ? {
+ 					kind: CleanClose,
+@@ -822,18 +839,18 @@ var Zero = class Zero {
+ 			message
+ 		});
+ 		else if (kind === "SchemaVersionNotSupported") {
+-			await this.#rep.disableClientGroup();
+-			this.#onUpdateNeeded({
++			if (await this.#rep.retireClientGroup()) this.#onUpdateNeeded({
+ 				type: "SchemaVersionNotSupported",
+ 				message
+ 			});
+ 		} else if (kind === "ClientNotFound") {
+-			await this.#rep.disableClientGroup();
+-			this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message));
++			if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message));
  		} else if (kind === "InvalidConnectionRequestLastMutationID" || kind === "InvalidConnectionRequestBaseCookie") {
 -			await Promise.all([this.#rep.stopPersist(), this.#rep.stopRefresh()]);
 -			await dropDatabase(this.#rep.idbName, { kvStore: this.#kvStore });
-+			if (!await this.#rep.keepPendingMutations()) {
-+				await Promise.all([this.#rep.stopPersist(), this.#rep.stopRefresh()]);
-+				await dropDatabase(this.#rep.idbName, { kvStore: this.#kvStore });
-+			}
- 			this.#onClientStateNotFound(kind, serverAheadReloadReason);
+-			this.#onClientStateNotFound(kind, serverAheadReloadReason);
++			/**
++			* The database stays: other tabs may hold mutations they have not saved
++			* yet. Garbage collection removes the group once nothing needs it.
++			*/
++			if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(kind, serverAheadReloadReason);
  		}
  	}
+ 	async #handleConnectedMessage(lc, connectedMessage) {
+@@ -1221,7 +1238,11 @@ var Zero = class Zero {
+ 							throwIfConnectionError(visibilityResult.result);
+ 							break;
+ 						}
+-						if (reloadScheduled()) break;
++						if (reloadScheduled()) {
++							/** Without a pause this loop starves the reload's own timer. */
++							await sleep(100);
++							break;
++						}
+ 						const ready = this.#connectionReadyResolver;
+ 						assert(this.#currentConnectAttempt === void 0, "Connection attempt already active");
+ 						const attempt = {
 diff --git a/out/zero-client/src/client/zero.d.ts b/out/zero-client/src/client/zero.d.ts
 index 4a4cb9d633eeb7949d7ad8831de139b00fa939a6..2d9002c4ad13c312baaebd78cd2db03d144a92b1 100644
 --- a/out/zero-client/src/client/zero.d.ts
@@ -545,7 +585,7 @@ index 45c683a..a4ad972 100644
  		for (const [, client] of clients) if (now - client.heartbeatTimestampMs < maxAge) return [false];
  		const deletedClients = [...await getDeletedClients(read)];
 diff --git a/out/zero-cache/src/services/mutagen/pusher.js b/out/zero-cache/src/services/mutagen/pusher.js
-index ba51ea2..7d7a404 100644
+index ba51ea2..09c2d6c 100644
 --- a/out/zero-cache/src/services/mutagen/pusher.js
 +++ b/out/zero-cache/src/services/mutagen/pusher.js
 @@ -205,7 +205,7 @@ var PushWorker = class {
@@ -557,7 +597,7 @@ index ba51ea2..7d7a404 100644
  			}
  			if (terminate) break;
  		}
-@@ -215,11 +215,16 @@ var PushWorker = class {
+@@ -215,11 +215,17 @@ var PushWorker = class {
  	* 2. If the push succeeds, we look for any mutation failure that should cause the connection to terminate
  	*  and terminate the connection for those clients.
  	*/
@@ -565,13 +605,14 @@ index ba51ea2..7d7a404 100644
 +	#fanOutResponses(response, connCtx) {
 +		// A push can carry only mutations that a closed tab left behind. The
 +		// socket that sent them must hear of a failure, or it never retries.
++		// Out-of-order ones would fail every retry, so they must not stop it.
 +		const current = this.#clients.get(connCtx.clientID);
 +		const sender = current?.wsID === connCtx.wsID ? current : void 0;
  		const connectionTerminations = [];
  		if ("kind" in response && response.kind === "PushFailed" || "error" in response) {
  			this.#lc.warn?.("The server behind ZERO_MUTATE_URL returned a push error.", response);
  			const groupedMutationIDs = groupBy(response.mutationIDs ?? [], (m) => m.clientID);
-+			if (sender && !groupedMutationIDs.has(connCtx.clientID)) groupedMutationIDs.set(connCtx.clientID, response.mutationIDs ?? []);
++			if (sender && response.reason !== OutOfOrderMutation && !groupedMutationIDs.has(connCtx.clientID)) groupedMutationIDs.set(connCtx.clientID, response.mutationIDs ?? []);
  			for (const [clientID, mutationIDs] of groupedMutationIDs) {
  				const client = this.#clients.get(clientID);
  				if (!client) continue;

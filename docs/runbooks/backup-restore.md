@@ -335,8 +335,11 @@ verify delivery. Restoring a pre-upgrade backup discards later changes.
 Edits made offline live only on the device until it reconnects. No server backup
 contains them, so ask people to open Ditero online before a planned upgrade.
 
-After an upgrade, a device that still holds unsent edits sends them on its next
-connection, as long as the synced schema is unchanged. An edit the new server no
+After an upgrade, a device that still holds unsent edits sends them the next
+time Ditero opens online, as long as the synced schema is unchanged; edits left
+in several places go out over several starts. Upgrade the app and Zero images
+together: an older Zero image does not retry such an edit after a server error
+until the page reconnects. An edit the new server no
 longer accepts is refused, not applied. If the schema changed, the edits stay in
 the browser's previous local database and Ditero shows a notice; this version
 cannot send them. The database is kept until they are sent or the site data is

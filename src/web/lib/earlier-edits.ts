@@ -142,9 +142,11 @@ async function databaseHasPending(
 	const db = await openExisting(idb, name, ms());
 	try {
 		if (!db.objectStoreNames.contains(STORE)) return false;
-		const [head] = await read(db, ["h/client-groups"], ms());
+		// One transaction, or a write in between could delete the chunk.
+		const store = db.transaction(STORE, "readonly").objectStore(STORE);
+		const head = await request(store.get("h/client-groups"), ms());
 		if (typeof head !== "string") return false;
-		const [groups] = await read(db, [`c/${head}/d`], ms());
+		const groups: unknown = await request(store.get(`c/${head}/d`), ms());
 		if (typeof groups !== "object" || groups === null) return false;
 		return Object.values(groups as Record<string, ClientGroup>).some(
 			(group) => hasPending(group) && (!disabledOnly || group.disabled),

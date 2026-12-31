@@ -30,6 +30,7 @@ import {
 	withWrite,
 } from "../../../node_modules/@rocicorp/zero/out/replicache/src/with-transactions.js";
 import { PusherService } from "../../../node_modules/@rocicorp/zero/out/zero-cache/src/services/mutagen/pusher.js";
+import { reloadScheduled } from "../../../node_modules/@rocicorp/zero/out/zero-client/src/client/reload-error-handler.js";
 import { findEarlierUnsyncedEdits } from "./earlier-edits.ts";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -174,37 +175,56 @@ it("removes an abandoned client group only once its edits are confirmed", async 
 	expect((await collect()).size).toBe(0);
 });
 
-// The server's answer to a client whose sync state it lost or restored.
-async function resetByServer(userID: string, kind: string): Promise<string> {
-	class RefusingSocket extends EventTarget {
-		readyState = 1;
-		constructor() {
-			super();
-			setTimeout(() => {
-				const data = JSON.stringify(["error", { kind, message: "reset" }]);
-				this.dispatchEvent(Object.assign(new Event("message"), { data }));
-			});
-		}
-		send() {}
-		close() {}
-	}
-	vi.stubGlobal("WebSocket", RefusingSocket);
-	let reset!: () => void;
-	const done = new Promise<void>((resolve) => {
-		reset = resolve;
+// Connects to a server that lost or restored its sync state. `refuse` sends its
+// answer; `reset` resolves when Zero asks for a reload.
+function openRefused(userID: string) {
+	let socket!: EventTarget;
+	let opened!: () => void;
+	const connecting = new Promise<void>((resolve) => {
+		opened = resolve;
+	});
+	vi.stubGlobal(
+		"WebSocket",
+		class extends EventTarget {
+			readyState = 1;
+			constructor() {
+				super();
+				socket = this;
+				setTimeout(opened);
+			}
+			send() {}
+			close() {}
+		},
+	);
+	let onClientStateNotFound!: () => void;
+	const reset = new Promise<void>((resolve) => {
+		onClientStateNotFound = resolve;
 	});
 	const zero = openClient(userID, before, {
 		cacheURL: "http://localhost:4848",
-		logLevel: "error",
 		logSink: { log: () => {} },
-		onClientStateNotFound: reset,
+		onClientStateNotFound,
 	});
-	await done;
-	// Closing fails once the database is gone; the app reloads instead.
-	await zero.close().catch(() => {});
-	vi.unstubAllGlobals();
-	return zero.idbName;
+	return {
+		zero,
+		reset,
+		async refuse(kind: string, body: object = {}) {
+			await connecting;
+			const data = JSON.stringify([
+				"error",
+				{ kind, origin: "zeroCache", message: "reset", ...body },
+			]);
+			socket.dispatchEvent(Object.assign(new Event("message"), { data }));
+		},
+	};
 }
+
+const addItem = (zero: ReturnType<typeof openClient>) =>
+	zero.mutate(
+		(before.item.add as unknown as (args: object) => unknown)({
+			id: randomUUID(),
+		}),
+	).client;
 
 it.each([
 	"InvalidConnectionRequestBaseCookie",
@@ -212,29 +232,69 @@ it.each([
 	"ClientNotFound",
 ])("keeps and reports unsent edits when the server answers %s", async (kind) => {
 	const userID = randomUUID();
-	const name = await closeWithUnsentEdit(userID);
-	expect(await findEarlierUnsyncedEdits(name)).toEqual([]);
-	expect(await resetByServer(userID, kind)).toBe(name);
+	const { zero, reset, refuse } = openRefused(userID);
+	const name = zero.idbName;
+	// Accepted, but not saved to disk yet.
+	await addItem(zero);
+	await refuse(kind);
+	await reset;
 
+	// A reload does not close the client first.
 	const next = openClient(userID);
+	expect(next.idbName).toBe(name);
 	expect(await next.pendingMutations()).toBe(0);
 	expect(await findEarlierUnsyncedEdits(name)).toEqual([name]);
-	await next.close();
+	await Promise.all([zero.close(), next.close()]);
 });
 
-it("still drops a rejected replica that holds no unsent edits", async () => {
+it("does not reload over edits it cannot save", async () => {
+	const { zero, reset, refuse } = openRefused(randomUUID());
+	await addItem(zero);
+	const full = vi
+		.spyOn(IDBObjectStore.prototype, "put")
+		.mockImplementation(() => {
+			throw new DOMException("full", "QuotaExceededError");
+		});
+	let reloaded = false;
+	void reset.then(() => {
+		reloaded = true;
+	});
+	await refuse("InvalidConnectionRequestBaseCookie");
+	await vi.waitFor(() => expect(full).toHaveBeenCalled());
+	await new Promise((resolve) => setTimeout(resolve, 200));
+	expect(reloaded).toBe(false);
+	expect(await zero.pendingMutations()).toBe(1);
+	full.mockRestore();
+	await zero.close().catch(() => {});
+});
+
+it("leaves another tab's unsaved edit alone when the server refuses this one", async () => {
 	const userID = randomUUID();
-	await confirmEdits(await closeWithUnsentEdit(userID));
-	const name = await resetByServer(
-		userID,
-		"InvalidConnectionRequestBaseCookie",
-	);
-	expect((await indexedDB.databases()).map((db) => db.name)).not.toContain(
-		name,
-	);
+	const other = openClient(userID);
+	await other.pendingMutations();
+	const { zero, reset, refuse } = openRefused(userID);
+	await addItem(other);
+	await refuse("InvalidConnectionRequestBaseCookie");
+	await reset;
+	await other.close();
+	expect(await findEarlierUnsyncedEdits(other.idbName)).toEqual([
+		other.idbName,
+	]);
+	await zero.close();
 });
 
-it("tells the tab that sent a closed tab's edit when the push fails", async () => {
+it.each([
+	["internal", true],
+	["oooMutation", false],
+])("on a failed push (%s), tells the tab that sent a closed tab's edit: %s", async (reason, told) => {
+	const failure = {
+		kind: "PushFailed",
+		origin: "server",
+		reason,
+		message: "failed",
+		mutationIDs: [{ clientID: "closed", id: 3 }],
+	};
+	vi.stubGlobal("fetch", async () => Response.json(failure));
 	const log = { withContext: () => log };
 	const connection = (clientID: string) => ({
 		clientID,
@@ -243,7 +303,7 @@ it("tells the tab that sent a closed tab's edit when the push fails", async () =
 		user: { id: "user" },
 		mutateContext: {
 			url: "http://localhost/api/zero/mutate",
-			allowedUrlPatterns: [],
+			allowedUrlPatterns: [new URLPattern("http://localhost/*")],
 			headerOptions: {},
 		},
 	});
@@ -258,11 +318,15 @@ it("tells the tab that sent a closed tab's edit when the push fails", async () =
 	);
 	const sender = service.initConnection(connection("open") as never);
 	const bystander = service.initConnection(connection("other") as never);
-	const outcome = async (stream: AsyncIterable<unknown>) => {
-		for await (const _ of stream);
+	const seen: unknown[] = [];
+	const watch = async (stream: AsyncIterable<unknown>) => {
+		try {
+			for await (const _ of stream);
+		} catch (error) {
+			seen.push((error as { errorBody?: unknown }).errorBody);
+		}
 	};
-	const failed = outcome(sender);
-	const untouched = outcome(bystander);
+	const watched = [watch(sender), watch(bystander)];
 	service.enqueuePush(
 		connection("open") as never,
 		{
@@ -282,16 +346,12 @@ it("tells the tab that sent a closed tab's edit when the push fails", async () =
 		} as never,
 	);
 	const stopped = service.run();
-	await expect(failed).rejects.toMatchObject({
-		errorBody: {
-			kind: "PushFailed",
-			mutationIDs: [{ clientID: "closed", id: 3 }],
-		},
-	});
-	bystander.cancel();
-	await untouched;
 	await service.stop();
 	await stopped;
+	sender.cancel();
+	bystander.cancel();
+	await Promise.all(watched);
+	expect(seen).toEqual(told ? [failure] : []);
 });
 
 it("ships the same push fix in the server image", async () => {
@@ -300,4 +360,21 @@ it("ships the same push fix in the server image", async () => {
 	expect(read("patches/@rocicorp%252Fzero@1.11.1.patch")).toContain(
 		read("deploy/docker/zero-runtime/patches/@rocicorp__zero@1.11.1.patch"),
 	);
+});
+
+it("stays responsive when an update in another tab makes a retrying tab reload", async () => {
+	// Without it, Zero delays the reload as it does for a repeated one.
+	vi.stubGlobal("sessionStorage", undefined);
+	const userID = randomUUID();
+	const { zero, refuse } = openRefused(userID);
+	await zero.pendingMutations();
+	const updated = openClient(
+		userID,
+		defineMutators({ item: { add: upsert, rename: upsert } }),
+	);
+	await vi.waitFor(() => expect(reloadScheduled()).toBe(true));
+	await refuse("ServerOverloaded", { minBackoffMs: 1, maxBackoffMs: 1 });
+	// The timer never fires if the connection loop spins.
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	await Promise.all([zero.close(), updated.close()]);
 });
