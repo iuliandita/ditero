@@ -114,6 +114,7 @@ import {
 	publicApiRoutes,
 } from "./public-api/routes.ts";
 import { publicConfig } from "./public-config.ts";
+import { retryMutations } from "./retry-mutations.ts";
 import { handleServerError } from "./server-error.ts";
 import { createShutdown } from "./shutdown.ts";
 import { taskHistoryRoutes } from "./task-history.ts";
@@ -659,7 +660,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		// halves and the non-atomicity they accept.
 		const events = eventMutateSession(db);
 		const result = await handleMutateRequest({
-			dbProvider: zdb,
+			dbProvider: retryMutations(zdb),
 			handler: (transact) =>
 				events.run(transact, async (tx, name, args) => {
 					const m = mustGetMutator(mutators, name) as {
