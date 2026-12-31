@@ -4,7 +4,11 @@ import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool, PoolClient } from "pg";
 import * as tables from "../../db/schema.ts";
-import { parseMentions, personMatchesHandle } from "../../domain/mention.ts";
+import {
+	parseMentionEmails,
+	parseMentions,
+	personMatchesHandle,
+} from "../../domain/mention.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	API_COMMENT_RESPONSE_BYTES,
@@ -63,14 +67,21 @@ async function mentions(
 	body: string,
 ): Promise<string[]> {
 	const handles = parseMentions(body);
-	if (!handles.length) return [];
-	const rows = await client.query<{ id: string; name: string }>(
-		`select u.id,u.name from membership m join "user" u on u.id=m.user_id where m.workspace_id=$1 and u.id<>$2 order by u.id`,
-		[workspaceId, authorId],
+	const emails = parseMentionEmails(body);
+	if (!handles.length && !emails.length) return [];
+	const rows = await client.query<{
+		id: string;
+		name: string;
+		email_match: boolean;
+	}>(
+		`select u.id,u.name,lower(u.email)=any($3::text[]) as email_match from membership m join "user" u on u.id=m.user_id where m.workspace_id=$1 and u.id<>$2 order by u.id`,
+		[workspaceId, authorId, emails],
 	);
 	return rows.rows
-		.filter((person) =>
-			handles.some((handle) => personMatchesHandle(person.name, handle)),
+		.filter(
+			(person) =>
+				person.email_match ||
+				handles.some((handle) => personMatchesHandle(person.name, handle)),
 		)
 		.map((person) => person.id)
 		.sort();

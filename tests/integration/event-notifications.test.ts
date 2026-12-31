@@ -478,6 +478,19 @@ describe("mention notifications", () => {
 		expect(rows[0].payload).toMatchObject({ kind: "mention", taskId: TASK });
 	});
 
+	test.each([
+		["member", `@${B.toUpperCase()}@TEST.INVALID`, [B]],
+		["outsider and self", `@${A}@test.invalid @${OUT}@test.invalid`, []],
+		["email and handle", `@${B}@test.invalid @${NAMES[B]}`, [B]],
+	])("email mentions: %s", async (_case, body, expected) => {
+		const collected = await mutate(mutators.comment.add, A, {
+			id: "ev-email-mention",
+			taskId: TASK,
+			body,
+		});
+		expect(collected.map((item) => item.recipientUserId)).toEqual(expected);
+	});
+
 	test("a mention of a non-member enqueues nothing", async () => {
 		await seedChannel(OUT, "ntfy");
 		const collected = await mutate(mutators.comment.add, A, {

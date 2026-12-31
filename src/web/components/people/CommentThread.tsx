@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { runMutation } from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
+import type { InviteMailStatus } from "../../../domain/invite.ts";
 import {
 	parseMentionEmails,
 	parseMentions,
@@ -46,6 +47,7 @@ import {
 } from "../attachments/AttachmentTile.tsx";
 import { useAttachmentGate } from "../attachments/states.tsx";
 import { MemberAvatar } from "./avatar.tsx";
+import { InviteMailNotice } from "./InviteMailNotice";
 
 const INVITE_ROLES = new Set(["owner", "admin", "member"]);
 
@@ -119,7 +121,8 @@ function CommentComposer({
 		null,
 	);
 	const [invitedLinks, setInvitedLinks] = useState<
-		{ name: string; link: string }[] | null
+		| { name: string; link: string; mail?: InviteMailStatus; email?: string }[]
+		| null
 	>(null);
 	const [copied, setCopied] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -315,7 +318,9 @@ function CommentComposer({
 		});
 	}
 
-	function resolveNonMemberInvites(text: string): MentionInvite[] {
+	async function resolveNonMemberInvites(
+		text: string,
+	): Promise<MentionInvite[]> {
 		if (!canInvite) return [];
 		const out: MentionInvite[] = [];
 		const seen = new Set<string>();
@@ -331,7 +336,17 @@ function CommentComposer({
 			}
 		}
 		for (const email of parseMentionEmails(text)) {
-			out.push({ name: email, email });
+			const res = await fetch(
+				`/api/users/lookup?email=${encodeURIComponent(email)}`,
+				{ credentials: "include" },
+			);
+			if (!res.ok)
+				throw new Error(
+					m.assignee_lookup_failed_status({ status: res.status }),
+				);
+			const found = (await res.json()) as { id: string }[];
+			if (!found.some((person) => memberIds.has(person.id)))
+				out.push({ name: email, email });
 		}
 		return out;
 	}
@@ -452,10 +467,12 @@ function CommentComposer({
 							: file,
 					),
 				);
-				const invites = resolveNonMemberInvites(text);
-				if (invites.length > 0) setMentionInvites(invites);
 			}
 			await uploadCommentFiles(files, commentId, key);
+			if (!existingCommentId) {
+				const invites = await resolveNonMemberInvites(text);
+				if (invites.length > 0) setMentionInvites(invites);
+			}
 		} catch (caught) {
 			setError(mutationErrorMessage(caught, m.mutation_failed));
 		} finally {
@@ -534,9 +551,11 @@ function CommentComposer({
 			);
 			setBody("");
 			setCaret(0);
-			const invites = resolveNonMemberInvites(text);
-			if (invites.length > 0) setMentionInvites(invites);
 			if (focusIntent) focusIntent.ready = true;
+			const invites = await resolveNonMemberInvites(text);
+			if (invites.length > 0) setMentionInvites(invites);
+		} catch (caught) {
+			setError(mutationErrorMessage(caught, m.assignee_lookup_failed));
 		} finally {
 			submissionPending.current = false;
 			setBusy(false);
@@ -550,7 +569,6 @@ function CommentComposer({
 		setBusy(true);
 		setError(null);
 		setCopied(null);
-		const links: { name: string; link: string }[] = [];
 		try {
 			for (const inv of mentionInvites) {
 				const res = await fetch("/api/invite/create", {
@@ -577,16 +595,27 @@ function CommentComposer({
 					);
 					return;
 				}
-				const data = (await res.json()) as { link: string };
-				links.push({ name: inv.name, link: data.link });
+				const data = (await res.json()) as {
+					link: string;
+					mail?: InviteMailStatus;
+				};
+				setInvitedLinks((links) => [
+					...(links ?? []),
+					{
+						name: inv.name,
+						link: data.link,
+						mail: data.mail,
+						email: inv.email,
+					},
+				]);
+				setMentionInvites(
+					(pending) => pending?.filter((item) => item !== inv) ?? null,
+				);
 			}
 			setMentionInvites(null);
 		} catch (e) {
 			setError(mutationErrorMessage(e, m.invite_create_failed));
 		} finally {
-			// Surface any links created before an early return so a partial batch is
-			// still deliverable rather than lost.
-			if (links.length > 0) setInvitedLinks(links);
 			setBusy(false);
 		}
 	}
@@ -803,6 +832,7 @@ function CommentComposer({
 							className="flex flex-col gap-1"
 						>
 							<span className="text-xs font-medium">{l.name}</span>
+							<InviteMailNotice mail={l.mail} email={l.email ?? ""} />
 							<div className="flex items-center gap-1.5">
 								<Input
 									readOnly

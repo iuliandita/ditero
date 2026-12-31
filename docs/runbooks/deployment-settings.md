@@ -80,8 +80,11 @@ confirmation links, expiry, resend limits, and Android/desktop browser handling.
 its exact email. `directory` also allows prefix searches among users sharing a
 workspace. Set `DITERO_DISCOVERY=private` to limit exact-email lookup to people
 who already share a workspace. Private lookup reads the caller's co-member roster
-for each query, so its cost grows with that roster. Unknown values prevent startup. Compose accepts
-this variable directly; Helm uses `app.discovery`. Restart after changing it.
-Email invitations can still be sent to addresses that lookup does not reveal.
-In a comment, type `@` followed by an email address to invite that address on
-mention.
+for each query, so its cost grows with that roster. Unknown values prevent startup.
+Compose accepts this variable directly; Helm uses `app.discovery`. Restart after changing it.
+Email invitations can still be sent to addresses that lookup does not reveal. An
+invite creator holds its token and could register the invited address themselves,
+so private mode does not prevent this noisy test of an address.
+In a comment, type `@` followed by an email address to mention a current member
+or invite a nonmember. Private lookup does not distinguish an unknown address
+from an account outside the caller's workspaces.

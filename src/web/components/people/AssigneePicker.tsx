@@ -11,6 +11,7 @@ import {
 import { runMutation } from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
 import type { InviteMailStatus } from "../../../domain/invite.ts";
+import { isValidMentionEmail } from "../../../domain/mention.ts";
 import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
@@ -166,6 +167,7 @@ export function AssigneePicker({
 		if (!q || busy) return;
 		setBusy(true);
 		setError(null);
+		setResults(null);
 		try {
 			const res = await fetch(
 				`/api/users/lookup?email=${encodeURIComponent(q)}`,
@@ -173,12 +175,15 @@ export function AssigneePicker({
 			);
 			if (!res.ok) {
 				setError(m.assignee_lookup_failed_status({ status: res.status }));
-				setResults([]);
+				setResults(null);
 				return;
 			}
 			const found = (await res.json()) as LookupUser[];
-			setResults(found.filter((u) => !memberIds.has(u.id)));
+			setResults(
+				found.filter((u) => memberIds.has(u.id) || isValidMentionEmail(q)),
+			);
 		} catch (e) {
+			setResults(null);
 			setError(mutationErrorMessage(e, m.assignee_lookup_failed));
 		} finally {
 			setBusy(false);
@@ -420,45 +425,68 @@ export function AssigneePicker({
 										<Search />
 									</Button>
 								</div>
-								{results?.length === 0 && (
-									<button
-										type="button"
-										data-testid="assignee-invite-email"
-										disabled={!canInvite}
-										onClick={() =>
-											requestInvite({ name: email.trim(), email: email.trim() })
-										}
-										className="rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60"
-									>
-										{m.assignee_invite_email({ email: email.trim() })}
-									</button>
-								)}
-								{results?.map((u) => (
-									<button
-										key={u.id}
-										type="button"
-										data-testid="assignee-option"
-										disabled={!canInvite}
-										onClick={() =>
-											requestInvite({ name: u.name, email: email.trim() })
-										}
-										className="flex items-center gap-2 rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60 disabled:hover:bg-transparent"
-									>
-										<MemberAvatar
-											name={u.name}
-											image={u.image}
-											className="size-6"
-										/>
-										<span className="min-w-0 flex-1 truncate">
-											<bdi>{u.name}</bdi>
-										</span>
-										<span className="text-xs text-muted-foreground">
-											{canInvite
-												? m.assignee_row_invite()
-												: m.assignee_row_ask_admin()}
-										</span>
-									</button>
-								))}
+								{results?.length === 0 &&
+									email.trim() !== "" &&
+									(isValidMentionEmail(email.trim()) ? (
+										<button
+											type="button"
+											data-testid="assignee-invite-email"
+											disabled={!canInvite}
+											onClick={() =>
+												requestInvite({
+													name: email.trim(),
+													email: email.trim(),
+												})
+											}
+											className="rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60"
+										>
+											{m.assignee_invite_email({ email: email.trim() })}
+										</button>
+									) : (
+										<p className="text-xs text-muted-foreground">
+											{m.assignee_no_match()}
+										</p>
+									))}
+								{results
+									?.filter(
+										(u) =>
+											memberIds.has(u.id) || isValidMentionEmail(email.trim()),
+									)
+									.map((u) => (
+										<button
+											key={u.id}
+											type="button"
+											data-testid="assignee-option"
+											disabled={memberIds.has(u.id) ? !canAssign : !canInvite}
+											aria-pressed={
+												memberIds.has(u.id) ? assignedIds.has(u.id) : undefined
+											}
+											onClick={() =>
+												memberIds.has(u.id)
+													? toggleMember(u.id)
+													: requestInvite({ name: u.name, email: email.trim() })
+											}
+											className="flex items-center gap-2 rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60 disabled:hover:bg-transparent"
+										>
+											<MemberAvatar
+												name={u.name}
+												image={u.image}
+												className="size-6"
+											/>
+											<span className="min-w-0 flex-1 truncate">
+												<bdi>{u.name}</bdi>
+											</span>
+											<span className="text-xs text-muted-foreground">
+												{memberIds.has(u.id)
+													? assignedIds.has(u.id) && (
+															<Check className="size-3.5" />
+														)
+													: canInvite
+														? m.assignee_row_invite()
+														: m.assignee_row_ask_admin()}
+											</span>
+										</button>
+									))}
 							</section>
 						)}
 					</div>

@@ -8,6 +8,12 @@ const EMAIL_MENTION_RE =
 	/(?<![\w@])@([a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi;
 const MENTION_RE = /(?<![\w@])@([a-z0-9][a-z0-9._-]*)/gi;
 
+export function isValidMentionEmail(email: string): boolean {
+	return /^[a-z0-9!#$%&'*+=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]+$/i.test(
+		email,
+	);
+}
+
 export function firstToken(name: string): string {
 	return name.trim().split(/\s+/)[0] ?? "";
 }
@@ -42,7 +48,7 @@ export function parseMentions(body: string): string[] {
 export function parseMentionEmails(body: string): string[] {
 	const emails = new Set<string>();
 	for (const match of body.matchAll(EMAIL_MENTION_RE)) {
-		emails.add(match[1].toLowerCase());
+		if (isValidMentionEmail(match[1])) emails.add(match[1].toLowerCase());
 	}
 	return [...emails];
 }

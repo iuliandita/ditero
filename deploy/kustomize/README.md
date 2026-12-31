@@ -78,6 +78,7 @@ configMapGenerator:
   - BETTER_AUTH_URL=https://tasks.example.com
   - PUBLIC_ZERO_URL=https://sync.example.com
   - DITERO_REGISTRATION_MODE=closed
+  - DITERO_DISCOVERY=private
 ```
 
 Always upgrade the app/Zero image pair together. Pin both images to verified

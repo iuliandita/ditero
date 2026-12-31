@@ -61,3 +61,15 @@ test("email mentions are explicit, normalized and deduplicated", () => {
 	).toEqual(["a@example.com"]);
 	expect(parseMentions("invite @a@example.com")).toEqual([]);
 });
+
+test.each([
+	"@types/node@20.1.0",
+	"@angular/core@17.0.0-rc.1",
+	"@scope/pkg@next.js",
+	"@a@example.com-",
+	"@a@-example.com",
+	"@a@example-.com",
+	"@a@example.123",
+])("does not parse %s as an email mention", (text) => {
+	expect(parseMentionEmails(text)).toEqual([]);
+});

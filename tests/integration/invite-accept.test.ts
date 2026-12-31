@@ -793,6 +793,16 @@ describe("createManagedAccount", () => {
 	});
 });
 
+test.each([
+	["email", " MEMBER@TEST.INVALID ", "member"],
+	["directory", " OUTSIDER@TEST.INVALID ", "outsider"],
+	["private", " MEMBER@TEST.INVALID ", "member"],
+] as const)("lookup normalizes email case in %s mode", async (mode, address, id) => {
+	expect(
+		await lookupUsers(address, "owner", db, { DITERO_DISCOVERY: mode }),
+	).toMatchObject([{ id }]);
+});
+
 describe("lookupUsers (email mode)", () => {
 	test("exact-email match returns id/name/image and NEVER the email", async () => {
 		const res = await lookupUsers("member@test.invalid", "owner", db, {});

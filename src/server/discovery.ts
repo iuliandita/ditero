@@ -30,7 +30,7 @@ export async function lookupUsers(
 	database: typeof defaultDb = defaultDb,
 	env: AppEnv = process.env,
 ): Promise<LookupResult[]> {
-	const q = query.trim();
+	const q = query.trim().toLowerCase();
 	if (!q) return [];
 	const cols = { id: user.id, name: user.name, image: user.image };
 

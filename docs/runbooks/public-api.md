@@ -632,8 +632,8 @@ or mutate replacements or assert current existence/absence. Missing original
 membership returns 404, insufficient authority/read PAT 403, invalid PAT 401.
 Account deletion removes receipts.
 
-Creation reuses native lexical mention parsing and current-member name matching,
-including all name collisions and excluding the author. Mentions grant no access
+Creation reuses native lexical mention parsing and matches current members by name
+or explicit `@email`, including all name collisions and excluding the author. Mentions grant no access
 and create no invitation. Creation events enqueue after commit on the existing
 best-effort path; a crash in that gap may lose a notice. Edits, deletes, matching
 replays and rolled-back mutations emit no mention event. Acknowledgments do not

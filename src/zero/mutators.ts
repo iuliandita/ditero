@@ -39,7 +39,11 @@ import type { ListKind } from "../domain/icon-map.ts";
 import { karmaForCompletion, karmaWrite } from "../domain/karma.ts";
 import { localDay } from "../domain/local-day.ts";
 import { LOCALES } from "../domain/locale.ts";
-import { parseMentions, personMatchesHandle } from "../domain/mention.ts";
+import {
+	parseMentionEmails,
+	parseMentions,
+	personMatchesHandle,
+} from "../domain/mention.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { isStorableQuantity, isValidUnit } from "../domain/quantity.ts";
 import { randomId } from "../domain/random-id.ts";
@@ -133,11 +137,11 @@ async function roleInWorkspace(
 	return rows[0]?.role;
 }
 
-// @handle -> user id, restricted to current members of the comment's workspace.
+// Mentions resolve only to current members of the comment's workspace.
 // Matching is personMatchesHandle, the same rule the picker uses to decide what
 // it offered: an exact name match would make every user whose display name
 // contains a space unmentionable, since a parsed handle never contains
-// whitespace. Returns first-seen order, without the author.
+// whitespace. Email matching runs only on the server; self-mentions are excluded.
 async function resolveMentions(
 	tx: Transaction<Schema>,
 	body: string,
@@ -145,7 +149,8 @@ async function resolveMentions(
 	authorId: string,
 ): Promise<string[]> {
 	const handles = parseMentions(body);
-	if (handles.length === 0) return [];
+	const emails = parseMentionEmails(body);
+	if (handles.length === 0 && emails.length === 0) return [];
 	const members = await tx.run(
 		zql.membership.where("workspaceId", workspaceId).related("user"),
 	);
@@ -159,6 +164,18 @@ async function resolveMentions(
 		for (const person of people) {
 			if (personMatchesHandle(person.name, handle) && !out.includes(person.id))
 				out.push(person.id);
+		}
+	}
+	if (tx.location === "server" && emails.length > 0) {
+		const rows = await tx.dbTransaction.query(
+			`select u.id from "user" u join membership m on m.user_id = u.id
+			 where m.workspace_id = $1 and u.id <> $2 and lower(u.email) = any($3::text[])`,
+			[workspaceId, authorId, emails],
+		);
+		for (const row of rows) {
+			if (typeof row.id !== "string")
+				throw new Error("invalid mention recipient");
+			if (!out.includes(row.id)) out.push(row.id);
 		}
 	}
 	return out;
@@ -2134,7 +2151,7 @@ export const mutators = defineMutators({
 					created.body !== args.body
 				)
 					throw new Error("comment creation conflicts with existing state");
-				// Only handles that resolve to a current member of this workspace are
+				// Only mentions that resolve to a current member of this workspace are
 				// notified; a mention of anyone else is the invite-on-mention flow's
 				// job, not a notification. Self-mentions are excluded.
 				for (const userId of await resolveMentions(

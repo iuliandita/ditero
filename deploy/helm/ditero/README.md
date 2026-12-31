@@ -214,6 +214,8 @@ procedure before restarting. Replacing only the Secret value breaks sign-in.
 
 ### User discovery
 
+When upgrading, move `DITERO_DISCOVERY` from `app.extraEnv` to `app.discovery` to avoid duplicate environment entries.
+
 Set `app.discovery` to `private` to limit exact-email lookup to users sharing a
 workspace. The default `email` allows exact lookup of any account; `directory`
 also enables prefix search among co-members. See the [deployment settings](../../../docs/runbooks/deployment-settings.md#user-discovery).
