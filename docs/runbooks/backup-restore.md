@@ -329,3 +329,19 @@ Older applications pass v2 channel ciphertext through as plaintext credentials.
 Restore matching application/database backups with their original keys, or re-save
 affected channels with their original plaintext credentials after downgrade and
 verify delivery. Restoring a pre-upgrade backup discards later changes.
+
+## Unsent offline edits on user devices
+
+Edits made offline live only on the device until it reconnects. No server backup
+contains them, so ask people to open Ditero online before a planned upgrade.
+
+After an upgrade, a device that still holds unsent edits sends them on its next
+connection, as long as the synced schema is unchanged. An edit the new server no
+longer accepts is refused, not applied. If the schema changed, the edits stay in
+the browser's previous local database and Ditero shows a notice; this version
+cannot send them. The database is kept until they are sent or the site data is
+cleared, so do not clear it while people still need those edits.
+
+Clients up to 0.1.0-beta.5 did not do this: any upgrade that added, removed or
+renamed an action left unsent edits behind without a notice, and a local database
+unused for two days was deleted even if it held some.

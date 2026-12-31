@@ -294,3 +294,74 @@ test("desktop: memory fallback retirement waits for server acknowledgement", asy
 	await page.getByTestId("sign-out").click();
 	await expect(page.getByTestId("signin")).toBeVisible();
 });
+
+test("desktop: an edit made offline reaches the server after an update changes the mutators", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	let holding = false;
+	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => {
+			const data: unknown = JSON.parse(message.toString());
+			if (holding && Array.isArray(data) && data[0] === "push") return;
+			server.send(message);
+		});
+	});
+	await signUp(page, uniqueEmail("mutator-update"));
+	await openStorageList(page);
+	holding = true;
+	const title = `Unsent ${crypto.randomUUID()}`;
+	await addTask(page, title);
+	await expect(page.getByText(title)).toBeVisible();
+
+	// Makes the stored replica look like one from a version with one mutator
+	// fewer. Resolves to whether it found the unsent edit's client group.
+	const age = () =>
+		page.evaluate(async () => {
+			type Group = {
+				mutatorNames: string[];
+				mutationIDs: Record<string, number>;
+				lastServerAckdMutationIDs: Record<string, number>;
+			};
+			const done = <T>(request: IDBRequest<T>) =>
+				new Promise<T>((resolve, reject) => {
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+			let aged = false;
+			for (const { name } of await indexedDB.databases()) {
+				if (!name?.startsWith("rep:zero-")) continue;
+				const db = await done(indexedDB.open(name));
+				const chunks = db
+					.transaction("chunks", "readwrite")
+					.objectStore("chunks");
+				const key = `c/${await done(chunks.get("h/client-groups"))}/d`;
+				const groups = (await done(chunks.get(key))) as Record<string, Group>;
+				for (const group of Object.values(groups)) {
+					const unsent = Object.entries(group.mutationIDs).some(
+						([client, id]) =>
+							id > (group.lastServerAckdMutationIDs[client] ?? 0),
+					);
+					if (!unsent) continue;
+					group.mutatorNames = group.mutatorNames.slice(1);
+					aged = true;
+				}
+				await done(chunks.put(groups, key));
+				db.close();
+			}
+			return aged;
+		});
+	const url = page.url();
+	await expect.poll(age, { timeout: 20_000 }).toBe(true);
+	// No client may be running when the update opens the replica.
+	await page.goto(new URL("/api/config", url).href);
+	expect(await age()).toBe(true);
+	expect(await serverHasTask(title)).toBe(false);
+
+	holding = false;
+	await page.goto(url);
+	await waitWorkspaceReady(page);
+	await expect.poll(() => serverHasTask(title), { timeout: 20_000 }).toBe(true);
+});

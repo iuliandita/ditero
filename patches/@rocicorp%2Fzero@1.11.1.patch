@@ -423,3 +423,84 @@ index 4a4cb9d633eeb7949d7ad8831de139b00fa939a6..2d9002c4ad13c312baaebd78cd2db03d
      /**
       * A rough heuristic for whether the client is currently online and
       * authenticated.
+diff --git a/out/replicache/src/persist/client-group-gc.js b/out/replicache/src/persist/client-group-gc.js
+index bae90e8..a10edb9 100644
+--- a/out/replicache/src/persist/client-group-gc.js
++++ b/out/replicache/src/persist/client-group-gc.js
+@@ -13,9 +13,8 @@ function initClientGroupGC(dagStore, enableMutationRecovery, lc, signal, onStora
+ }
+ /**
+ * This removes client groups that have no clients and no pending mutations.
+-* If {@link enableMutationRecovery} is true, it will keep client groups with
+-* pending mutations. If it is false, it will remove client groups even when they
+-* have pending mutations.
++* It keeps groups with pending mutations even when
++* {@link enableMutationRecovery} is false.
+ */
+ function gcClientGroups(dagStore, enableMutationRecovery) {
+ 	return withWrite(dagStore, async (tx) => {
+@@ -24,7 +23,7 @@ function gcClientGroups(dagStore, enableMutationRecovery) {
+ 		for (const client of clients.values()) clientGroupIDs.add(client.clientGroupID);
+ 		const clientGroups = /* @__PURE__ */ new Map();
+ 		const removeClientGroups = /* @__PURE__ */ new Set();
+-		for (const [clientGroupID, clientGroup] of await getClientGroups(tx)) if (clientGroupIDs.has(clientGroupID) || enableMutationRecovery && clientGroupHasPendingMutations(clientGroup)) clientGroups.set(clientGroupID, clientGroup);
++		for (const [clientGroupID, clientGroup] of await getClientGroups(tx)) if (clientGroupIDs.has(clientGroupID) || clientGroupHasPendingMutations(clientGroup)) clientGroups.set(clientGroupID, clientGroup);
+ 		else removeClientGroups.add(clientGroupID);
+ 		await setClientGroups(clientGroups, tx);
+ 		return clientGroups;
+diff --git a/out/replicache/src/persist/clients.js b/out/replicache/src/persist/clients.js
+index d31a5ca..43c3c75 100644
+--- a/out/replicache/src/persist/clients.js
++++ b/out/replicache/src/persist/clients.js
+@@ -12,7 +12,7 @@ import "../db/write.js";
+ import { indexDefinitionsEqual } from "../index-defs.js";
+ import { clientGroupIDSchema } from "../sync/ids.js";
+ import { withWrite } from "../with-transactions.js";
+-import { getClientGroup, getClientGroups, mutatorNamesEqual, setClientGroup } from "./client-groups.js";
++import { clientGroupHasPendingMutations, getClientGroup, getClientGroups, mutatorNamesEqual, setClientGroup } from "./client-groups.js";
+ import { makeClientID } from "./make-client-id.js";
+ //#region ../replicache/src/persist/clients.ts
+ var clientV5Schema = readonlyObject({
+@@ -198,12 +198,19 @@ async function findMatchingClient(dagRead, mutatorNames, indexes) {
+ 	let bestSnapshot;
+ 	const mutatorNamesSet = new Set(mutatorNames);
+ 	const clientGroups = await getClientGroups(dagRead);
+-	for (const [clientGroupID, clientGroup] of clientGroups) {
+-		if (!clientGroup.disabled && mutatorNamesEqual(mutatorNamesSet, clientGroup.mutatorNames) && indexDefinitionsEqual(indexes, clientGroup.indexes)) return {
+-			type: 2,
+-			clientGroupID,
+-			headHash: clientGroup.headHash
+-		};
++	/**
++	* An app update that changes the mutators must not leave unsent mutations
++	* behind in a group no client opens again, so any group of this schema will
++	* do: first one with unsent mutations, then one with the same mutators.
++	*/
++	const usable = [...clientGroups].filter(([, clientGroup]) => !clientGroup.disabled && indexDefinitionsEqual(indexes, clientGroup.indexes));
++	const match = usable.find(([, clientGroup]) => clientGroupHasPendingMutations(clientGroup)) ?? usable.find(([, clientGroup]) => mutatorNamesEqual(mutatorNamesSet, clientGroup.mutatorNames)) ?? usable[0];
++	if (match) return {
++		type: 2,
++		clientGroupID: match[0],
++		headHash: match[1].headHash
++	};
++	for (const [, clientGroup] of clientGroups) {
+ 		const clientGroupSnapshotCommit = await baseSnapshotFromHash(clientGroup.headHash, dagRead);
+ 		assertSnapshotCommitDD31(clientGroupSnapshotCommit);
+ 		const { cookieJSON } = clientGroupSnapshotCommit.meta;
+diff --git a/out/replicache/src/persist/collect-idb-databases.js b/out/replicache/src/persist/collect-idb-databases.js
+index 45c683a..a4ad972 100644
+--- a/out/replicache/src/persist/collect-idb-databases.js
++++ b/out/replicache/src/persist/collect-idb-databases.js
+@@ -191,10 +191,8 @@ function closeIgnoringErrors(store) {
+ */
+ function canDatabaseBeCollectedAndGetDeletedClientIDs(enableMutationRecovery, perdag, now, maxAge) {
+ 	return withRead(perdag, async (read) => {
+-		if (enableMutationRecovery) {
+-			const clientGroups = await getClientGroups(read);
+-			for (const clientGroup of clientGroups.values()) if (clientGroupHasPendingMutations(clientGroup)) return [false];
+-		}
++		const clientGroups = await getClientGroups(read);
++		for (const clientGroup of clientGroups.values()) if (clientGroupHasPendingMutations(clientGroup)) return [false];
+ 		const clients = await getClients(read);
+ 		for (const [, client] of clients) if (now - client.heartbeatTimestampMs < maxAge) return [false];
+ 		const deletedClients = [...await getDeletedClients(read)];

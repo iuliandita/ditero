@@ -1,8 +1,8 @@
 // Zero keeps each client schema version in its own IndexedDB database. A new
 // Zero protocol (1.9 to 1.11) or Ditero schema starts an empty one, and edits
 // that never reached the server stay behind in the earlier one: Zero runs
-// without mutation recovery, and its collector drops a database once its
-// clients have been idle for two days. This only reads. It opens databases
+// without mutation recovery. Ditero's Zero patch keeps its collector from
+// dropping them. This only reads. It opens databases
 // the browser already lists, so it never creates one, and writes nothing.
 // The layout matches Zero's replicache format 7 (1.9 through 1.11): a
 // databases registry, then per database a "client-groups" head whose chunk
@@ -31,7 +31,7 @@ export type EarlierEditsScan = {
 export type EarlierEditsScanOptions = {
 	idb?: IDBFactory;
 	// Per IndexedDB request. A blocked open or a frozen tab must not hold the
-	// scan, and the collector may delete the databases a few minutes in.
+	// scan.
 	requestTimeoutMs?: number;
 	// Whole scan, across every database.
 	totalTimeoutMs?: number;
