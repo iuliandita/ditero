@@ -22,7 +22,10 @@ import {
 	getClientGroups,
 	setClientGroups,
 } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/client-groups.js";
-import { setClients } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/clients.js";
+import {
+	getClients,
+	setClients,
+} from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/clients.js";
 import { collectIDBDatabases } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/collect-idb-databases.js";
 import { IDBDatabasesStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/idb-databases-store.js";
 import {
@@ -242,6 +245,17 @@ const addItem = (zero: ReturnType<typeof openClient>) =>
 		}),
 	).client;
 
+// Drops every client row, as garbage collection in another tab would.
+async function removeClients(name: string) {
+	const clients = await onStore(name, (store) => withRead(store, getClients));
+	const write = (value: typeof clients) =>
+		onStore(name, (store) =>
+			withWrite(store, (write) => setClients(new Map(value), write)),
+		);
+	await write(new Map());
+	return () => write(clients);
+}
+
 const settle = () => new Promise((resolve) => setTimeout(resolve, 200));
 
 const unsentOnDisk = async (name: string) =>
@@ -304,23 +318,6 @@ it.each([
 	10_000,
 );
 
-it("does not reload a refused tab that runs in memory over an unsent edit", async () => {
-	const { reload } = watchReload();
-	vi.spyOn(indexedDB, "open").mockImplementation(() => {
-		const request = {
-			error: new DOMException("denied", "UnknownError"),
-		} as IDBOpenDBRequest;
-		setTimeout(() => request.onerror?.(new Event("error")));
-		return request;
-	});
-	const { zero, refuse } = openRefused(randomUUID());
-	await addItem(zero);
-	await refuse("InvalidConnectionRequestBaseCookie");
-	await settle();
-	expect(reload).not.toHaveBeenCalled();
-	expect(await zero.pendingMutations()).toBe(1);
-});
-
 it.each([
 	["reports an unsent edit", 1],
 	["reloads with nothing unsent", 0],
@@ -329,9 +326,7 @@ it.each([
 	const onStorageFailure = vi.fn();
 	const { zero, refuse } = openRefused(randomUUID(), { onStorageFailure });
 	await zero.pendingMutations();
-	await onStore(zero.idbName, (store) =>
-		withWrite(store, (write) => setClients(new Map(), write)),
-	);
+	const restore = await removeClients(zero.idbName);
 	if (edits) await addItem(zero);
 	await refuse("ClientNotFound");
 	if (!edits) return reloaded();
@@ -339,7 +334,68 @@ it.each([
 	await settle();
 	expect(reload).not.toHaveBeenCalled();
 	expect(await zero.pendingMutations()).toBe(1);
+	await restore();
+	await zero.close();
 });
+
+it("does not reload by itself when a save finds this client removed", async () => {
+	const { reload } = watchReload();
+	const onStorageFailure = vi.fn();
+	const zero = openClient(randomUUID(), before, { onStorageFailure });
+	await zero.pendingMutations();
+	const restore = await removeClients(zero.idbName);
+	await addItem(zero);
+	await vi.waitFor(() => expect(onStorageFailure).toHaveBeenCalled(), 4000);
+	await settle();
+	expect(reload).not.toHaveBeenCalled();
+	expect(await zero.pendingMutations()).toBe(1);
+	await restore();
+	await zero.close();
+});
+
+it("reloads a refused tab whose corrupt database was removed", async () => {
+	const { reloaded } = watchReload();
+	const { zero, refuse } = openRefused(randomUUID());
+	await zero.pendingMutations();
+	const store = new IDBStore(zero.idbName);
+	const write = await store.write();
+	const head = await write.get("h/client-groups");
+	await write.put(`c/${head}/r`, -1);
+	await write.commit();
+	write.release();
+	await store.close();
+	await refuse("ClientNotFound");
+	await reloaded();
+});
+
+it("saves another client's edit on the same page before reloading", async () => {
+	const { reloaded } = watchReload();
+	const other = openClient(randomUUID());
+	await addItem(other);
+	await openRefused(randomUUID()).refuse("ClientNotFound");
+	await reloaded();
+	expect(await unsentOnDisk(other.idbName)).toBe(1);
+});
+
+it("does not reload over the client that replaced a waiting one", async () => {
+	const { reload } = watchReload();
+	const { zero, refuse } = openRefused(randomUUID());
+	await zero.pendingMutations();
+	const full = vi
+		.spyOn(IDBObjectStore.prototype, "put")
+		.mockImplementation(() => {
+			throw new DOMException("full", "QuotaExceededError");
+		});
+	await refuse("ClientNotFound");
+	await settle();
+	full.mockRestore();
+	await zero.close();
+	const next = openClient(randomUUID());
+	await addItem(next);
+	await new Promise((resolve) => setTimeout(resolve, 5500));
+	expect(reload).not.toHaveBeenCalled();
+	await next.close();
+}, 10_000);
 
 it("saves an edit before a new client group in another tab reloads this one", async () => {
 	const { reloaded } = watchReload();
@@ -470,6 +526,24 @@ it("ships the same push fix in the server image", async () => {
 	expect(read("patches/@rocicorp%252Fzero@1.11.1.patch")).toContain(
 		read("deploy/docker/zero-runtime/patches/@rocicorp__zero@1.11.1.patch"),
 	);
+});
+
+// Late: this client can never close, and a page with it never reloads.
+it("does not reload a refused tab that runs in memory over an unsent edit", async () => {
+	const { reload } = watchReload();
+	vi.spyOn(indexedDB, "open").mockImplementation(() => {
+		const request = {
+			error: new DOMException("denied", "UnknownError"),
+		} as IDBOpenDBRequest;
+		setTimeout(() => request.onerror?.(new Event("error")));
+		return request;
+	});
+	const { zero, refuse } = openRefused(randomUUID());
+	await addItem(zero);
+	await refuse("InvalidConnectionRequestBaseCookie");
+	await settle();
+	expect(reload).not.toHaveBeenCalled();
+	expect(await zero.pendingMutations()).toBe(1);
 });
 
 it("stays responsive when an update in another tab makes a retrying tab reload", async () => {

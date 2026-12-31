@@ -210,7 +210,7 @@ index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad
      /**
       * Push pushes pending changes to the {@link pushURL}.
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..82ed210 100644
+index 0732d55..e5795bb 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
 @@ -5,7 +5,7 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
@@ -365,7 +365,16 @@ index 0732d55..82ed210 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -1076,8 +1124,12 @@ var ReplicacheImpl = class {
+@@ -959,6 +1007,8 @@ var ReplicacheImpl = class {
+ 		const clientGroupID = await this.#clientGroupIDPromise;
+ 		assert(clientGroupID, "Expected clientGroupID to be defined");
+ 		this.isClientGroupDisabled = true;
++		// Recovery deletes the whole database, and the group with it.
++		if (this.#corruptDatabaseRecovery) return this.#corruptDatabaseRecovery;
+ 		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
+ 	}
+ 	#fireOnUpdateNeeded(reason) {
+@@ -1076,8 +1126,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -378,7 +387,7 @@ index 0732d55..82ed210 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1197,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1199,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -490,7 +499,7 @@ index 4a4cb9d633eeb7949d7ad8831de139b00fa939a6..2d9002c4ad13c312baaebd78cd2db03d
       * A rough heuristic for whether the client is currently online and
       * authenticated.
 diff --git a/out/zero-client/src/client/zero.js b/out/zero-client/src/client/zero.js
-index a1fec24..39c0aa8 100644
+index a1fec24..99238cf 100644
 --- a/out/zero-client/src/client/zero.js
 +++ b/out/zero-client/src/client/zero.js
 @@ -4,7 +4,7 @@ import { AbortError } from "../../../shared/src/abort-error.js";
@@ -502,15 +511,16 @@ index a1fec24..39c0aa8 100644
  import { must } from "../../../shared/src/must.js";
  import { clientToServer } from "../../../zero-schema/src/name-mapper.js";
  import { h64 } from "../../../shared/src/hash.js";
-@@ -120,6 +120,7 @@ function updateNeededReloadReasonMessage(reason) {
+@@ -120,6 +120,8 @@ function updateNeededReloadReasonMessage(reason) {
  	if (reason.message) reasonMsg += " " + reason.message;
  	return reasonMsg;
  }
 +var RELOAD_RETRY_MS = 5e3;
++var liveClients = /* @__PURE__ */ new Set();
  var serverAheadReloadReason = `Server reported that client is ahead of server. This probably happened because the server is in development mode and restarted. Currently when this happens, the dev server loses its state and on reconnect sees the client as ahead. If you see this in other cases, it may be a bug in Zero.`;
  function onClientStateNotFoundServerReason(serverErrMsg) {
  	return `Server could not find state needed to synchronize this client. ${serverErrMsg}`;
-@@ -212,6 +213,8 @@ var Zero = class Zero {
+@@ -212,6 +214,8 @@ var Zero = class Zero {
  	#socketResolver = resolver();
  	#connectionReadyResolver = connectionReadyResolver();
  	#currentConnectAttempt;
@@ -519,30 +529,36 @@ index a1fec24..39c0aa8 100644
  	#closeAbortController = new AbortController();
  	#visibilityWatcher;
  	#connectionManager;
-@@ -230,6 +233,33 @@ var Zero = class Zero {
+@@ -230,6 +234,39 @@ var Zero = class Zero {
  	query;
  	#metrics;
  	#reload = () => getBrowserGlobal("location")?.reload();
 +	#groupRefused = false;
 +	#waitingToReload = false;
++	#closedByApp = false;
 +	#requestReload(reason, message) {
 +		if (!this.#waitingToReload && !this.closed) reloadWithReason(this.#lc, this.#reloadWhenSaved, reason, message);
 +	}
 +	/**
-+	* Closes durably, then reloads. While memory holds the only copy of a
-+	* mutation the close fails, so the page stays and this tries again.
++	* Closes every client on the page durably, then reloads. While memory holds
++	* the only copy of a mutation the close fails, so the page stays and this
++	* tries again. A client the app closes itself no longer asks for a reload.
 +	*/
 +	#reloadWhenSaved = async () => {
-+		if (this.#waitingToReload || this.closed) return;
++		if (this.#waitingToReload) return;
 +		this.#waitingToReload = true;
-+		while (!this.closed) try {
-+			if (this.#groupRefused) await this.#rep.disableClientGroup();
-+			await this.close();
-+		} catch (e) {
-+			this.#lc.error?.("Not reloading yet: the local state is not saved", e);
-+			if (!this.closed) await sleep(RELOAD_RETRY_MS);
++		while (!this.closed) {
++			if (!this.#closedByApp) try {
++				if (this.#groupRefused) await this.#rep.disableClientGroup();
++				for (const client of liveClients) if (client !== this) await client.#close();
++				await this.#close();
++			} catch (e) {
++				this.#lc.error?.("Not reloading yet: the local state is not saved", e);
++			}
++			if (this.closed) break;
++			await sleep(RELOAD_RETRY_MS);
 +		}
-+		this.#reload();
++		if (!this.#closedByApp) this.#reload();
 +	};
 +	/** The server refused this client group: stop using it, then reload. */
 +	async #retireClientGroup(reload) {
@@ -553,7 +569,7 @@ index a1fec24..39c0aa8 100644
  	/**
  	* Constructs a new Zero client.
  	*/
-@@ -335,7 +365,7 @@ var Zero = class Zero {
+@@ -335,7 +372,7 @@ var Zero = class Zero {
  		}]), this.#lc);
  		const onUpdateNeededCallback = (reason) => {
  			if (onUpdateNeeded) onUpdateNeeded(reason);
@@ -562,7 +578,7 @@ index a1fec24..39c0aa8 100644
  		};
  		this.#onUpdateNeeded = onUpdateNeededCallback;
  		this.#rep.onUpdateNeeded = (reason) => {
-@@ -343,7 +373,7 @@ var Zero = class Zero {
+@@ -343,7 +380,7 @@ var Zero = class Zero {
  		};
  		this.#onClientStateNotFound = (kind, message) => {
  			if (onClientStateNotFound) onClientStateNotFound();
@@ -571,7 +587,15 @@ index a1fec24..39c0aa8 100644
  		};
  		this.#rep.onClientStateNotFound = () => {
  			this.#onClientStateNotFound(ClientNotFound, ON_CLIENT_STATE_NOT_FOUND_REASON_CLIENT);
-@@ -635,36 +665,52 @@ var Zero = class Zero {
+@@ -374,6 +411,7 @@ var Zero = class Zero {
+ 		});
+ 		this.#clientToServer = clientToServer(schema.tables);
+ 		this.#deleteClientsManager = new DeleteClientsManager((msg) => this.#sendIfConnected(msg), rep.perdag, this.#lc, this.#rep.clientGroupID, rep.clientID);
++		liveClients.add(this);
+ 		reportReloadReason(this.#lc);
+ 		this.#metrics = new MetricManager({
+ 			reportIntervalMs: REPORT_INTERVAL_MS,
+@@ -635,36 +673,61 @@ var Zero = class Zero {
  	get closed() {
  		return this.#connectionManager.is(Closed);
  	}
@@ -587,6 +611,14 @@ index a1fec24..39c0aa8 100644
  	*/
 -	async close() {
 +	close() {
++		this.#closedByApp = true;
++		const closing = this.#close();
++		closing.catch(() => {
++			this.#closedByApp = false;
++		});
++		return closing;
++	}
++	#close() {
 +		if (this.#closePromise) return this.#closePromise;
 +		const { promise, resolve, reject } = resolver();
 +		this.#closePromise = promise;
@@ -621,6 +653,7 @@ index a1fec24..39c0aa8 100644
 +			if (!this.#closeSucceeded) {
 +				this.#unexpose();
 +				this.#closeSucceeded = true;
++				liveClients.delete(this);
  			}
 -			lc.debug?.("Closing Zero instance. Stack:", (/* @__PURE__ */ new Error()).stack);
 -			this.#onlineManager.cleanup();
@@ -642,7 +675,7 @@ index a1fec24..39c0aa8 100644
  		}
  	}
  	#onMessage = (e) => {
-@@ -785,8 +831,7 @@ var Zero = class Zero {
+@@ -785,8 +848,7 @@ var Zero = class Zero {
  					message: "A WebSocket message exceeded the server message size limit. This is usually caused by a mutation's args containing a large value such as a base64-encoded image. Consider uploading large files to object storage and storing only the URL in Zero." + recentMessagesInfo
  				});
  				this.#disconnect(lc, messageTooLargeError);
@@ -652,7 +685,7 @@ index a1fec24..39c0aa8 100644
  			} else {
  				const closeError = new ClientError(wasClean ? {
  					kind: CleanClose,
-@@ -822,18 +867,18 @@ var Zero = class Zero {
+@@ -822,18 +884,18 @@ var Zero = class Zero {
  			message
  		});
  		else if (kind === "SchemaVersionNotSupported") {
@@ -679,7 +712,7 @@ index a1fec24..39c0aa8 100644
  		}
  	}
  	async #handleConnectedMessage(lc, connectedMessage) {
-@@ -1221,7 +1266,11 @@ var Zero = class Zero {
+@@ -1221,7 +1283,11 @@ var Zero = class Zero {
  							throwIfConnectionError(visibilityResult.result);
  							break;
  						}
