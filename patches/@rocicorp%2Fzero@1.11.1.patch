@@ -116,9 +116,18 @@ index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d8
   * It is a `cannot-open` storage failure, or `full` when the browser says so
   * (WebKit's IndexedDB is SQLite underneath and reports `database or disk is
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..170ca7c 100644
+index 0732d55..82ed210 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
+@@ -5,7 +5,7 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
+ import { getBrowserGlobal } from "../../shared/src/browser-env.js";
+ import { promiseFalse, promiseVoid } from "../../shared/src/resolved-promises.js";
+ import { deepFreeze } from "./frozen-json.js";
+-import { getStorageFailure } from "./storage-failure.js";
++import { StorageFailureError, getStorageFailure } from "./storage-failure.js";
+ import { makeIDBName } from "./make-idb-name.js";
+ import { AbortError } from "../../shared/src/abort-error.js";
+ import { InvalidRefCountError } from "./dag/invalid-ref-count-error.js";
 @@ -172,6 +172,10 @@ var ReplicacheImpl = class {
  	#idbDatabases;
  	#lc;
@@ -154,7 +163,7 @@ index 0732d55..170ca7c 100644
  		await this.#idbDatabases.getProfileID().then(profileIDResolver);
  		await this.#idbDatabases.putDatabase(this.#idbDatabase);
  		const [client, headHash, , isNewClientGroup] = await initClientV6(clientID, this.#lc, this.perdag, Object.keys(this.#mutatorRegistry), indexes, 7, enableClientGroupForking);
-@@ -489,24 +495,59 @@ var ReplicacheImpl = class {
+@@ -489,24 +495,61 @@ var ReplicacheImpl = class {
  	*
  	* When closed all subscriptions end and no more read or writes are allowed.
  	*/
@@ -202,7 +211,9 @@ index 0732d55..170ca7c 100644
 +					await this.#persist(true);
 +				} catch (e) { error = e; }
 +				if (!drained && error) await this.#persistLock.withLock(async () => {
-+					const failure = getStorageFailure(error);
++					// Without its client row or database this client can never save again.
++					const lost = this.#corruptDatabaseRecovery || error instanceof ClientStateNotFoundError || error instanceof InvalidRefCountError;
++					const failure = getStorageFailure(error) ?? (lost ? new StorageFailureError("io-error", "The local client state is gone", { cause: error }) : void 0);
 +					if (!failure) throw error;
 +					if (!this.#kvStoreProvider.failure) this.#handleStorageFailure(failure);
 +					// Dispatch is gated and accepted commits have settled. Only server
@@ -232,7 +243,7 @@ index 0732d55..170ca7c 100644
  	}
  	async maybeEndPull(syncHead, requestID) {
  		for (;;) {
-@@ -741,13 +782,17 @@ var ReplicacheImpl = class {
+@@ -741,13 +784,17 @@ var ReplicacheImpl = class {
  		};
  	}
  	persist() {
@@ -252,7 +263,7 @@ index 0732d55..170ca7c 100644
  				if (e instanceof ClientStateNotFoundError) this.#clientStateNotFoundOnClient(clientID);
  				else if (e instanceof InvalidRefCountError) {
  					await this.#handleInvalidRefCount(e);
-@@ -760,6 +805,7 @@ var ReplicacheImpl = class {
+@@ -760,6 +807,7 @@ var ReplicacheImpl = class {
  					return;
  				}
  			}
@@ -260,29 +271,7 @@ index 0732d55..170ca7c 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -961,6 +1007,21 @@ var ReplicacheImpl = class {
- 		this.isClientGroupDisabled = true;
- 		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
- 	}
-+	/**
-+	* Disables a client group the server refused, saving its mutations first.
-+	* Returns false if some could not be saved. This instance then holds the only
-+	* copy, so the caller must not reload.
-+	*/
-+	async retireClientGroup() {
-+		try {
-+			await this.disableClientGroup();
-+			await this.persist();
-+			if (!this.#storageFailure) return true;
-+		} catch (e) {
-+			this.#lc.error?.("Saving a refused client group failed", e);
-+		}
-+		return (await this.experimentalPendingMutations()).length === 0;
-+	}
- 	#fireOnUpdateNeeded(reason) {
- 		this.#lc.debug?.(`Update needed, reason: ${reason}`);
- 		this.onUpdateNeeded?.(reason);
-@@ -1076,8 +1137,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1124,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -295,7 +284,7 @@ index 0732d55..170ca7c 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1210,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1197,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -349,7 +338,7 @@ index 3e3090d3fcaee6af14801d1e915b56a9d978f646..69d526fab1ce2918e919117ebc974792
  		case AbruptClose:
  		case CleanClose:
 diff --git a/out/zero-client/src/client/zero.js b/out/zero-client/src/client/zero.js
-index a1fec24..efef9b0 100644
+index a1fec24..8339d41 100644
 --- a/out/zero-client/src/client/zero.js
 +++ b/out/zero-client/src/client/zero.js
 @@ -4,7 +4,7 @@ import { AbortError } from "../../../shared/src/abort-error.js";
@@ -361,7 +350,15 @@ index a1fec24..efef9b0 100644
  import { must } from "../../../shared/src/must.js";
  import { clientToServer } from "../../../zero-schema/src/name-mapper.js";
  import { h64 } from "../../../shared/src/hash.js";
-@@ -212,6 +212,8 @@ var Zero = class Zero {
+@@ -120,6 +120,7 @@ function updateNeededReloadReasonMessage(reason) {
+ 	if (reason.message) reasonMsg += " " + reason.message;
+ 	return reasonMsg;
+ }
++var RELOAD_RETRY_MS = 5e3;
+ var serverAheadReloadReason = `Server reported that client is ahead of server. This probably happened because the server is in development mode and restarted. Currently when this happens, the dev server loses its state and on reconnect sees the client as ahead. If you see this in other cases, it may be a bug in Zero.`;
+ function onClientStateNotFoundServerReason(serverErrMsg) {
+ 	return `Server could not find state needed to synchronize this client. ${serverErrMsg}`;
+@@ -212,6 +213,8 @@ var Zero = class Zero {
  	#socketResolver = resolver();
  	#connectionReadyResolver = connectionReadyResolver();
  	#currentConnectAttempt;
@@ -370,7 +367,56 @@ index a1fec24..efef9b0 100644
  	#closeAbortController = new AbortController();
  	#visibilityWatcher;
  	#connectionManager;
-@@ -635,36 +637,52 @@ var Zero = class Zero {
+@@ -230,6 +233,30 @@ var Zero = class Zero {
+ 	query;
+ 	#metrics;
+ 	#reload = () => getBrowserGlobal("location")?.reload();
++	#groupRefused = false;
++	#waitingToReload = false;
++	/**
++	* Closes durably, then reloads. While memory holds the only copy of a
++	* mutation the close fails, so the page stays and this tries again.
++	*/
++	#reloadWhenSaved = async () => {
++		if (this.#waitingToReload || this.closed) return;
++		this.#waitingToReload = true;
++		while (!this.closed) try {
++			if (this.#groupRefused) await this.#rep.disableClientGroup();
++			await this.close();
++		} catch (e) {
++			this.#lc.error?.("Not reloading yet: the local state is not saved", e);
++			if (!this.closed) await sleep(RELOAD_RETRY_MS);
++		}
++		this.#reload();
++	};
++	/** The server refused this client group: stop using it, then reload. */
++	async #retireClientGroup(reload) {
++		this.#groupRefused = true;
++		await this.#rep.disableClientGroup().catch((e) => this.#lc.error?.("Disabling a refused client group failed", e));
++		reload();
++	}
+ 	/**
+ 	* Constructs a new Zero client.
+ 	*/
+@@ -335,7 +362,7 @@ var Zero = class Zero {
+ 		}]), this.#lc);
+ 		const onUpdateNeededCallback = (reason) => {
+ 			if (onUpdateNeeded) onUpdateNeeded(reason);
+-			else reloadWithReason(this.#lc, this.#reload, reason.type, updateNeededReloadReasonMessage(reason));
++			else reloadWithReason(this.#lc, this.#reloadWhenSaved, reason.type, updateNeededReloadReasonMessage(reason));
+ 		};
+ 		this.#onUpdateNeeded = onUpdateNeededCallback;
+ 		this.#rep.onUpdateNeeded = (reason) => {
+@@ -343,7 +370,7 @@ var Zero = class Zero {
+ 		};
+ 		this.#onClientStateNotFound = (kind, message) => {
+ 			if (onClientStateNotFound) onClientStateNotFound();
+-			else reloadWithReason(this.#lc, this.#reload, kind, message);
++			else reloadWithReason(this.#lc, this.#reloadWhenSaved, kind, message);
+ 		};
+ 		this.#rep.onClientStateNotFound = () => {
+ 			this.#onClientStateNotFound(ClientNotFound, ON_CLIENT_STATE_NOT_FOUND_REASON_CLIENT);
+@@ -635,36 +662,52 @@ var Zero = class Zero {
  	get closed() {
  		return this.#connectionManager.is(Closed);
  	}
@@ -441,30 +487,31 @@ index a1fec24..efef9b0 100644
  		}
  	}
  	#onMessage = (e) => {
-@@ -785,8 +803,7 @@ var Zero = class Zero {
+@@ -785,8 +828,7 @@ var Zero = class Zero {
  					message: "A WebSocket message exceeded the server message size limit. This is usually caused by a mutation's args containing a large value such as a base64-encoded image. Consider uploading large files to object storage and storing only the URL in Zero." + recentMessagesInfo
  				});
  				this.#disconnect(lc, messageTooLargeError);
 -				await this.#rep.disableClientGroup();
 -				this.#onClientStateNotFound(InvalidMessage, messageTooLargeError.message);
-+				if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(InvalidMessage, messageTooLargeError.message);
++				await this.#retireClientGroup(() => this.#onClientStateNotFound(InvalidMessage, messageTooLargeError.message));
  			} else {
  				const closeError = new ClientError(wasClean ? {
  					kind: CleanClose,
-@@ -822,18 +839,18 @@ var Zero = class Zero {
+@@ -822,18 +864,18 @@ var Zero = class Zero {
  			message
  		});
  		else if (kind === "SchemaVersionNotSupported") {
 -			await this.#rep.disableClientGroup();
 -			this.#onUpdateNeeded({
-+			if (await this.#rep.retireClientGroup()) this.#onUpdateNeeded({
++			await this.#retireClientGroup(() => this.#onUpdateNeeded({
  				type: "SchemaVersionNotSupported",
  				message
- 			});
+-			});
++			}));
  		} else if (kind === "ClientNotFound") {
 -			await this.#rep.disableClientGroup();
 -			this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message));
-+			if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message));
++			await this.#retireClientGroup(() => this.#onClientStateNotFound(kind, onClientStateNotFoundServerReason(message)));
  		} else if (kind === "InvalidConnectionRequestLastMutationID" || kind === "InvalidConnectionRequestBaseCookie") {
 -			await Promise.all([this.#rep.stopPersist(), this.#rep.stopRefresh()]);
 -			await dropDatabase(this.#rep.idbName, { kvStore: this.#kvStore });
@@ -473,16 +520,16 @@ index a1fec24..efef9b0 100644
 +			* The database stays: other tabs may hold mutations they have not saved
 +			* yet. Garbage collection removes the group once nothing needs it.
 +			*/
-+			if (await this.#rep.retireClientGroup()) this.#onClientStateNotFound(kind, serverAheadReloadReason);
++			await this.#retireClientGroup(() => this.#onClientStateNotFound(kind, serverAheadReloadReason));
  		}
  	}
  	async #handleConnectedMessage(lc, connectedMessage) {
-@@ -1221,7 +1238,11 @@ var Zero = class Zero {
+@@ -1221,7 +1263,11 @@ var Zero = class Zero {
  							throwIfConnectionError(visibilityResult.result);
  							break;
  						}
 -						if (reloadScheduled()) break;
-+						if (reloadScheduled()) {
++						if (reloadScheduled() || this.#groupRefused) {
 +							/** Without a pause this loop starves the reload's own timer. */
 +							await sleep(100);
 +							break;
