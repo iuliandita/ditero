@@ -109,12 +109,12 @@ export type SyncSnapshot = {
 // whose `.client` failed never applied, so it is dropped. A `.server` settling
 // with a "zero" error means the connection dropped (Zero settles every
 // outstanding write then) while the write stays queued in IndexedDB; it stays
-// counted until the next connect, when Zero pushes the queue. Zero has no
-// public count of its queue, so writes queued before a reload are not counted
-// here; they still replay.
+// counted until the next connect, when Zero pushes the queue. From then on,
+// and for writes queued before this page loaded, `watchQueuedEdits` counts them.
 export function createSyncTracker() {
 	let inFlight = 0;
 	let awaitingReconnect = 0;
+	let queued = 0;
 	let rejected = false;
 	let sessionExpired = false;
 	let authRejected = false;
@@ -130,7 +130,7 @@ export function createSyncTracker() {
 
 	function publish() {
 		const next = {
-			pending: inFlight + awaitingReconnect,
+			pending: inFlight + awaitingReconnect + queued,
 			rejected,
 			sessionExpired,
 			authRejected,
@@ -170,6 +170,12 @@ export function createSyncTracker() {
 		connected() {
 			awaitingReconnect = 0;
 			publish();
+		},
+		// `total` is every write in Zero's queue, the ones tracked here included.
+		setQueueLength(total: number) {
+			queued = Math.max(0, total - inFlight - awaitingReconnect);
+			publish();
+			return queued;
 		},
 		dismissRejection() {
 			rejected = false;
@@ -215,6 +221,41 @@ export function trackMutations<Z extends { mutate: unknown }>(
 	};
 	Object.assign(tracked, mutate);
 	Object.defineProperty(zero, "mutate", { value: tracked });
+}
+
+const QUEUE_CHECK_MS = 1_000;
+
+// Keeps edits queued by an earlier page or connection counted until the server
+// confirms them. Call the returned `check` at start and on every connect.
+export function watchQueuedEdits(
+	zero: { pendingMutations(): Promise<number> },
+	tracker: SyncTracker,
+	isConnected: () => boolean,
+): { check: () => void; stop: () => void } {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let latest = 0;
+	const check = () => {
+		clearTimeout(timer);
+		const current = ++latest;
+		zero.pendingMutations().then(
+			(total) => {
+				if (current !== latest) return;
+				if (tracker.setQueueLength(total) > 0 && isConnected())
+					timer = setTimeout(check, QUEUE_CHECK_MS);
+			},
+			(error: unknown) => {
+				if (current === latest)
+					console.error("Counting queued edits failed", error);
+			},
+		);
+	};
+	return {
+		check,
+		stop: () => {
+			latest++;
+			clearTimeout(timer);
+		},
+	};
 }
 
 // Once Zero cannot store edits on this device, an edit made while the server
