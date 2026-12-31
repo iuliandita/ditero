@@ -1586,8 +1586,8 @@
 			}
 		}
 	],
-	"sync_earlier_edits_title": "Modificări nesincronizate dintr-o versiune anterioară",
-	"sync_earlier_edits_detail": "Pe acest dispozitiv există încă modificări făcute cu o versiune anterioară a Ditero care nu au ajuns niciodată pe server. Această versiune nu le poate trimite, dar le păstrează. Nu șterge datele Ditero, nu dezinstala aplicația și întreabă persoana care administrează serverul tău cum le recuperezi cu versiunea anterioară.",
+	"sync_earlier_edits_title": "Modificări nesincronizate pe acest dispozitiv",
+	"sync_earlier_edits_detail": "Pe acest dispozitiv există modificări pe care serverul nu le-a confirmat niciodată, așa că unele ar putea lipsi acolo. Această versiune nu le poate trimite, dar le păstrează. Nu șterge datele Ditero, nu dezinstala aplicația și întreabă persoana care administrează serverul tău cum le recuperezi.",
 	"sync_auth_rejected_title": "Autentificarea pentru sincronizare a fost refuzată",
 	"sync_auth_rejected_detail": "Serverul nu acceptă autentificarea ta. Vom încerca din nou mai rar. Modificările tale rămân salvate pe acest dispozitiv.",
 	"sync_reauth_title": "Autentifică-te ca să sincronizezi",

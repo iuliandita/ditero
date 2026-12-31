@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
 	createSchema,
 	defineMutator,
@@ -8,7 +9,7 @@ import {
 	table,
 	Zero,
 } from "@rocicorp/zero";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { StoreImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/dag/store-impl.js";
 import {
 	assertHash,
@@ -28,6 +29,10 @@ import {
 	withRead,
 	withWrite,
 } from "../../../node_modules/@rocicorp/zero/out/replicache/src/with-transactions.js";
+import { PusherService } from "../../../node_modules/@rocicorp/zero/out/zero-cache/src/services/mutagen/pusher.js";
+import { findEarlierUnsyncedEdits } from "./earlier-edits.ts";
+
+afterEach(() => vi.unstubAllGlobals());
 
 const schema = createSchema({
 	tables: [table("item").columns({ id: string() }).primaryKey("id")],
@@ -39,13 +44,18 @@ const upsert = defineMutator(async ({ tx, args }) => {
 });
 const before = defineMutators({ item: { add: upsert } });
 
-function openClient(userID: string, mutators: unknown = before) {
+function openClient(
+	userID: string,
+	mutators: unknown = before,
+	options: object = {},
+) {
 	return new Zero({
 		userID,
 		cacheURL: null,
 		schema,
 		mutators,
 		logLevel: "error",
+		...options,
 	} as never) as unknown as {
 		idbName: string;
 		mutate(request: unknown): { client: Promise<unknown> };
@@ -162,4 +172,132 @@ it("removes an abandoned client group only once its edits are confirmed", async 
 	expect((await collect()).size).toBe(1);
 	await confirmEdits(name);
 	expect((await collect()).size).toBe(0);
+});
+
+// The server's answer to a client whose sync state it lost or restored.
+async function resetByServer(userID: string, kind: string): Promise<string> {
+	class RefusingSocket extends EventTarget {
+		readyState = 1;
+		constructor() {
+			super();
+			setTimeout(() => {
+				const data = JSON.stringify(["error", { kind, message: "reset" }]);
+				this.dispatchEvent(Object.assign(new Event("message"), { data }));
+			});
+		}
+		send() {}
+		close() {}
+	}
+	vi.stubGlobal("WebSocket", RefusingSocket);
+	let reset!: () => void;
+	const done = new Promise<void>((resolve) => {
+		reset = resolve;
+	});
+	const zero = openClient(userID, before, {
+		cacheURL: "http://localhost:4848",
+		logLevel: "error",
+		logSink: { log: () => {} },
+		onClientStateNotFound: reset,
+	});
+	await done;
+	// Closing fails once the database is gone; the app reloads instead.
+	await zero.close().catch(() => {});
+	vi.unstubAllGlobals();
+	return zero.idbName;
+}
+
+it.each([
+	"InvalidConnectionRequestBaseCookie",
+	"InvalidConnectionRequestLastMutationID",
+	"ClientNotFound",
+])("keeps and reports unsent edits when the server answers %s", async (kind) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdit(userID);
+	expect(await findEarlierUnsyncedEdits(name)).toEqual([]);
+	expect(await resetByServer(userID, kind)).toBe(name);
+
+	const next = openClient(userID);
+	expect(await next.pendingMutations()).toBe(0);
+	expect(await findEarlierUnsyncedEdits(name)).toEqual([name]);
+	await next.close();
+});
+
+it("still drops a rejected replica that holds no unsent edits", async () => {
+	const userID = randomUUID();
+	await confirmEdits(await closeWithUnsentEdit(userID));
+	const name = await resetByServer(
+		userID,
+		"InvalidConnectionRequestBaseCookie",
+	);
+	expect((await indexedDB.databases()).map((db) => db.name)).not.toContain(
+		name,
+	);
+});
+
+it("tells the tab that sent a closed tab's edit when the push fails", async () => {
+	const log = { withContext: () => log };
+	const connection = (clientID: string) => ({
+		clientID,
+		wsID: `${clientID}-socket`,
+		revision: 0,
+		user: { id: "user" },
+		mutateContext: {
+			url: "http://localhost/api/zero/mutate",
+			allowedUrlPatterns: [],
+			headerOptions: {},
+		},
+	});
+	const service = new PusherService(
+		{ app: { id: "zero" }, shard: { num: 0 } } as never,
+		log as never,
+		"group",
+		{
+			getConnectionContext: ({ clientID }: { clientID: string }) =>
+				connection(clientID),
+		} as never,
+	);
+	const sender = service.initConnection(connection("open") as never);
+	const bystander = service.initConnection(connection("other") as never);
+	const outcome = async (stream: AsyncIterable<unknown>) => {
+		for await (const _ of stream);
+	};
+	const failed = outcome(sender);
+	const untouched = outcome(bystander);
+	service.enqueuePush(
+		connection("open") as never,
+		{
+			clientGroupID: "group",
+			mutations: [
+				{
+					type: "custom",
+					id: 3,
+					clientID: "closed",
+					name: "item.add",
+					args: [],
+				},
+			],
+			pushVersion: 1,
+			requestID: "request",
+			timestamp: 0,
+		} as never,
+	);
+	const stopped = service.run();
+	await expect(failed).rejects.toMatchObject({
+		errorBody: {
+			kind: "PushFailed",
+			mutationIDs: [{ clientID: "closed", id: 3 }],
+		},
+	});
+	bystander.cancel();
+	await untouched;
+	await service.stop();
+	await stopped;
+});
+
+it("ships the same push fix in the server image", async () => {
+	const read = (path: string) =>
+		readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
+	expect(read("patches/@rocicorp%252Fzero@1.11.1.patch")).toContain(
+		read("deploy/docker/zero-runtime/patches/@rocicorp__zero@1.11.1.patch"),
+	);
 });

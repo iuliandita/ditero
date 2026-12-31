@@ -342,6 +342,10 @@ the browser's previous local database and Ditero shows a notice; this version
 cannot send them. The database is kept until they are sent or the site data is
 cleared, so do not clear it while people still need those edits.
 
+Restoring an older server backup resets sync on devices that are ahead of it.
+They load the restored data and show the same notice if they held unsent edits;
+those edits stay on the device but are not sent.
+
 Clients up to 0.1.0-beta.5 did not do this: any upgrade that added, removed or
 renamed an action left unsent edits behind without a notice, and a local database
 unused for two days was deleted even if it held some.

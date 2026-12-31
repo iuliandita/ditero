@@ -22,6 +22,7 @@ overrides:
   ws: 8.23.4
 
 patchedDependencies:
+  '@rocicorp/zero@1.11.1': 64104e7ca9af3790a67af2b86372fcc1ea6d9fb5ac1aa0c704ec9a6d5cfd81e7
   postgres@3.4.7: 1ab70f82038a98cb34611424c35af68a1d87aa3bd8ed78a7f863c628ae3aeac7
 
 importers:
@@ -30,7 +31,7 @@ importers:
     dependencies:
       '@rocicorp/zero':
         specifier: 1.11.1
-        version: 1.11.1(@opentelemetry/core@2.8.0(@opentelemetry/api@1.9.1))
+        version: 1.11.1(patch_hash=64104e7ca9af3790a67af2b86372fcc1ea6d9fb5ac1aa0c704ec9a6d5cfd81e7)(@opentelemetry/core@2.8.0(@opentelemetry/api@1.9.1))
 
 packages:
 
@@ -2555,7 +2556,7 @@ snapshots:
     dependencies:
       node-gyp-build: 4.8.4
 
-  '@rocicorp/zero@1.11.1(@opentelemetry/core@2.8.0(@opentelemetry/api@1.9.1))':
+  '@rocicorp/zero@1.11.1(patch_hash=64104e7ca9af3790a67af2b86372fcc1ea6d9fb5ac1aa0c704ec9a6d5cfd81e7)(@opentelemetry/core@2.8.0(@opentelemetry/api@1.9.1))':
     dependencies:
       '@badrap/valita': 0.5.5
       '@databases/escape-identifier': 1.0.3

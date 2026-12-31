@@ -1558,8 +1558,8 @@
 			}
 		}
 	],
-	"sync_earlier_edits_title": "Unsynced edits from an earlier version",
-	"sync_earlier_edits_detail": "This device still holds edits made with an earlier version of Ditero that never reached the server. This version can't send them, but it keeps them. Don't clear Ditero's data or uninstall it, and ask whoever runs your server how to recover them with the earlier version.",
+	"sync_earlier_edits_title": "Unsynced edits on this device",
+	"sync_earlier_edits_detail": "This device holds edits the server never confirmed, so some may be missing there. This version can't send them, but it keeps them. Don't clear Ditero's data or uninstall it, and ask whoever runs your server how to recover them.",
 	"sync_auth_rejected_title": "Sync sign-in refused",
 	"sync_auth_rejected_detail": "The server is not accepting your sign-in. Trying again less often. Your changes remain saved on this device.",
 	"sync_reauth_title": "Sign in to sync",
