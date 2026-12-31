@@ -317,9 +317,9 @@ test("desktop: an edit made offline reaches the server after an update changes t
 	await expect(page.getByText(title)).toBeVisible();
 
 	// Makes the stored replica look like one from a version with one mutator
-	// fewer. Resolves to whether it found the unsent edit's client group.
+	// fewer. Resolves to whether the unsent task was saved in it.
 	const age = () =>
-		page.evaluate(async () => {
+		page.evaluate(async (saved) => {
 			type Group = {
 				mutatorNames: string[];
 				mutationIDs: Record<string, number>;
@@ -337,6 +337,11 @@ test("desktop: an edit made offline reaches the server after an update changes t
 				const chunks = db
 					.transaction("chunks", "readwrite")
 					.objectStore("chunks");
+				const rows = JSON.stringify(await done(chunks.getAll()));
+				if (!rows.includes(saved)) {
+					db.close();
+					continue;
+				}
 				const key = `c/${await done(chunks.get("h/client-groups"))}/d`;
 				const groups = (await done(chunks.get(key))) as Record<string, Group>;
 				for (const group of Object.values(groups)) {
@@ -352,7 +357,7 @@ test("desktop: an edit made offline reaches the server after an update changes t
 				db.close();
 			}
 			return aged;
-		});
+		}, title);
 	const url = page.url();
 	await expect.poll(age, { timeout: 20_000 }).toBe(true);
 	// No client may be running when the update opens the replica.
