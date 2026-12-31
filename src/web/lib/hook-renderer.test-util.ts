@@ -39,6 +39,14 @@ export const hookMocks = {
 		own.value ??= { current: initial };
 		return own.value;
 	},
+	useCallback(callback: unknown, deps?: unknown[]) {
+		const own = slot();
+		if (changed(own.deps, deps)) {
+			own.deps = deps;
+			own.value = callback;
+		}
+		return own.value;
+	},
 	useEffect(effect: () => unknown, deps?: unknown[]) {
 		const own = slot();
 		if (!changed(own.deps, deps)) return;
@@ -91,6 +99,29 @@ function render(root: ReactElement): Output[] {
 export const text = (output: Output[]): string =>
 	output
 		.map((node) => (typeof node === "string" ? node : text(node.children)))
+		.join("");
+
+const HIDDEN =
+	/(?:^|\s)(?:hidden|invisible|collapse|sr-only|opacity-0|text-transparent|size-0|h-0|w-0)(?:\s|$)/;
+
+// Text a sighted person can read: drops whatever the markup hides.
+export const visibleText = (output: Output[]): string =>
+	output
+		.map((node) => {
+			if (typeof node === "string") return node;
+			const { hidden, className, style } = node.props as {
+				hidden?: boolean;
+				className?: string;
+				style?: Record<string, unknown>;
+			};
+			return hidden ||
+				HIDDEN.test(className ?? "") ||
+				style?.display === "none" ||
+				style?.visibility === "hidden" ||
+				style?.opacity === 0
+				? ""
+				: visibleText(node.children);
+		})
 		.join("");
 
 export function find(

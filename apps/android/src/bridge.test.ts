@@ -137,17 +137,30 @@ test.each([
 	["https://other.test", "DHQXRQ"],
 	["https://example.test:8443", "46AS83"],
 ])("a grant carries the matching code for its server: %s", async (server, code) => {
+	snapshot.server = {
+		origin: server,
+		queryUrl: `${server}/api/zero/query`,
+		mutateUrl: `${server}/api/zero/mutate`,
+	};
 	await connectBridge();
 	const authorizeUrl = `${server}/native/authorize?grantId=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc`;
 	const expiresAt = "2030-01-01T00:00:00Z";
 	grantReply = { authorizeUrl, expiresAt };
-	expect(await requestGrant()).toEqual({ authorizeUrl, expiresAt, code });
+	expect(await requestGrant()).toEqual({
+		authorizeUrl,
+		expiresAt,
+		origin: server,
+		code,
+	});
 });
 
-test("a grant reply without a grant id is refused", async () => {
+test.each([
+	`${origin}/native/authorize`,
+	"https://other.test/native/authorize?grantId=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+])("a grant reply without a grant id, or for another server, is refused: %s", async (authorizeUrl) => {
 	await connectBridge();
 	grantReply = {
-		authorizeUrl: `${origin}/native/authorize`,
+		authorizeUrl,
 		expiresAt: "2030-01-01T00:00:00Z",
 	};
 	await expect(requestGrant()).rejects.toMatchObject({

@@ -296,6 +296,8 @@ The code is six Crockford base32 characters taken from the SHA-256 hash of
 (`src/domain/native-sign-in-code.ts`). The app uses the origin of the authorize URL
 its host built from the selected server; the consent page uses the origin in its own
 address bar. Both are the lowercase origin without a default port or trailing slash.
+The apps show that same origin, and refuse to select a numeric host that a browser
+would rewrite, such as `127.1`; enter the full address, `127.0.0.1`.
 The public URL in the server's configuration is not used, so a proxy or a second
 public address does not change the code. If a proxy redirects the consent page to
 another address, the codes differ: select the final address in the app.
@@ -308,13 +310,17 @@ searches for a grant ID with the same short code, because the app accepts the ID
 selected server returns. That is why both screens ask for the server address too.
 
 The request age and expiry come from the database clock and then advance on a timer
-that clock changes do not affect. The page withdraws **Allow this device** when the
-request expires.
+that clock changes do not affect. The remaining time counts from when the page asked
+for the preview, so a slow response does not extend it. The page withdraws **Allow
+this device** when the request expires, checks again when you return to the page and
+before it sends the approval, and asks the server again after the device slept or its
+clock changed.
 
 Version differences:
 
-- An older app shows no code. The page tells its users to continue only in the
-  browser tab their app opened for this attempt.
+- An older app shows no code. A closed note on the page tells its users to continue
+  only if the server address matches and their app opened this browser tab for this
+  attempt.
 - An older server shows no code in the browser. A newer app says so, and tells its
   users to continue only in the tab it opened and to check the server address there.
 - A new consent page refuses a preview from an older server and reports that the

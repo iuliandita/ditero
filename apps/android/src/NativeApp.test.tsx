@@ -52,15 +52,18 @@ vi.mock("./bridge.ts", () => ({
 	installNativeWebSocket: () => () => {},
 	subscribeTaskLinkRefusals: () => () => {},
 	selectServer: async () => {},
-	requestGrant: async () => ({ code: "1MSM3G" }),
+	requestGrant: async () => ({
+		origin: "https://granted.test",
+		code: "1MSM3G",
+	}),
 	openBrowser: async () => {},
 }));
 
 import {
-	byTestId,
 	find,
 	mount,
 	text,
+	visibleText,
 } from "../../../src/web/lib/hook-renderer.test-util.ts";
 import { NativeApp } from "./NativeApp.tsx";
 
@@ -78,9 +81,9 @@ test("the waiting screen shows the matching code and the server to compare", asy
 		preventDefault: () => {},
 	});
 	const waiting = await app.until((o) => text(o).includes("Finish signing in"));
-	const code = find(waiting, byTestId("native-sign-in-code"));
-	expect(text(code ? [code] : [])).toContain("1MS M3G");
-	expect(text(waiting)).toContain("https://example.test");
-	expect(text(waiting)).toContain("this same code and server address");
-	expect(text(waiting)).toContain("Older servers don't show one");
+	const shown = visibleText(waiting);
+	expect(shown).toContain("1MS M3G");
+	expect(shown).toContain("https://granted.test");
+	expect(shown).toContain("this same code and server address");
+	expect(shown).toContain("Older servers don't show one");
 });

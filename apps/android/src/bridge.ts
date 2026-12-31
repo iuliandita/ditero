@@ -641,26 +641,26 @@ export async function ensureBootstrap(): Promise<{ workspaceId: string }> {
 export type GrantInfo = {
 	authorizeUrl: string;
 	expiresAt: string;
+	origin: string;
 	code: string;
 };
 
 export async function requestGrant(): Promise<GrantInfo> {
-	const { origin, grantId, ...grant } = await request(
-		{ op: "grant" },
-		(reply) => {
-			const authorizeUrl = field(ok(reply), "authorizeUrl");
-			const url = new URL(authorizeUrl);
-			const grantId = url.searchParams.get("grantId");
-			if (!grantId) throw new NativeError("invalid-reply");
-			return {
-				authorizeUrl,
-				expiresAt: field(reply, "expiresAt"),
-				origin: url.origin,
-				grantId,
-			};
-		},
-	);
-	return { ...grant, code: await nativeSignInCode(origin, grantId) };
+	const { grantId, ...grant } = await request({ op: "grant" }, (reply) => {
+		const authorizeUrl = field(ok(reply), "authorizeUrl");
+		const url = new URL(authorizeUrl);
+		const grantId = url.searchParams.get("grantId");
+		// The code and the address people compare must come from one origin.
+		if (!grantId || url.origin !== bridgeState().server?.origin)
+			throw new NativeError("invalid-reply");
+		return {
+			authorizeUrl,
+			expiresAt: field(reply, "expiresAt"),
+			origin: url.origin,
+			grantId,
+		};
+	});
+	return { ...grant, code: await nativeSignInCode(grant.origin, grantId) };
 }
 
 export async function openBrowser(): Promise<void> {

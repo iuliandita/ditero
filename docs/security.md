@@ -169,8 +169,9 @@ native session. The consent page shows a matching code, the age of the request a
 device name claimed by the requester. Allow a request only if the app on your own
 device shows the same code and the same server address. The code alone does not protect
 you if the app is connected to a hostile server. A link or code that someone sent you
-is not evidence that the request is yours. If an older app shows no code, allow the
-request only in the browser tab that app opened for this attempt. Credentials remain in native storage. After sign-out or session/device
+is not evidence that the request is yours. If you know that your app is an
+older version without a code, the server address must still match, and that app must
+have opened the browser tab for this attempt. Credentials remain in native storage. After sign-out or session/device
 revocation commits, subsequent HTTP requests (including Zero query and mutation
 requests) reject the old session. Already-open Zero subscriptions revalidate through
 `/api/zero/query` every 30 seconds in shipped Compose, AIO, Helm and Kustomize

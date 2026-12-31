@@ -253,6 +253,7 @@ function NativeAppRoutes({
 				const grant = await requestGrant();
 				await openBrowser();
 				if (owner === epoch.current) {
+					setOrigin(grant.origin);
 					setCode(grant.code);
 					setApproval(true);
 				}

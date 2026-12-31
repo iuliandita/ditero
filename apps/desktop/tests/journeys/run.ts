@@ -15,6 +15,7 @@ import {
 	stopChildren,
 	until,
 	untrustedFixture,
+	visibleSignInCode,
 } from "./stack.ts";
 
 type Result = {
@@ -233,10 +234,8 @@ try {
 		await native.fill("#native-server", origin);
 		await native.click('button[type="submit"]');
 		await selected?.();
-		const code = await until("app matching code", () =>
-			native.evaluate<string>(
-				`document.querySelector('[data-testid="native-sign-in-code"] [aria-hidden="true"]')?.innerText`,
-			),
+		const code = await until("visible app matching code", () =>
+			native.evaluate<string | null>(visibleSignInCode),
 		);
 		await browser?.consent(origin, email, password, code);
 		await until("finish sign-in control", () =>

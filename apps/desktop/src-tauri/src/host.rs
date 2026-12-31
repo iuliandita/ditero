@@ -1498,7 +1498,7 @@ impl Actor {
                 if !self.sockets.is_empty() {
                     return Err("busy");
                 }
-                let origin = protocol::origin(protocol::string(v, "origin")?)?;
+                let origin = protocol::selected_origin(protocol::string(v, "origin")?)?;
                 if self.origin.as_ref() != Some(&origin) {
                     let mut next = self.registry.clone();
                     next.selected = Some(origin.clone());

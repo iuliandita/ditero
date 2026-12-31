@@ -81,6 +81,16 @@ pub fn origin(raw: &str) -> Result<String> {
     }
     Ok(format!("https://{}", authority(rest)?))
 }
+/// For a newly chosen server only: the vault also validates stored origins with `origin`,
+/// and one refusal there would discard every account. Hosts that a browser rewrites, such
+/// as 127.1, would show a different address on the consent page.
+pub fn selected_origin(raw: &str) -> Result<String> {
+    let value = origin(raw)?;
+    match Url::parse(&value) {
+        Ok(url) if url.origin().ascii_serialization() == value => Ok(value),
+        _ => Err("invalid-origin"),
+    }
+}
 pub fn endpoint(raw: &str) -> Result<String> {
     if raw.len() > 255
         || !plain(raw)
@@ -868,6 +878,31 @@ mod tests {
         }
         assert!(parse(r#"{"a":{"b":1,"b":2}}"#).is_err());
         assert!(parse("{} {}").is_err());
+    }
+    #[test]
+    fn selection_refuses_hosts_a_browser_would_rewrite() {
+        for s in [
+            "https://127.1:8443",
+            "https://2130706433",
+            "https://0x7f.0.0.1",
+            "https://0x7f000001",
+            "https://127.0.0.01",
+            "https://010.0.0.1",
+            "https://1.2.3.4.5",
+            "https://256.0.0.1",
+            "https://example.1",
+        ] {
+            assert_eq!(selected_origin(s), Err("invalid-origin"), "{s}");
+        }
+        for s in [
+            "https://127.0.0.1:8443",
+            "https://192.168.0.10",
+            "https://1.example.com",
+            "https://0x7f.example.com",
+        ] {
+            assert_eq!(selected_origin(s), Ok(s.into()));
+        }
+        assert_eq!(origin("https://127.1"), Ok("https://127.1".into()));
     }
     #[test]
     fn protocol_keeps_init_bytes_and_never_accepts_caller_credentials() {

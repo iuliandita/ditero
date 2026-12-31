@@ -98,6 +98,9 @@ test("system browser retains the native grant and approves only after explicit c
 		await expect(panel.getByTestId("native-sign-in-code")).toContainText(
 			`${code.slice(0, 3)} ${code.slice(3)}`,
 		);
+		await expect(
+			panel.getByText(`${code.slice(0, 3)} ${code.slice(3)}`, { exact: true }),
+		).toBeVisible();
 		await expect(panel.getByText(web, { exact: true })).toBeVisible();
 		await expect(panel.getByText(/minutes? ago$/)).toBeVisible();
 		await expect(

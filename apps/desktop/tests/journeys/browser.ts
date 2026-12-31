@@ -5,7 +5,15 @@ import { Agent, request as httpsRequest } from "node:https";
 import { resolve } from "node:path";
 import { TLSSocket } from "node:tls";
 import { chromium } from "@playwright/test";
-import { background, evidence, freePort, run, state, until } from "./stack.ts";
+import {
+	background,
+	evidence,
+	freePort,
+	run,
+	state,
+	until,
+	visibleSignInCode,
+} from "./stack.ts";
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
@@ -293,9 +301,9 @@ end tell`,
 				await page.getByTestId("password").fill(password);
 				await page.getByTestId("signin").click();
 			}
-			const code = await page
-				.locator('[data-testid="native-sign-in-code"] [aria-hidden="true"]')
-				.innerText();
+			const code = await until("visible browser matching code", () =>
+				page.evaluate<string | null>(visibleSignInCode),
+			);
 			assert.equal(code, appCode, "App and browser must show the same code");
 			await page
 				.getByRole("button", { name: "Allow this device", exact: true })

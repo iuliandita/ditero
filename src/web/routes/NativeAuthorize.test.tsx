@@ -16,7 +16,13 @@ vi.mock("./Login.tsx", () => ({
 	Login: () => null,
 }));
 
-import { byTestId, find, mount, text } from "../lib/hook-renderer.test-util.ts";
+import {
+	byTestId,
+	find,
+	mount,
+	text,
+	visibleText,
+} from "../lib/hook-renderer.test-util.ts";
 import { NativeAuthorize } from "./NativeAuthorize.tsx";
 
 const GRANT = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc";
@@ -45,17 +51,21 @@ beforeEach(() => {
 	});
 	locale.value = "en";
 	preview = PREVIEW;
-	vi.stubGlobal("window", {
-		location: new URL(
-			`https://EXAMPLE.test:443/native/authorize?grantId=${GRANT}`,
-		),
-	});
+	vi.stubGlobal(
+		"window",
+		Object.assign(new EventTarget(), {
+			location: new URL(
+				`https://EXAMPLE.test:443/native/authorize?grantId=${GRANT}`,
+			),
+		}),
+	);
 	vi.stubGlobal(
 		"fetch",
 		vi.fn(async () => Response.json(preview)),
 	);
 });
 afterEach(() => {
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
@@ -68,13 +78,21 @@ async function open() {
 }
 
 test("consent shows the code for this server, the age and who named the device", async () => {
-	const shown = text((await open()).output);
+	const shown = visibleText((await open()).output);
 	expect(shown).toContain("1MS M3G");
 	expect(shown).toContain("https://example.test");
 	expect(shown).toContain("2 minutes ago");
 	expect(shown).toContain("Device name (claimed by the requester)");
-	expect(shown).toContain("this same code and server address");
-	expect(shown).toContain("your app opened this browser tab itself");
+	expect(shown).toContain("this same server address and code");
+});
+
+test("the missing-code exception is a closed choice that still asks for the address", async () => {
+	const { output } = await open();
+	const exception = find(output, (n) => n.type === "details");
+	expect(exception?.props.open).toBeUndefined();
+	const shown = text(exception ? [exception] : []);
+	expect(shown).toContain("My app is an older version that shows no code");
+	expect(shown).toContain("The server address must still match");
 });
 
 test("the code stays left to right and is read by character in Arabic", async () => {
@@ -108,6 +126,77 @@ test("an open page stops offering Allow when the request expires", async () => {
 	const output = page.render();
 	expect(find(output, allow)).toBeUndefined();
 	expect(find(output, byTestId("native-authorize-invalid"))).toBeDefined();
+});
+
+const invalid = byTestId("native-authorize-invalid");
+const calls = (path: string) =>
+	vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes(path));
+
+test("a preview that arrives after its deadline never offers Allow", async () => {
+	vi.mocked(fetch).mockImplementation(async () => {
+		vi.advanceTimersByTime(3_000);
+		return Response.json({ ...PREVIEW, expiresInSeconds: 1 });
+	});
+	const page = mount(<NativeAuthorize session={session} isPending={false} />);
+	const output = await page.until(
+		(o) => (find(o, allow) ?? find(o, invalid)) !== undefined,
+	);
+	expect(find(output, allow)).toBeUndefined();
+});
+
+test("a slow preview counts its delay toward the deadline", async () => {
+	vi.mocked(fetch).mockImplementationOnce(async () => {
+		vi.advanceTimersByTime(3_000);
+		return Response.json({ ...PREVIEW, expiresInSeconds: 10 });
+	});
+	const { page } = await open();
+	vi.advanceTimersByTime(7_000);
+	expect(find(page.render(), invalid)).toBeDefined();
+});
+
+function clickAllow(output: Parameters<typeof find>[0]) {
+	const button = find(output, allow);
+	if (!button) throw new Error("no Allow button");
+	(button.props.onClick as () => void)();
+}
+
+// Moves the clocks without firing timers, as when the browser throttles them.
+function passWithoutTimers(ms: number) {
+	const now = performance.now();
+	vi.spyOn(performance, "now").mockReturnValue(now + ms);
+	vi.setSystemTime(Date.now() + ms);
+}
+
+test("clicking Allow after the deadline sends nothing", async () => {
+	const { page, output } = await open();
+	passWithoutTimers(170_000);
+	clickAllow(output);
+	expect(find(page.render(), invalid)).toBeDefined();
+	expect(calls("/approve")).toHaveLength(0);
+});
+
+test.each([
+	"visibilitychange",
+	"pageshow",
+	"focus",
+])("returning to the page checks the deadline: %s", async (event) => {
+	const { page } = await open();
+	passWithoutTimers(170_000);
+	window.dispatchEvent(new Event(event));
+	expect(find(page.render(), invalid)).toBeDefined();
+});
+
+test("waking from sleep asks the server again before anything is approved", async () => {
+	const { page, output } = await open();
+	// performance.now() stands still during sleep; the wall clock does not.
+	vi.setSystemTime(Date.now() + 600_000);
+	vi.mocked(fetch).mockImplementation(async () =>
+		Response.json({ code: "invalid-grant" }, { status: 404 }),
+	);
+	clickAllow(output);
+	await page.until((o) => find(o, invalid) !== undefined);
+	expect(calls("/preview")).toHaveLength(2);
+	expect(calls("/approve")).toHaveLength(0);
 });
 
 test.each([
