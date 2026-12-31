@@ -9,10 +9,11 @@ type Provider = Pick<
 
 const RETRY_DELAYS_MS = [50, 200, 500];
 
-// Serialization failure, deadlock, too many connections, server shutdown,
-// crash and startup. Class 08 is every connection exception.
+// Serialization failure, deadlock, lock timeout, too many connections, server
+// shutdown, crash and startup, and lost connections. Protocol violations
+// (08P01) and canceled statements (57014) can repeat forever, so they stay out.
 const TRANSIENT_CODE =
-	/^(40001|40P01|53300|57P0[123]|08...|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|EPIPE)$/;
+	/^(40001|40P01|55P03|53300|57P0[123]|0800[013467]|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|EPIPE)$/;
 // pg reports these without a code.
 const TRANSIENT_MESSAGE =
 	/^(Connection terminated|timeout exceeded when trying to connect|Client has encountered a connection error)/;

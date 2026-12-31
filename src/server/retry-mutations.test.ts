@@ -99,10 +99,12 @@ it.each([
 	[Object.assign(new Error("x"), { code: "40001" }), true],
 	[Object.assign(new Error("x"), { code: "08006" }), true],
 	[Object.assign(new Error("x"), { code: "57P01" }), true],
+	[Object.assign(new Error("x"), { code: "55P03" }), true],
 	[Object.assign(new Error("x"), { code: "ECONNREFUSED" }), true],
 	[new Error("Connection terminated unexpectedly"), true],
 	[Object.assign(new Error("x"), { code: "23505" }), false],
 	[Object.assign(new Error("x"), { code: "57014" }), false],
+	[Object.assign(new Error("x"), { code: "08P01" }), false],
 	[new Error("list not found"), false],
 	["Connection terminated", false],
 ])("classifies %s as temporary: %s", (error, expected) => {
