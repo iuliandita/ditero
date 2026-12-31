@@ -338,6 +338,57 @@ test("a frame handler that retires the page cannot acknowledge for its replaceme
 	expect(sent.filter((command) => command.op === "ws.ack")).toEqual([]);
 });
 
+test("a refused delivery acknowledgement closes the native connection", async () => {
+	snapshot.session = session;
+	await connectBridge();
+	await readConfig();
+	const socket = new NativeWebSocket(
+		"wss://zero.example.test/sync/v53/connect",
+		"opaque",
+	);
+	const onClose = vi.fn<(event: CloseEvent) => void>();
+	socket.onclose = onClose;
+	socket.nativeEvent({ e: "open" });
+	await vi.advanceTimersByTimeAsync(0);
+	socket.nativeEvent({ e: "message", data: "poke part", seq: 5 });
+	const ack = sent.at(-1);
+	if (ack?.op !== "ws.ack") throw new Error("missing acknowledgement");
+	reply(ack, { ok: false, cid: ack.cid, code: "transport-refused" });
+	expect(sent.at(-1)).toMatchObject({ op: "ws.close", cid: ack.cid });
+	expect(socket.readyState).toBe(NativeWebSocket.CLOSED);
+	expect(onClose).toHaveBeenCalledExactlyOnceWith(
+		expect.objectContaining({
+			detail: expect.objectContaining({ code: 1006 }),
+		}),
+	);
+});
+
+test("the page logs a native oversized sync close", async () => {
+	snapshot.session = session;
+	await connectBridge();
+	await readConfig();
+	const socket = new NativeWebSocket(
+		"wss://zero.example.test/sync/v53/connect",
+		"opaque",
+	);
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	try {
+		socket.nativeEvent({ e: "open" });
+		await vi.advanceTimersByTimeAsync(0);
+		socket.nativeEvent({
+			e: "close",
+			code: 1006,
+			reason: "sync message too large",
+		});
+		expect(socket.readyState).toBe(NativeWebSocket.CLOSED);
+		expect(warn).toHaveBeenCalledExactlyOnceWith(
+			"Native WebSocket closed: sync message too large",
+		);
+	} finally {
+		warn.mockRestore();
+	}
+});
+
 test("only confirmed current socket refusal removes native authority", async () => {
 	snapshot.session = session;
 	await connectBridge();

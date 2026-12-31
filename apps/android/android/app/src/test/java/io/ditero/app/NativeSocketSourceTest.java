@@ -10,6 +10,7 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Base64;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -40,7 +41,10 @@ public class NativeSocketSourceTest {
     private static void oversizedFrame(int opcode) throws Exception {
         try (Peer peer = new Peer(null, false)) {
             peer.header(opcode, LIMIT + 1);
-            assertTrue(peer.next() instanceof NativeSocketSource.TooLarge);
+            Object failure = peer.next();
+            assertTrue(failure instanceof NativeSocketSource.TooLarge);
+            assertEquals(new NativeZeroTransport.SocketFailure(1006, "sync message too large"),
+                    NativeZeroTransport.socketFailure((Throwable) failure));
         }
     }
 
@@ -124,6 +128,47 @@ public class NativeSocketSourceTest {
             peer.frame(0x88, peer.readClientFrame(0x88));
             assertEquals(1000, peer.next());
         }
+    }
+
+    @Test public void stalledPageClosesWith1013() throws Exception {
+        try (Peer peer = new Peer(new NativeSocketFlow(50), false)) {
+            peer.frame(0x81, new byte[]{'a'});
+            assertEquals("a", ((Delivery) peer.next()).message);
+            // The next data header is enough to start waiting for page credit.
+            peer.header(0x82, 1);
+            Object failure = peer.next();
+            assertTrue(failure instanceof NativeSocketFlow.Stalled);
+            assertEquals(new NativeZeroTransport.SocketFailure(1013, "page delivery stalled"),
+                    NativeZeroTransport.socketFailure((Throwable) failure));
+        }
+    }
+
+    @Test public void acknowledgementRequiresTheCapturedPageServerSessionAndHandle() throws Exception {
+        Object page = new Object();
+        Object server = new Object();
+        Object session = new Object();
+        NativeSocketFlow flow = new NativeSocketFlow(0);
+        double sequence = flow.sent();
+        var owner = new NativeZeroTransport.SocketDeliveryOwner(page, server, session, "live", 1);
+        Map<String, Object> valid = Map.of("gen", 1.0, "body", sequence, "id", "live");
+        owner.acknowledge(flow, new Object(), server, session, "live", 1, valid);
+        assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        owner.acknowledge(flow, page, new Object(), session, "live", 1, valid);
+        assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        owner.acknowledge(flow, page, server, new Object(), "live", 1, valid);
+        assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        owner.acknowledge(flow, page, server, session, "retired", 1, valid);
+        assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        owner.acknowledge(flow, page, server, session, "live", 2, valid);
+        assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        for (Map<String, Object> invalid : java.util.List.of(
+                Map.<String, Object>of("gen", 2.0, "body", sequence, "id", "live"),
+                Map.<String, Object>of("gen", 1.0, "body", sequence, "id", "retired"))) {
+            owner.acknowledge(flow, page, server, session, "live", 1, invalid);
+            assertThrows(NativeSocketFlow.Stalled.class, flow::awaitCredit);
+        }
+        owner.acknowledge(flow, page, server, session, "live", 1, valid);
+        flow.awaitCredit();
     }
 
     @Test public void peerCanCloseWhileThePageStillOwnsTheLastMessage() throws Exception {

@@ -1831,25 +1831,36 @@ final class NativeZeroTransport {
 
     private void wsAck(JavaScriptReplyProxy proxy, Integer cid, Map<String, Object> fields) {
         Sock sock = cid == null ? null : socks.get(cid);
-        if (!ready || sock == null || sock.flow == null || page != proxy || sock.reply != proxy
-                || sock.gen != generation || smallInt(fields.get("gen"), 0, Integer.MAX_VALUE, -1) != generation
-                || sock.server != context || sock.owner != session
-                || !sock.authHandle.equals(handle) || !sock.authHandle.equals(fields.get("id"))) return;
-        Object value = fields.get("body");
-        if (value instanceof Double) {
-            double sequence = (Double) value;
-            if (sequence >= 1 && sequence <= 9007199254740991L && sequence == Math.rint(sequence))
-                sock.flow.acknowledge((long) sequence);
+        if (!ready || sock == null || sock.delivery == null || page != proxy) return;
+        sock.delivery.acknowledge(sock.flow, proxy, context, session, handle, generation, fields);
+    }
+
+    record SocketDeliveryOwner(Object page, Object server, Object session, String handle, int generation) {
+        void acknowledge(NativeSocketFlow flow, Object currentPage, Object currentServer, Object currentSession,
+                         String currentHandle, int currentGeneration, Map<String, Object> fields) {
+            if (page != currentPage || server != currentServer || session != currentSession
+                    || generation != currentGeneration
+                    || smallInt(fields.get("gen"), 0, Integer.MAX_VALUE, -1) != generation
+                    || !handle.equals(currentHandle) || !handle.equals(fields.get("id"))) return;
+            if (fields.get("body") instanceof Double sequence
+                    && sequence >= 1 && sequence <= 9007199254740991L && sequence == Math.rint(sequence))
+                flow.acknowledge(sequence.longValue());
         }
+    }
+
+    record SocketFailure(int code, String reason) {}
+
+    static SocketFailure socketFailure(Throwable error) {
+        if (error instanceof NativeSocketFlow.Stalled) return new SocketFailure(1013, error.getMessage());
+        // Zero treats 1009 as a server refusal of a client write and disables its client group.
+        return new SocketFailure(1006, error instanceof NativeSocketSource.TooLarge ? error.getMessage() : "");
     }
 
     private final class Sock extends WebSocketListener {
         final int cid;
         final int gen;
         final JavaScriptReplyProxy reply;
-        final ServerContext server;
-        final Session owner;
-        final String authHandle;
+        final SocketDeliveryOwner delivery;
         final NativeSocketFlow flow;
         WebSocket ws;
         boolean opened;
@@ -1862,9 +1873,7 @@ final class NativeZeroTransport {
             this.cid = cid;
             this.gen = gen;
             this.reply = reply;
-            this.server = server;
-            this.owner = owner;
-            this.authHandle = authHandle;
+            this.delivery = acknowledged ? new SocketDeliveryOwner(reply, server, owner, authHandle, gen) : null;
             this.flow = acknowledged ? new NativeSocketFlow() : null;
         }
 
@@ -2013,10 +2022,8 @@ final class NativeZeroTransport {
                 stopFlow();
                 queue(put(put(event("error"), "status", response == null ? 0 : response.code()),
                         "kind", t.getClass().getSimpleName()), false);
-                // Zero treats 1009 as a server refusal of a client write and disables its client group.
-                if (t instanceof NativeSocketSource.TooLarge) closeEvent(1006, t.getMessage(), false);
-                else if (t instanceof NativeSocketFlow.Stalled) closeEvent(1013, t.getMessage(), false);
-                else closeEvent(1006, "", false);
+                SocketFailure failure = socketFailure(t);
+                closeEvent(failure.code(), failure.reason(), false);
             }
         }
     }

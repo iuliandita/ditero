@@ -7,9 +7,19 @@ import java.util.concurrent.atomic.AtomicLong;
 /** One outstanding page delivery. Only the socket reader waits for credit. */
 final class NativeSocketFlow {
     private static final AtomicLong SEQUENCE = new AtomicLong();
-    private static final long WAIT_NANOS = TimeUnit.SECONDS.toNanos(20);
+    // Close before Zero's downstream send deadline (see zero-protocol-pin.test.ts).
+    static final long PAGE_DELIVERY_TIMEOUT_MS = 8000;
+    private final long waitNanos;
     private long outstanding;
     private boolean stopped;
+
+    NativeSocketFlow() {
+        this(PAGE_DELIVERY_TIMEOUT_MS);
+    }
+
+    NativeSocketFlow(long waitMillis) {
+        waitNanos = TimeUnit.MILLISECONDS.toNanos(waitMillis);
+    }
 
     synchronized long sent() {
         outstanding = SEQUENCE.incrementAndGet();
@@ -29,7 +39,7 @@ final class NativeSocketFlow {
     }
 
     synchronized void awaitCredit() throws InterruptedIOException {
-        long deadline = System.nanoTime() + WAIT_NANOS;
+        long deadline = System.nanoTime() + waitNanos;
         while (!stopped && outstanding != 0) {
             long remaining = deadline - System.nanoTime();
             if (remaining <= 0) throw new Stalled();

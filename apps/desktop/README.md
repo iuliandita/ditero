@@ -22,10 +22,13 @@ messages to 1 MiB. The bundled page sends an owner-bound `ws.ack` after dispatch
 each message to Zero. A socket queues one data message for the page, reads at most
 one more while waiting, and then pauses reads until the page acknowledges.
 Control frames ahead of the pause and outbound writes still pass, including a
-local close. If another message waits 20 seconds for delivery, code 1013 closes
-the socket so Zero can reconnect. Ongoing acknowledgements let a large initial
-sync continue. Mixed versions that share the same Zero protocol can still
-exchange frames without acknowledgements.
+local close. The page can acknowledge while the host is waiting for an HTTP
+request. After 8 seconds of waiting for the page, the host closes the socket with
+retryable code 1013. The wait starts again for each delivery, so an initial sync
+can take longer. If Zero's cache reaches its own send timeout, the bundled client
+keeps its reconnect loop active. A new attempt can make progress once the page
+keeps up. Mixed versions that share the same Zero protocol can still exchange
+frames without acknowledgements.
 
 The native vault uses the operating system credential store: Secret Service on
 Linux, Keychain on macOS, and Credential Manager on Windows. A locked or unavailable

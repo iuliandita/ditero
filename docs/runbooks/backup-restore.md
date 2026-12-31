@@ -352,3 +352,9 @@ those edits stay on the device but are not sent.
 Clients up to 0.1.0-beta.5 did not do this: any upgrade that added, removed or
 renamed an action left unsent edits behind without a notice, and a local database
 unused for two days was deleted even if it held some.
+
+After an upgrade or restore, an initial sync can briefly stall while a device
+processes incoming changes. Updated clients automatically retry after the Zero
+cache reports a WebSocket send timeout. An older client can require reopening
+the page or app after that error. Upgrading or rolling back this retry behavior
+uses the same backup set and local sync data.
