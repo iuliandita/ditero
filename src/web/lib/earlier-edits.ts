@@ -18,6 +18,7 @@ type RegistryEntry = {
 	replicacheName?: unknown;
 	replicacheFormatVersion?: unknown;
 };
+type RegisteredDatabase = RegistryEntry & { name: string; version: number };
 type ClientGroup = {
 	disabled?: boolean;
 	mutationIDs?: Record<string, number>;
@@ -125,35 +126,199 @@ async function read(
 	return Promise.all(keys.map((key) => request(store.get(key), ms)));
 }
 
-// Mirrors Zero's clientGroupHasPendingMutations.
-function hasPending(group: ClientGroup): boolean {
+// Mirrors Zero's clientGroupHasPendingMutations, apart from `ignored` clients.
+function hasPending(
+	group: ClientGroup,
+	ignored: readonly string[] = [],
+): boolean {
 	const acked = group.lastServerAckdMutationIDs ?? {};
 	return Object.entries(group.mutationIDs ?? {}).some(
-		([client, id]) => id > (acked[client] ?? 0),
+		([client, id]) => !ignored.includes(client) && id > (acked[client] ?? 0),
 	);
+}
+
+// `store` must stay in one transaction, or a write in between could delete the
+// chunk.
+async function storeHasPending(
+	store: IDBObjectStore,
+	ms: number,
+	counts: (group: ClientGroup) => boolean = (group) => hasPending(group),
+): Promise<boolean> {
+	const head = await request(store.get("h/client-groups"), ms);
+	if (typeof head !== "string") return false;
+	const groups: unknown = await request(store.get(`c/${head}/d`), ms);
+	if (typeof groups !== "object" || groups === null) return false;
+	return Object.values(groups as Record<string, ClientGroup>).some(counts);
 }
 
 async function databaseHasPending(
 	idb: IDBFactory,
 	name: string,
 	ms: () => number,
-	disabledOnly: boolean,
+	counts?: (group: ClientGroup) => boolean,
 ): Promise<boolean> {
 	const db = await openExisting(idb, name, ms());
 	try {
 		if (!db.objectStoreNames.contains(STORE)) return false;
-		// One transaction, or a write in between could delete the chunk.
-		const store = db.transaction(STORE, "readonly").objectStore(STORE);
-		const head = await request(store.get("h/client-groups"), ms());
-		if (typeof head !== "string") return false;
-		const groups: unknown = await request(store.get(`c/${head}/d`), ms());
-		if (typeof groups !== "object" || groups === null) return false;
-		return Object.values(groups as Record<string, ClientGroup>).some(
-			(group) => hasPending(group) && (!disabledOnly || group.disabled),
+		return await storeHasPending(
+			db.transaction(STORE, "readonly").objectStore(STORE),
+			ms(),
+			counts,
 		);
 	} finally {
 		db.close();
 	}
+}
+
+// Databases Zero registered that still exist. `step` bounds each request.
+async function registeredDatabases(
+	idb: IDBFactory,
+	step: () => number,
+): Promise<RegisteredDatabase[]> {
+	const listed = new Map(
+		(
+			await bounded<IDBDatabaseInfo[]>(
+				(resolve, reject) => idb.databases().then(resolve, reject),
+				step(),
+			)
+		).map((db) => [db.name, db.version ?? 1]),
+	);
+	if (!listed.has(REGISTRY)) return [];
+	const registry = await openExisting(idb, REGISTRY, step());
+	try {
+		const [record] = await read(registry, ["dbs"], step());
+		return Object.values(
+			(record ?? {}) as Record<string, RegistryEntry>,
+		).flatMap((entry) => {
+			if (typeof entry.name !== "string") return [];
+			const version = listed.get(entry.name);
+			return version === undefined
+				? []
+				: [{ ...entry, name: entry.name, version }];
+		});
+	} finally {
+		registry.close();
+	}
+}
+
+function boundedSteps(): () => number {
+	const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+	return () => Math.max(1, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
+}
+
+// The storage scope (server, on native) that a Zero database belongs to.
+export function databaseScope(idbName: string): string | undefined {
+	return /^rep:(.+):\d+:[^:]*$/.exec(idbName)?.[1];
+}
+
+export type AccountDatabase = {
+	name: string;
+	version: number;
+	readable: boolean;
+};
+
+// Every database Zero keeps for this account, in any schema version. Without a
+// `scope`, every storage scope counts.
+export async function accountDatabases(
+	userID: string,
+	scope?: string,
+	idb: IDBFactory = indexedDB,
+): Promise<AccountDatabase[]> {
+	const prefix = `zero-${userID}-`;
+	return (await registeredDatabases(idb, boundedSteps())).flatMap(
+		({ name, version, replicacheName, replicacheFormatVersion }) => {
+			if (typeof replicacheName !== "string") return [];
+			const owned =
+				scope !== undefined
+					? replicacheName === scope
+					: replicacheName.startsWith(prefix) &&
+						// The rest is Zero's base-36 scope hash, so no longer ID can match.
+						/^[0-9a-z]+$/.test(replicacheName.slice(prefix.length));
+			return owned
+				? [{ name, version, readable: replicacheFormatVersion === FORMAT }]
+				: [];
+		},
+	);
+}
+
+// Whether a database may hold edits the server never acknowledged. One that
+// cannot be read counts, so nobody is told their edits are safe on a guess.
+// `running` clients are skipped: they know their own state better than the disk.
+export async function mayHoldUnsyncedEdits(
+	{ name, readable }: AccountDatabase,
+	running: readonly string[] = [],
+	idb: IDBFactory = indexedDB,
+): Promise<boolean> {
+	if (!readable) return true;
+	return databaseHasPending(idb, name, boundedSteps(), (group) =>
+		hasPending(group, running),
+	).catch(() => true);
+}
+
+// Empties a database unless it holds unacknowledged edits, and reports whether
+// it did. A version change closes every other connection first, other tabs'
+// included, and the check and the erase share its transaction, so no edit can be
+// saved between them. Anything that goes wrong leaves the data in place.
+export function eraseDatabase(
+	{ name, version, readable }: AccountDatabase,
+	discardEdits: boolean,
+	timeoutMs = REQUEST_TIMEOUT_MS,
+	idb: IDBFactory = indexedDB,
+): Promise<boolean> {
+	if (!readable && !discardEdits) return Promise.resolve(false);
+	return new Promise((resolve, reject) => {
+		let abandoned = false;
+		// Stays false when no upgrade ran because the version moved on meanwhile.
+		let erased = false;
+		const req = idb.open(name, version + 1);
+		// Only a connection that ignores the version change can hold this up. The
+		// request cannot be withdrawn, so if it runs late it changes nothing.
+		const timer = setTimeout(() => {
+			abandoned = true;
+			resolve(false);
+		}, timeoutMs);
+		req.onupgradeneeded = ({ oldVersion }) => {
+			clearTimeout(timer);
+			const tx = req.transaction;
+			if (!tx || abandoned || oldVersion === 0) {
+				tx?.abort();
+				// Deleted since it was listed; aborting keeps it that way.
+				resolve(true);
+				return;
+			}
+			if (!req.result.objectStoreNames.contains(STORE)) {
+				erased = true;
+				return;
+			}
+			const store = tx.objectStore(STORE);
+			const erase = () => {
+				store.clear();
+				erased = true;
+			};
+			if (discardEdits) {
+				erase();
+				return;
+			}
+			storeHasPending(store, timeoutMs).then(
+				(pending) => {
+					if (pending) tx.abort();
+					else erase();
+				},
+				() => tx.abort(),
+			);
+		};
+		req.onsuccess = () => {
+			req.result.close();
+			clearTimeout(timer);
+			resolve(erased);
+		};
+		req.onerror = (event) => {
+			event.preventDefault();
+			clearTimeout(timer);
+			if (req.error?.name === "AbortError") resolve(false);
+			else reject(req.error);
+		};
+	});
 }
 
 // Checks this account and storage scope for edits the server never acknowledged
@@ -166,7 +331,7 @@ export async function scanEarlierUnsyncedEdits(
 	onSnapshot: (scan: EarlierEditsScan) => void,
 	options: EarlierEditsScanOptions = {},
 ): Promise<EarlierEditsScan> {
-	const scope = /^rep:(.+):\d+:[^:]*$/.exec(idbName)?.[1];
+	const scope = databaseScope(idbName);
 	if (!scope) throw new Error(`Unexpected Zero database name ${idbName}`);
 	const {
 		idb = indexedDB,
@@ -186,37 +351,15 @@ export async function scanEarlierUnsyncedEdits(
 		publish();
 	};
 
-	let entries: RegistryEntry[] = [];
-	let listed: Set<string | undefined>;
+	let entries: RegisteredDatabase[];
 	try {
-		listed = new Set(
-			(
-				await bounded<IDBDatabaseInfo[]>(
-					(resolve, reject) => idb.databases().then(resolve, reject),
-					step(),
-				)
-			).map((db) => db.name),
-		);
-		if (listed.has(REGISTRY)) {
-			const registry = await openExisting(idb, REGISTRY, step());
-			try {
-				const [record] = await read(registry, ["dbs"], step());
-				entries = Object.values(
-					(record ?? {}) as Record<string, RegistryEntry>,
-				);
-			} finally {
-				registry.close();
-			}
-		}
+		entries = await registeredDatabases(idb, step);
 	} catch {
 		giveUp();
 		return state;
 	}
 	const candidates = entries.flatMap((entry) =>
-		typeof entry.name === "string" &&
-		entry.replicacheName === scope &&
-		entry.replicacheFormatVersion === FORMAT &&
-		listed.has(entry.name)
+		entry.replicacheName === scope && entry.replicacheFormatVersion === FORMAT
 			? [entry.name]
 			: [],
 	);
@@ -224,7 +367,16 @@ export async function scanEarlierUnsyncedEdits(
 	await Promise.all(
 		candidates.slice(0, maxCandidates).map(async (name) => {
 			try {
-				if (await databaseHasPending(idb, name, step, name === idbName)) {
+				if (
+					await databaseHasPending(
+						idb,
+						name,
+						step,
+						name === idbName
+							? (group) => group.disabled === true && hasPending(group)
+							: undefined,
+					)
+				) {
 					state.found.push(name);
 					publish();
 				}

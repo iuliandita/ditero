@@ -111,6 +111,7 @@ function controller(
 		wdk,
 	});
 	const keys = (): KeyringContextValue => ({
+		userId: "user",
 		runtime: currentRuntime,
 		state: locked ? "locked" : "ready",
 		ready: true,

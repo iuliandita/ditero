@@ -48,6 +48,9 @@ vi.mock("../lib/e2e/KeyringProvider.tsx", () => ({
 	KeyringProvider: ({ children }: { children: ReactNode }) => children,
 	useKeyring: () => ({ ready: true, state: "unenrolled" }),
 }));
+vi.mock("@/components/ui/snackbar", () => ({
+	useSnackbar: () => ({ show: vi.fn() }),
+}));
 vi.mock("./Login.tsx", () => ({ Login: () => null }));
 vi.mock("../../domain/e2e/invite-fragment.ts", () => ({
 	openInviteFragment: vi.fn(async () => new Uint8Array(32)),

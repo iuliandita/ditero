@@ -1,9 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { settingsSectionFromPath } from "../domain/native-settings.ts";
+import { m } from "../paraglide/messages.js";
 import { ConnectionRequired } from "./components/ConnectionRequired.tsx";
 import { BootSkeleton } from "./components/shell/AppSkeleton.tsx";
 import { ConfirmProvider } from "./components/ui/confirm.tsx";
-import { SnackbarProvider } from "./components/ui/snackbar.tsx";
+import { SnackbarProvider, useSnackbar } from "./components/ui/snackbar.tsx";
 import { useUserPref } from "./hooks/useUserPref.ts";
 import { authClient } from "./lib/auth-client.ts";
 import { isConnectionFailure } from "./lib/connection-required.ts";
@@ -12,6 +13,7 @@ import {
 	SyncedDisplayPreferencesProvider,
 } from "./lib/DisplayPreferencesProvider.tsx";
 import { KeyringProvider } from "./lib/e2e/KeyringProvider.tsx";
+import { takeDataKeptNotice } from "./lib/sign-out.ts";
 import { TaskDraftProvider } from "./lib/TaskDraftProvider.tsx";
 import { AppZeroProvider } from "./lib/zero.tsx";
 import { AcceptInvite } from "./routes/AcceptInvite.tsx";
@@ -27,6 +29,7 @@ export function App({ children }: { children?: ReactNode }) {
 	return (
 		<ConfirmProvider>
 			<SnackbarProvider>
+				<CarriedNotice />
 				{window.location.pathname.replace(/\/+$/, "") === "/reset-password" ? (
 					<DisplayPreferencesProvider userId={null}>
 						<ResetPassword />
@@ -49,6 +52,15 @@ export function App({ children }: { children?: ReactNode }) {
 			</SnackbarProvider>
 		</ConfirmProvider>
 	);
+}
+
+// Shows what a sign-out had to report before it loaded this page.
+function CarriedNotice() {
+	const { show } = useSnackbar();
+	useEffect(() => {
+		if (takeDataKeptNotice()) show({ message: m.sign_out_data_kept() });
+	}, [show]);
+	return null;
 }
 
 function Routes() {
