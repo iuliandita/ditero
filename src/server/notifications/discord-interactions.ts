@@ -11,11 +11,9 @@
 // rejectStatus 401 rather than the seam's default 400 -- Discord disables an
 // endpoint that answers anything else to a bad signature.
 //
-// WHICH public key is the awkward part. Unlike Telegram's deployment-level
-// secret token, the key is per-channel config, and nothing in the request is
-// parseable before verification -- parse-before-verify is exactly what this seam
-// exists to prevent. So verification tries every configured app-mode key
-// (deduplicated: one Discord app serving a whole deployment is one key) and
+// WHICH public key is the awkward part. The key is per-channel config and the
+// request body is parsed only after verification. Verification tries every
+// configured app-mode key (deduplicated across a deployment) and
 // carries the KEYS that matched into the handler. Once `channel_id` is parsed
 // the handler re-queries the rows for that channel alone and keeps only those
 // whose key signed these bytes, so an interaction signed by app A cannot act on
@@ -60,6 +58,7 @@ import {
 	ACK_CUSTOM_ID_PREFIX,
 	CONTENT_MAX,
 	CUSTOM_ID_MAX,
+	escapeDiscordContent,
 } from "./adapters/discord.ts";
 import { redeemAckCapability } from "./capability.ts";
 import {
@@ -259,17 +258,24 @@ function ephemeral(content: string): Response {
 // message untouched, or anyone in it could visibly burn someone else's reminder
 // by pressing a button that is not theirs.
 function ackedUpdate(messageContent: string | null): Response {
+	// Reserve room for the whole Done marker after escaping the content.
+	const content =
+		messageContent === null
+			? null
+			: escapeDiscordContent(
+					messageContent,
+					"provider",
+					CONTENT_MAX - DONE_SUFFIX.length,
+				);
 	return callback({
 		type: CALLBACK_UPDATE_MESSAGE,
 		data: {
 			components: [],
-			...(messageContent === null
+			...(content === null
 				? {}
 				: {
-						// Trimmed on the CONTENT side, never on the joined string: a
-						// message already at the cap would otherwise be edited to end in a
-						// sliced-up "✓ Do".
-						content: `${messageContent.slice(0, CONTENT_MAX - DONE_SUFFIX.length)}${DONE_SUFFIX}`,
+						content: `${content}${DONE_SUFFIX}`,
+						allowed_mentions: { parse: [] },
 					}),
 		},
 	});

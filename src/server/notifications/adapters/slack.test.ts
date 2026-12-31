@@ -106,6 +106,7 @@ describe("slackAdapter", () => {
 
 		const body = sentBody(calls[0]);
 		expect(body.text).toBe("Walk the dog");
+		expect(body.mrkdwn).toBe(false);
 		expect(sentBlocks(calls[0])[0]).toEqual({
 			type: "section",
 			text: {
@@ -177,6 +178,7 @@ describe("slackAdapter", () => {
 		];
 		const body: WebhookMessageBody = {
 			text: "x",
+			mrkdwn: false,
 			blocks: [
 				{
 					type: "actions",
@@ -203,7 +205,11 @@ describe("slackAdapter", () => {
 		};
 		// @ts-expect-error an assembled interactive button cannot reach an actions block
 		const fromAssembledRow: readonly SlackBlock[] = [assembledRow];
-		const assembledBody = { text: "x", blocks: [assembledRow] };
+		const assembledBody = {
+			text: "x",
+			mrkdwn: false as const,
+			blocks: [assembledRow],
+		};
 		// @ts-expect-error nor the serialized webhook body
 		const fromAssembledBody: WebhookMessageBody = assembledBody;
 
@@ -253,9 +259,7 @@ describe("slackAdapter", () => {
 		for (const broadcast of ["<!channel>", "<!here>", "<!everyone>"]) {
 			expect(serialized).not.toContain(broadcast);
 		}
-		// Structural half: the user text sits in a plain_text object, which does
-		// not parse the syntax at all. Escaping is the second layer, and the one
-		// that covers the mrkdwn-parsed top-level fallback.
+		// Slack text encoding applies to the plain-text section and fallback.
 		const blocks = sentBlocks(calls[0]);
 		expect(blocks[0]).toEqual({
 			type: "section",
@@ -639,6 +643,7 @@ describe("slackAdapter app mode", () => {
 		expect(headers.get("authorization")).toBe(`Bearer ${BOT_TOKEN}`);
 		expect(headers.get("content-type")).toBe("application/json; charset=utf-8");
 		expect(sentBody(calls[0]).channel).toBe(CHANNEL_ID);
+		expect(sentBody(calls[0]).mrkdwn).toBe(false);
 	});
 
 	// The wire shape is a contract with Slack, so the expectation is the literal
@@ -873,6 +878,7 @@ describe("slackAdapter app mode", () => {
 		const assembledBody = {
 			channel: CHANNEL_ID,
 			text: "x",
+			mrkdwn: false as const,
 			blocks: [assembledRow],
 		};
 		// @ts-expect-error nor the serialized chat.postMessage body
@@ -903,12 +909,17 @@ describe("slackAdapter app mode", () => {
 			url: ACK_URL,
 		};
 		const ackRow = { type: "actions" as const, elements: [ack] };
-		// @ts-expect-error an interactive button still cannot reach the webhook body
-		const intoWebhook: WebhookMessageBody = { text: "x", blocks: [ackRow] };
+		const intoWebhook: WebhookMessageBody = {
+			text: "x",
+			mrkdwn: false,
+			// @ts-expect-error an interactive button still cannot reach the webhook body
+			blocks: [ackRow],
+		};
 		const linkRow = { type: "actions" as const, elements: [linkOnly] };
 		const intoApp: PostMessageBody = {
 			channel: CHANNEL_ID,
 			text: "x",
+			mrkdwn: false,
 			// @ts-expect-error nor a link button the app-mode body
 			blocks: [linkRow],
 		};

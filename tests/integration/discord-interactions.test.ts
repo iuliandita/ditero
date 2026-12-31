@@ -390,6 +390,28 @@ describe("discord interactions: registration", () => {
 });
 
 describe("discord interactions: ack", () => {
+	const literal = String.raw`\[Open\]\(<https://example.test/a_(b)>\) <https://example.com/a_b> \*\*bold\*\* @everyone`;
+	test.each([
+		[
+			"legacy",
+			"[Open](https://example.test/a_(b)) https://example.com/a_b **bold** @everyone",
+		],
+		["escaped", literal],
+	])("renders %s message content literally when acknowledging", async (_kind, content) => {
+		const reminder = await seedReminder("dc-r-literal", USER);
+		const token = await mintCapability(reminder, USER);
+		const response = await post(
+			listener(),
+			componentInteraction(`c:${token}`, { content }),
+		);
+		const callback = await callbackOf(response);
+		expect(callback.type).toBe(CALLBACK_UPDATE_MESSAGE);
+		expect(callback.data).toMatchObject({
+			content: `${literal}\n\n✓ Done`,
+			allowed_mentions: { parse: [] },
+		});
+	});
+
 	test("acks the reminder, terminates siblings and edits the message", async () => {
 		const mine = await seedReminder("dc-r1", USER);
 		const sibling = await seedReminder("dc-r1b", SECOND);
@@ -451,22 +473,21 @@ describe("discord interactions: ack", () => {
 		expect((await reminderRow(reminderId)).status).toBe("acked");
 	});
 
-	test("a message at the content cap keeps the whole done marker", async () => {
+	test("a message at the content cap keeps the whole done marker and drops a split escape", async () => {
 		const reminderId = await seedReminder("dc-r14", USER);
 		const token = await mintCapability(reminderId, USER);
+		const marker = "\n\n✓ Done";
+		const prefix = "x".repeat(CONTENT_MAX - marker.length - 1);
 
 		const response = await post(
 			listener(),
-			// One short of the cap: the marker no longer fits, so trimming the
-			// joined string would edit the message to end mid-marker.
 			componentInteraction(`c:${token}`, {
-				content: "x".repeat(CONTENT_MAX - 1),
+				content: `${prefix}\\*more text`.slice(0, CONTENT_MAX),
 			}),
 		);
 		const callback = await callbackOf(response);
 		expect(callback.type).toBe(CALLBACK_UPDATE_MESSAGE);
-		expect(callback.data?.content?.length).toBe(CONTENT_MAX);
-		expect(callback.data?.content?.endsWith("\n\n✓ Done")).toBe(true);
+		expect(callback.data?.content).toBe(`${prefix}${marker}`);
 	});
 
 	test("a user sorting past the candidate cap can still ack", async () => {

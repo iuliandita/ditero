@@ -406,6 +406,7 @@ function ackedUpdate(send: typeof SafeFetch, action: ParsedAction) {
 	const text = action.messageText ?? "Reminder";
 	return postResponse(send, action.responseUrl, {
 		replace_original: true,
+		mrkdwn: false,
 		// Trimmed on the CONTENT side, never on the joined string: the adapter
 		// already caps what it sends at REPLACEMENT_TEXT_MAX, so a title at the cap
 		// would otherwise be replaced by a message ending in a sliced-up "✓ Do" --

@@ -132,10 +132,76 @@ export function ackLinkRow(
 	];
 }
 
-// No urgency knob: Discord has none, and `@everyone` is the only thing
-// resembling one -- see allowed_mentions.
+function bareDiscordUrlEnd(candidate: string): number {
+	let parentheses = 0;
+	let brackets = 0;
+	for (let index = 0; index < candidate.length; index++) {
+		switch (candidate[index]) {
+			case "(":
+				parentheses++;
+				break;
+			case ")":
+				if (--parentheses < 0) return index;
+				break;
+			case "[":
+				brackets++;
+				break;
+			case "]":
+				if (--brackets < 0) return index;
+				break;
+		}
+	}
+	return candidate.length;
+}
+
+export function escapeDiscordContent(
+	content: string,
+	form: "raw" | "provider" = "raw",
+	limit = CONTENT_MAX,
+): string {
+	// An edit gets the original message back from Discord. Preserve escapes
+	// from current sends and also neutralize Markdown on older messages.
+	const text =
+		form === "provider"
+			? content.replace(/\\([\\`*_~|<>[\]()#.+-])/g, "$1")
+			: content;
+	const syntax =
+		/(<https?:\/\/[^\s<>\\`]+>)|(https?:\/\/[^\s<>\\`]+)|^([ \t]*\d*)([.+-])(?=[ \t])|[\\`*_~|<>[\]()#]/gim;
+	let result = "";
+	let offset = 0;
+	for (let match = syntax.exec(text); match; match = syntax.exec(text)) {
+		result += text.slice(
+			offset,
+			Math.min(match.index, offset + limit - result.length),
+		);
+		const [literal, autolink, bareUrl, listPrefix, listMarker] = match;
+		let escaped = listMarker ? `${listPrefix}\\${listMarker}` : `\\${literal}`;
+		if (autolink || bareUrl) {
+			const url = autolink
+				? autolink.slice(1, -1)
+				: // Punctuation ending a sentence is not part of the link.
+					bareUrl
+						.slice(0, bareDiscordUrlEnd(bareUrl))
+						.replace(/[.,:;!?"']+$/, "");
+			if (URL.canParse(url)) {
+				// Delimit the link separately from any escaped surrounding punctuation.
+				escaped = `<${url}>`;
+				if (bareUrl) syntax.lastIndex = match.index + url.length;
+			} else {
+				escaped = literal.replace(/[\\`*_~|<>[\]()#]/g, "\\$&");
+			}
+		}
+		// Keep escapes and autolinks whole at the message length limit.
+		if (result.length + escaped.length > limit) return result;
+		result += escaped;
+		offset = syntax.lastIndex;
+	}
+	return result + text.slice(offset, offset + limit - result.length);
+}
+
+// No urgency knob: Discord has none.
 function messageContent(payload: ChannelPayload): string {
-	return `${payload.title}\n\n${payload.body}`.slice(0, CONTENT_MAX);
+	return escapeDiscordContent(`${payload.title}\n\n${payload.body}`);
 }
 
 // URL and body are built together and returned together. `components` without

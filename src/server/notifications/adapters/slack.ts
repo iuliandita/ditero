@@ -68,16 +68,15 @@ export type SlackBlock =
 
 export type WebhookMessageBody = {
 	text: string;
+	mrkdwn: false;
 	blocks: readonly SlackBlock[];
 };
 
 // Slack's documented escape rule for user-supplied text. `<!channel>`,
 // `<!here>` and `<!everyone>` are broadcast pings written in that same angle-
 // bracket link syntax, and a task title reaching a shared channel is user text.
-// Structurally the section is a `plain_text` object, which does not parse the
-// syntax at all; the top-level `text` fallback IS mrkdwn-parsed, and this is
-// what closes it there. Order matters: `&` first, or `&lt;` typed by a user
-// decodes back into `<`.
+// Both the plain-text section and the fallback use Slack's text encoding.
+// Order matters: `&` first, or `&lt;` typed by a user decodes back into `<`.
 function escapeSlackText(value: string): string {
 	return value
 		.split("&")
@@ -124,9 +123,10 @@ export function messageBlocks(payload: ChannelPayload): readonly SlackBlock[] {
 
 export function webhookBody(payload: ChannelPayload): WebhookMessageBody {
 	return {
-		// Notification/accessibility fallback. mrkdwn-parsed, hence escaped.
+		// Notification/accessibility fallback also renders as plain text.
 		// No urgency knob: an incoming webhook has none.
 		text: escapeSlackText(payload.title).slice(0, SECTION_TEXT_MAX),
+		mrkdwn: false,
 		blocks: messageBlocks(payload),
 	};
 }
@@ -156,6 +156,7 @@ export type AppBlock =
 export type PostMessageBody = {
 	channel: string;
 	text: string;
+	mrkdwn: false;
 	blocks: readonly AppBlock[];
 };
 
@@ -216,9 +217,9 @@ export function appBody(
 	return {
 		channel: channelId,
 		// Notification/accessibility fallback, and the text slack-interactions.ts
-		// reads back to rebuild the message it replaces. mrkdwn-parsed, hence
-		// escaped.
+		// reads back to rebuild the message it replaces.
 		text: escapeSlackText(payload.title).slice(0, SECTION_TEXT_MAX),
+		mrkdwn: false,
 		blocks: appBlocks(payload),
 	};
 }

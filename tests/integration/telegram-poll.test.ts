@@ -42,6 +42,7 @@ import {
 	TELEGRAM_SECRET_HEADER,
 	TELEGRAM_WEBHOOK_PATH,
 	telegramWebhookRoutes,
+	telegramWebhookSecret,
 } from "../../src/server/notifications/telegram-webhook.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -174,7 +175,11 @@ function poller(
 	});
 }
 
-async function postWebhook(provider: Provider, update: unknown) {
+async function postWebhook(
+	provider: Provider,
+	botToken: string,
+	update: unknown,
+) {
 	const instance = new Elysia().use(
 		telegramWebhookRoutes(db, { env: pollerEnv, fetch: provider.fn }),
 	);
@@ -183,7 +188,7 @@ async function postWebhook(provider: Provider, update: unknown) {
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
-				[TELEGRAM_SECRET_HEADER]: SECRET,
+				[TELEGRAM_SECRET_HEADER]: telegramWebhookSecret(SECRET, botToken),
 			},
 			body: JSON.stringify(update),
 		}),
@@ -475,6 +480,32 @@ describe("telegram poll: offset", () => {
 });
 
 describe("telegram poll: transport parity", () => {
+	test("a callback polled by a different bot cannot acknowledge the reminder", async () => {
+		const reminderId = await seedReminder(
+			"tgp-wrong-bot",
+			TASK_A,
+			OCCURRENCE_A,
+			USER_A,
+		);
+		const token = await mintCapability(reminderId, USER_A);
+		const provider = fakeProvider();
+		provider.queue(BOT_B, callbackUpdate(909, token, CHAT_A, 77));
+
+		const instance = poller(provider);
+		try {
+			await waitFor(() =>
+				provider
+					.callsFor(BOT_B, "getUpdates")
+					.some((call) => call.body.offset === 910),
+			);
+		} finally {
+			await instance.stop();
+		}
+		expect((await reminderRow(reminderId)).status).toBe("pending");
+		expect((await capabilityRow(token)).consumedAt).toBeNull();
+		expect(provider.callsFor(BOT_A, "answerCallbackQuery")).toHaveLength(0);
+	});
+
 	// The anti-drift gate: both transports receive the identical callback_query
 	// and must ack identically, so both are checked by ONE assertion function.
 	async function expectAcked(input: {
@@ -544,6 +575,7 @@ describe("telegram poll: transport parity", () => {
 		const webhookProvider = fakeProvider();
 		const response = await postWebhook(
 			webhookProvider,
+			BOT_B,
 			callbackUpdate(911, postedToken, CHAT_B, 77),
 		);
 		expect(response.status).toBe(200);
@@ -613,12 +645,15 @@ describe("telegram poll: mode switch", () => {
 		for (const bot of [BOT_A, BOT_B]) {
 			expect(provider.callsFor(bot, "setWebhook")[0].body).toEqual({
 				url: `http://localhost:3000${TELEGRAM_WEBHOOK_PATH}`,
-				secret_token: SECRET,
+				secret_token: telegramWebhookSecret(SECRET, bot),
 				allowed_updates: ["callback_query"],
 			});
 			expect(provider.callsFor(bot, "getUpdates")).toHaveLength(0);
 			expect(provider.callsFor(bot, "deleteWebhook")).toHaveLength(0);
 		}
+		expect(
+			provider.callsFor(BOT_A, "setWebhook")[0].body.secret_token,
+		).not.toBe(provider.callsFor(BOT_B, "setWebhook")[0].body.secret_token);
 	});
 });
 
