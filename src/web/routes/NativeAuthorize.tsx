@@ -1,5 +1,14 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
+import { nativeSignInCode } from "../../domain/native-sign-in-code.ts";
 import { m } from "../../paraglide/messages.js";
+import { getLocale } from "../../paraglide/runtime.js";
+import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { authClient } from "../lib/auth-client.ts";
 import {
@@ -15,9 +24,18 @@ import { AuthShell, Login } from "./Login.tsx";
 
 type Session = ReturnType<typeof authClient.useSession>["data"];
 
+type PendingRequest = {
+	deviceLabel: string;
+	code: string;
+	// On the performance.now() timeline, which a clock change cannot move.
+	requestedAt: number;
+	expiresAt: number;
+	clockOffset: number;
+};
+
 type View =
 	| { kind: "loading" }
-	| { kind: "pending"; deviceLabel: string }
+	| ({ kind: "pending" } & PendingRequest)
 	| { kind: "approved" }
 	| { kind: "invalid" }
 	| { kind: "signin" }
@@ -32,18 +50,110 @@ function grantIdFromLocation(): string | null {
 	return ids.length === 1 && GRANT_ID.test(ids[0]) ? ids[0] : null;
 }
 
-function parsePreview(data: unknown): View {
+// Wall time minus performance.now(). It moves when the clock is changed, or when
+// the device slept and performance.now() stood still.
+const clockOffset = () => Date.now() - performance.now();
+const MAX_CLOCK_DRIFT_MS = 2_000;
+
+// `startedAt` and `offset` are from when the preview was requested, so neither a
+// slow response nor sleep while waiting for it can extend the deadline.
+function parsePreview(
+	data: unknown,
+	code: string,
+	startedAt: number,
+	offset: number,
+): View {
 	if (typeof data !== "object" || data === null) return { kind: "error" };
-	const { deviceLabel, expiresAt, state } = data as Record<string, unknown>;
+	const { deviceLabel, expiresAt, state, ageSeconds, expiresInSeconds } =
+		data as Record<string, unknown>;
 	if (
 		typeof deviceLabel !== "string" ||
 		typeof expiresAt !== "string" ||
+		typeof ageSeconds !== "number" ||
+		typeof expiresInSeconds !== "number" ||
 		Number.isNaN(Date.parse(expiresAt))
 	)
 		return { kind: "error" };
 	if (state === "approved") return { kind: "approved" };
-	if (state === "pending") return { kind: "pending", deviceLabel };
-	return { kind: "error" };
+	if (state !== "pending") return { kind: "error" };
+	const deadline = startedAt + expiresInSeconds * 1000;
+	if (performance.now() >= deadline) return { kind: "invalid" };
+	return {
+		kind: "pending",
+		deviceLabel,
+		code,
+		requestedAt: startedAt - ageSeconds * 1000,
+		expiresAt: deadline,
+		clockOffset: offset,
+	};
+}
+
+function requestAge(requestedAt: number, now: number): string {
+	const minutes = Math.floor((now - requestedAt) / 60_000);
+	if (minutes < 1) return m.native_authorize_requested_recently();
+	return new Intl.RelativeTimeFormat(getLocale()).format(-minutes, "minute");
+}
+
+function RequestAge({ requestedAt }: { requestedAt: number }) {
+	const [now, setNow] = useState(() => performance.now());
+	useEffect(() => {
+		const timer = setInterval(() => setNow(performance.now()), 5_000);
+		return () => clearInterval(timer);
+	}, []);
+	return requestAge(requestedAt, now);
+}
+
+function RequestDetails({
+	request,
+	name,
+	email,
+	server,
+}: {
+	request: PendingRequest;
+	name: string;
+	email: string;
+	server: string;
+}) {
+	const rows: [string, ReactNode][] = [
+		[
+			m.native_sign_in_code_label(),
+			<NativeSignInCode key="code" code={request.code} />,
+		],
+		[
+			m.native_authorize_requested_label(),
+			<RequestAge key="age" requestedAt={request.requestedAt} />,
+		],
+		[m.native_authorize_device_label(), request.deviceLabel],
+		[m.native_authorize_account_label(), name],
+		[m.native_authorize_email_label(), email],
+		[m.native_authorize_server_label(), server],
+	];
+	return (
+		<>
+			<dl className="space-y-3 text-sm leading-6">
+				{rows.map(([label, value]) => (
+					<div key={label}>
+						<dt className="text-muted-foreground">{label}</dt>
+						<dd className="font-medium break-words">
+							<bdi>{value}</bdi>
+						</dd>
+					</div>
+				))}
+			</dl>
+			<p className="text-sm leading-6 font-medium">
+				{m.native_authorize_code_check()}
+			</p>
+			<details className="text-sm leading-6">
+				<summary className="min-h-11 cursor-pointer content-center rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+					{m.native_authorize_code_missing_title()}
+				</summary>
+				<p>{m.native_authorize_code_missing()}</p>
+			</details>
+			<p className="text-sm leading-6 text-muted-foreground">
+				{m.native_authorize_access()}
+			</p>
+		</>
+	);
 }
 
 export function NativeAuthorize({
@@ -144,13 +254,23 @@ function Consent({
 		setView({ kind: "loading" });
 		(async () => {
 			try {
+				// The address bar's origin is the one the app opened; the server may
+				// know itself by another URL behind a proxy.
+				const code = await nativeSignInCode(window.location.origin, grantId);
+				const startedAt = performance.now();
+				const offset = clockOffset();
 				const res = await fetch(
 					`/api/native/grants/preview?grantId=${encodeURIComponent(grantId)}`,
 					{ credentials: "include", signal: controller.signal },
 				);
 				let next: View;
 				if (res.status === 200)
-					next = parsePreview(await res.json().catch(() => null));
+					next = parsePreview(
+						await res.json().catch(() => null),
+						code,
+						startedAt,
+						offset,
+					);
 				else if (res.status === 401) next = { kind: "signin" };
 				else if (res.status === 404 || res.status === 400)
 					next = { kind: "invalid" };
@@ -162,6 +282,31 @@ function Consent({
 		})();
 		return () => controller.abort();
 	}, [grantId, attempt]);
+
+	const stillCurrent = useCallback((request: PendingRequest): boolean => {
+		if (performance.now() >= request.expiresAt) {
+			setView({ kind: "invalid" });
+			return false;
+		}
+		if (Math.abs(clockOffset() - request.clockOffset) > MAX_CLOCK_DRIFT_MS) {
+			// The local deadline can no longer be trusted, so ask the server again.
+			setAttempt((n) => n + 1);
+			return false;
+		}
+		return true;
+	}, []);
+
+	useEffect(() => {
+		if (view.kind !== "pending" || submitting || switching) return;
+		const check = () => void stillCurrent(view);
+		const timer = setTimeout(check, view.expiresAt - performance.now());
+		const resume = ["visibilitychange", "pageshow", "focus"];
+		for (const event of resume) window.addEventListener(event, check);
+		return () => {
+			clearTimeout(timer);
+			for (const event of resume) window.removeEventListener(event, check);
+		};
+	}, [view, submitting, switching, stillCurrent]);
 
 	useEffect(() => () => approveAbort.current?.abort(), []);
 
@@ -195,6 +340,7 @@ function Consent({
 
 	async function approve() {
 		if (submittingRef.current) return;
+		if (view.kind !== "pending" || !stillCurrent(view)) return;
 		submittingRef.current = true;
 		setSubmitting(true);
 		setApproveFailed(false);
@@ -284,28 +430,14 @@ function Consent({
 			</Panel>
 		);
 
-	const rows: [string, string][] = [
-		[m.native_authorize_device_label(), view.deviceLabel],
-		[m.native_authorize_account_label(), name],
-		[m.native_authorize_email_label(), email],
-		[m.native_authorize_server_label(), window.location.host],
-	];
 	return (
 		<Panel testId="native-authorize" title={m.native_authorize_title()}>
-			<dl className="space-y-3 text-sm leading-6">
-				{rows.map(([label, value]) => (
-					<div key={label}>
-						<dt className="text-muted-foreground">{label}</dt>
-						<dd className="font-medium break-words">
-							<bdi>{value}</bdi>
-						</dd>
-					</div>
-				))}
-			</dl>
-			<p className="text-sm leading-6">{m.native_authorize_access()}</p>
-			<p className="text-sm leading-6 text-muted-foreground">
-				{m.native_authorize_only_if_started()}
-			</p>
+			<RequestDetails
+				request={view}
+				name={name}
+				email={email}
+				server={window.location.origin}
+			/>
 			{approveFailed ? (
 				<p
 					role="alert"

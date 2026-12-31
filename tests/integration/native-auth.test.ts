@@ -670,6 +670,8 @@ test("grant preview exposes only metadata while pending and approved, then refus
 	expect(await store.preview(grantId, owner.id, owner.browser.id)).toEqual({
 		deviceLabel: "Test device",
 		expiresAt: expiry,
+		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "pending",
 	});
 	expect(await store.approve(grantId, owner.id, owner.browser.id)).toBe(
@@ -678,10 +680,27 @@ test("grant preview exposes only metadata while pending and approved, then refus
 	expect(await store.preview(grantId, owner.id, owner.browser.id)).toEqual({
 		deviceLabel: "Test device",
 		expiresAt: expiry,
+		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "approved",
 	});
 	await successful(grantId);
 	expect(await store.preview(grantId, owner.id, owner.browser.id)).toBeNull();
+});
+
+test("grant preview reports the request age and remaining time from the database clock", async () => {
+	const owner = await person();
+	const grantId = await pending();
+	await admin.query(
+		`update native_auth_grant set created_at=now()-interval '125 seconds',
+			expires_at=now()+interval '90 seconds' where id=$1`,
+		[grantId],
+	);
+	const preview = await store.preview(grantId, owner.id, owner.browser.id);
+	expect(preview?.ageSeconds).toBeGreaterThanOrEqual(125);
+	expect(preview?.ageSeconds).toBeLessThan(185);
+	expect(preview?.expiresInSeconds).toBeGreaterThan(30);
+	expect(preview?.expiresInSeconds).toBeLessThanOrEqual(90);
 });
 
 test("grant preview refuses unknown and expired metadata", async () => {
@@ -773,6 +792,8 @@ test("grant preview GET uses real browser guards, validates the capability, and 
 	expect(await preview.json()).toEqual({
 		deviceLabel: "Test device",
 		expiresAt: expiry.toISOString(),
+		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "pending",
 	});
 	const unknown = await get(
@@ -805,6 +826,8 @@ test("grant preview GET uses real browser guards, validates the capability, and 
 	expect(await (await get(query, { cookie })).json()).toEqual({
 		deviceLabel: "Test device",
 		expiresAt: expiry.toISOString(),
+		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "approved",
 	});
 	await successful(grantId);

@@ -874,7 +874,7 @@ final class NativeZeroTransport {
         }
         ServerContext next;
         try {
-            next = ServerContext.parse(raw);
+            next = ServerContext.select(raw);
         } catch (IllegalArgumentException e) {
             fail(proxy, rid, "scheme".equals(e.getMessage()) ? "https-required" : "invalid-origin");
             return;

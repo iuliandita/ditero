@@ -17,6 +17,10 @@ final class ServerContext {
     private static final String ZERO_SOCKET_PATH = "/sync/v53/connect";
     private static final Pattern HOST = Pattern.compile(
             "^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$");
+    // A URL parser reads the whole host as IPv4 when its last label is a number.
+    private static final Pattern NUMERIC_HOST = Pattern.compile("(?:^|\\.)(?:[0-9]+|0x[0-9a-f]*)$");
+    private static final Pattern IPV4 = Pattern.compile(
+            "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(?:\\.(?!$)|$)){4}$");
     private static final Pattern ZERO_PATH = Pattern.compile("^(?:/[A-Za-z0-9._~-]+)*$");
 
     final String origin;
@@ -35,6 +39,19 @@ final class ServerContext {
         if (rest.isEmpty() || rest.indexOf('/') >= 0) throw new IllegalArgumentException("path");
         String[] authority = authority(rest);
         return new ServerContext("https://" + authority[0] + (authority[1].isEmpty() ? "" : ":" + authority[1]));
+    }
+
+    /**
+     * Parses a newly chosen server. A browser rewrites numeric hosts such as 127.1, so the consent
+     * page would show another address; only a plain dotted IPv4 address is accepted. Stored
+     * origins keep using {@link #parse}.
+     */
+    static ServerContext select(String raw) {
+        ServerContext context = parse(raw);
+        String host = context.origin.substring(8).split(":", 2)[0];
+        if (NUMERIC_HOST.matcher(host).find() && !IPV4.matcher(host).matches())
+            throw new IllegalArgumentException("host");
+        return context;
     }
 
     /** Absolute URL for a fixed application path such as /api/config. */

@@ -17,6 +17,7 @@ import {
 	NativeWebSocket,
 	readBridgeState,
 	readConfig,
+	requestGrant,
 	revokeSession,
 	selectServer,
 	setNativeSessionRefusalHandler,
@@ -39,6 +40,7 @@ let snapshot: Hello & {
 	grantPending: boolean;
 };
 let sent: Record<string, unknown>[];
+let grantReply: Record<string, unknown>;
 let native: {
 	postMessage(message: string): void;
 	onmessage: ((event: MessageEvent) => void) | null;
@@ -63,6 +65,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.mocked(getLocale).mockReturnValue("en");
 	sent = [];
+	grantReply = {};
 	snapshot = {
 		gen: 1,
 		server: {
@@ -87,6 +90,7 @@ beforeEach(() => {
 					...snapshot.server,
 					zeroURL: "https://zero.example.test",
 				});
+			else if (command.op === "grant") reply(command, grantReply);
 			else if (command.op === "complete") {
 				snapshot.exchanging = true;
 				setTimeout(() => {
@@ -125,6 +129,43 @@ afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+// Same grant and code as the consent page's test: both sides must agree.
+test.each([
+	["https://example.test", "1MSM3G"],
+	["https://other.test", "DHQXRQ"],
+	["https://example.test:8443", "46AS83"],
+])("a grant carries the matching code for its server: %s", async (server, code) => {
+	snapshot.server = {
+		origin: server,
+		queryUrl: `${server}/api/zero/query`,
+		mutateUrl: `${server}/api/zero/mutate`,
+	};
+	await connectBridge();
+	const authorizeUrl = `${server}/native/authorize?grantId=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc`;
+	const expiresAt = "2030-01-01T00:00:00Z";
+	grantReply = { authorizeUrl, expiresAt };
+	expect(await requestGrant()).toEqual({
+		authorizeUrl,
+		expiresAt,
+		origin: server,
+		code,
+	});
+});
+
+test.each([
+	`${origin}/native/authorize`,
+	"https://other.test/native/authorize?grantId=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc",
+])("a grant reply without a grant id, or for another server, is refused: %s", async (authorizeUrl) => {
+	await connectBridge();
+	grantReply = {
+		authorizeUrl,
+		expiresAt: "2030-01-01T00:00:00Z",
+	};
+	await expect(requestGrant()).rejects.toMatchObject({
+		code: "invalid-reply",
+	});
 });
 
 test("Finish reconciles a late successful exchange without starting another grant or exchange", async () => {

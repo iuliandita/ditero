@@ -1,10 +1,19 @@
+import assert from "node:assert/strict";
 import { X509Certificate } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { Agent, request as httpsRequest } from "node:https";
 import { resolve } from "node:path";
 import { TLSSocket } from "node:tls";
 import { chromium } from "@playwright/test";
-import { background, evidence, freePort, run, state, until } from "./stack.ts";
+import {
+	background,
+	evidence,
+	freePort,
+	run,
+	state,
+	until,
+	visibleSignInCode,
+} from "./stack.ts";
 
 const shellQuote = (value: string) => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
@@ -269,7 +278,12 @@ end tell`,
 			await page.screenshot({ path: resolve(evidence, "browser-handler.png") });
 			await page.close();
 		},
-		async consent(origin: string, email: string, password: string) {
+		async consent(
+			origin: string,
+			email: string,
+			password: string,
+			appCode: string,
+		) {
 			// The page must have been opened by the native host, never by page.goto().
 			const page = await until("native system-browser handoff", () =>
 				context
@@ -287,6 +301,10 @@ end tell`,
 				await page.getByTestId("password").fill(password);
 				await page.getByTestId("signin").click();
 			}
+			const code = await until("visible browser matching code", () =>
+				page.evaluate<string | null>(visibleSignInCode),
+			);
+			assert.equal(code, appCode, "App and browser must show the same code");
 			await page
 				.getByRole("button", { name: "Allow this device", exact: true })
 				.click();

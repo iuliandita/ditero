@@ -3,6 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
+import { nativeSignInCode } from "../../src/domain/native-sign-in-code.ts";
 import { configuredOrigin, uniqueEmail, webOrigin } from "./helpers.ts";
 
 // Consent never mounts Zero; its session fixture must not depend on workspace sync.
@@ -93,6 +94,15 @@ test("system browser retains the native grant and approves only after explicit c
 		await expect(
 			panel.getByText("Maya's desktop", { exact: true }),
 		).toBeVisible();
+		const code = await nativeSignInCode(web, grantId);
+		await expect(panel.getByTestId("native-sign-in-code")).toContainText(
+			`${code.slice(0, 3)} ${code.slice(3)}`,
+		);
+		await expect(
+			panel.getByText(`${code.slice(0, 3)} ${code.slice(3)}`, { exact: true }),
+		).toBeVisible();
+		await expect(panel.getByText(web, { exact: true })).toBeVisible();
+		await expect(panel.getByText(/minutes? ago$/)).toBeVisible();
 		await expect(
 			panel.getByText(credentials.email, { exact: true }),
 		).toBeVisible();

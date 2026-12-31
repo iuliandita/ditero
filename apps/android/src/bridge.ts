@@ -1,4 +1,5 @@
 import type { NativeSettingsSection } from "../../../src/domain/native-settings.ts";
+import { nativeSignInCode } from "../../../src/domain/native-sign-in-code.ts";
 import { getLocale } from "../../../src/paraglide/runtime.js";
 import {
 	NATIVE_PUSH_STATES,
@@ -637,13 +638,29 @@ export async function ensureBootstrap(): Promise<{ workspaceId: string }> {
 	}));
 }
 
-export type GrantInfo = { authorizeUrl: string; expiresAt: string };
+export type GrantInfo = {
+	authorizeUrl: string;
+	expiresAt: string;
+	origin: string;
+	code: string;
+};
 
 export async function requestGrant(): Promise<GrantInfo> {
-	return request({ op: "grant" }, (reply) => ({
-		authorizeUrl: field(ok(reply), "authorizeUrl"),
-		expiresAt: field(reply, "expiresAt"),
-	}));
+	const { grantId, ...grant } = await request({ op: "grant" }, (reply) => {
+		const authorizeUrl = field(ok(reply), "authorizeUrl");
+		const url = new URL(authorizeUrl);
+		const grantId = url.searchParams.get("grantId");
+		// The code and the address people compare must come from one origin.
+		if (!grantId || url.origin !== bridgeState().server?.origin)
+			throw new NativeError("invalid-reply");
+		return {
+			authorizeUrl,
+			expiresAt: field(reply, "expiresAt"),
+			origin: url.origin,
+			grantId,
+		};
+	});
+	return { ...grant, code: await nativeSignInCode(grant.origin, grantId) };
 }
 
 export async function openBrowser(): Promise<void> {

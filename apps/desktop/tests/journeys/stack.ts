@@ -91,6 +91,15 @@ export async function until<T>(
 	}
 	throw new Error(`${label} timed out${last ? `: ${last}` : ""}`);
 }
+// Evaluates to the sign-in code only when a person can see it; the copy for screen
+// readers is clipped to one pixel, so size matters as well as CSS visibility.
+export const visibleSignInCode = `(() => {
+	const code = document.querySelector('[data-testid="native-sign-in-code"] [aria-hidden="true"]');
+	const box = code?.getBoundingClientRect();
+	return box && box.width > 20 && box.height > 10 &&
+		code.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+		? code.innerText : null;
+})()`;
 const allocatedPorts = new Set<number>();
 export async function freePort(): Promise<number> {
 	const server = tcpServer();
