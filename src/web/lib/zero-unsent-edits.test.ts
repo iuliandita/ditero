@@ -223,6 +223,7 @@ function openRefused(userID: string, options: object = {}) {
 	});
 	return {
 		zero,
+		connecting,
 		async refuse(kind: string, body: object = {}) {
 			await connecting;
 			const data = JSON.stringify([
@@ -357,20 +358,22 @@ it("saves an edit before a new client group in another tab reloads this one", as
 });
 
 it("reloads for a second client while a closed one holds the reload timer", async () => {
-	const { reload, reloaded } = watchReload();
+	const { reloaded } = watchReload();
 	// Zero spaces repeated reloads.
 	sessionStorage.setItem(
 		"_zeroReloadBackoffState",
-		JSON.stringify({ lastReloadTime: Date.now(), nextIntervalMs: 500 }),
+		JSON.stringify({ lastReloadTime: Date.now(), nextIntervalMs: 1500 }),
 	);
+	const second = openRefused(randomUUID());
+	await addItem(second.zero);
+	await second.connecting;
 	const first = openRefused(randomUUID());
 	await first.refuse("ClientNotFound");
 	await vi.waitFor(() => expect(reloadScheduled()).toBe(true));
 	await first.zero.close();
-	const second = openRefused(randomUUID());
-	await addItem(second.zero);
 	await second.refuse("ClientNotFound");
-	expect(reload).not.toHaveBeenCalled();
+	await settle();
+	expect(reloadScheduled()).toBe(true);
 	await reloaded();
 	expect(await unsentOnDisk(second.zero.idbName)).toBe(1);
 });
