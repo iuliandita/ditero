@@ -79,7 +79,7 @@ an untrusted certificate and an unreachable server. Certificate trust remains re
 
 ## Background reminders
 
-The Android host uses UnifiedPush connector 3.3.5. Install a compatible distributor
+The Android host uses UnifiedPush connector 3.3.6. Install a compatible distributor
 such as ntfy and enable native push delivery on the selected Ditero server with
 its Web Push VAPID configuration. Enabling reminders explicitly requests Android
 13 notification permission and opens distributor selection when required. Denied
