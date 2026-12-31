@@ -832,6 +832,19 @@ describe("lookupUsers (directory mode)", () => {
 		expect(res.map((r) => r.id)).toContain("member");
 	});
 
+	test("an exact lookup does not fall back to directory prefixes", async () => {
+		const prefix = "member@test.inva";
+		await expect(
+			lookupUsers(prefix, "owner", db, directory),
+		).resolves.toMatchObject([{ id: "member" }]);
+		await expect(
+			lookupUsers(prefix, "owner", db, directory, true),
+		).resolves.toEqual([]);
+		await expect(
+			lookupUsers("member@test.invalid", "owner", db, directory, true),
+		).resolves.toMatchObject([{ id: "member" }]);
+	});
+
 	test("does NOT return a user who shares no workspace with the caller", async () => {
 		// outsider is only in `other`; owner is only in `shared` -> no overlap.
 		const res = await lookupUsers("outsi", "owner", db, directory);

@@ -1462,6 +1462,7 @@
 	"assignee_no_match": "Nicio potrivire. E nevoie de adresa de email exactă.",
 	"assignee_lookup_failed": "Căutarea a eșuat.",
 	"assignee_lookup_failed_status": "Căutarea a eșuat ({status}).",
+	"assignee_lookup_unavailable": "Folosește o adresă de e-mail completă pentru a trimite o invitație.",
 	"comments_heading": "Comentarii",
 	"comment_imported_author": "Autor importat: {name}",
 	"comment_imported_unknown": "Autor importat: necunoscut",
@@ -1490,6 +1491,8 @@
 		}
 	],
 	"mention_invite_failed_status": "Nu am putut trimite invitația pentru {name} ({status}).",
+	"mention_invite_failed": "Nu s-a putut trimite invitația pentru {name}.",
+	"mention_lookup_failed": "Căutarea mențiunilor a eșuat pentru {emails}.",
 	"login_heading": "Conectează-te pentru a-ți vedea listele",
 	"login_description": "Ține-ți planurile de zi cu zi într-un singur loc.",
 	"login_email_label": "Adresă de email",

@@ -104,7 +104,7 @@ spec:
             - name: DITERO_REGISTRATION_MODE
               value: {{ $.Values.app.registrationMode | quote }}
             - name: DITERO_DISCOVERY
-              value: {{ $.Values.app.discovery | quote }}
+              value: {{ $.Values.app.discovery | default "email" | quote }}
             - name: DITERO_ATTACHMENT_STORAGE_DRIVER
               value: filesystem
             - name: DITERO_ATTACHMENT_FS_PATH

@@ -62,7 +62,22 @@ test("email mentions are explicit, normalized and deduplicated", () => {
 	expect(parseMentions("invite @a@example.com")).toEqual([]);
 });
 
+test.each(["/", "!", "&"])("keeps handles separated by %s", (separator) => {
+	const text = `@alice${separator}@bob.smith`;
+	expect(parseMentionEmails(text)).toEqual([]);
+	expect(parseMentions(text)).toEqual(["alice", "bob.smith"]);
+});
+
+test("keeps handles when an email-shaped match is invalid", () => {
+	expect(parseMentions("@alice@bob.c")).toEqual(["alice"]);
+});
+
 test.each([
+	"@a#b@example.com",
+	"@a!b@example.com",
+	"@a=b@example.com",
+	"@a@b.c",
+	`@${"a".repeat(309)}@example.com`,
 	"@types/node@20.1.0",
 	"@angular/core@17.0.0-rc.1",
 	"@scope/pkg@next.js",

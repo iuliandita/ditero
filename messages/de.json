@@ -1435,6 +1435,7 @@
 	"assignee_no_match": "Kein Treffer. Es braucht die exakte E-Mail-Adresse.",
 	"assignee_lookup_failed": "Die Suche ist fehlgeschlagen.",
 	"assignee_lookup_failed_status": "Die Suche ist fehlgeschlagen ({status}).",
+	"assignee_lookup_unavailable": "Gib zum Einladen eine vollständige E-Mail-Adresse ein.",
 	"comments_heading": "Kommentare",
 	"comment_imported_author": "Importierter Autor: {name}",
 	"comment_imported_unknown": "Importierter Autor: unbekannt",
@@ -1462,6 +1463,8 @@
 		}
 	],
 	"mention_invite_failed_status": "{name} konnte nicht eingeladen werden ({status}).",
+	"mention_invite_failed": "{name} konnte nicht eingeladen werden.",
+	"mention_lookup_failed": "Die Erwähnungssuche für {emails} ist fehlgeschlagen.",
 	"login_heading": "Melde dich für deine Listen an",
 	"login_description": "Behalte deine Alltagspläne an einem Ort im Blick.",
 	"login_email_label": "E-Mail-Adresse",

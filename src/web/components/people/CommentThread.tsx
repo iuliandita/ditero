@@ -32,7 +32,6 @@ import {
 	type WorkspaceKeyMaterial,
 } from "../../lib/e2e/KeyringProvider.tsx";
 import { uploadAttachment } from "../../lib/e2e/upload.ts";
-import { httpErrorMessage } from "../../lib/http-error.ts";
 import { formatBytes, formatList } from "../../lib/intl-format.ts";
 import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
 import { mutationServerSucceeded } from "../../lib/pref-mutation.ts";
@@ -52,7 +51,8 @@ import { InviteMailNotice } from "./InviteMailNotice";
 const INVITE_ROLES = new Set(["owner", "admin", "member"]);
 
 type Person = { name: string; userId?: string; image?: string | null };
-type MentionInvite = { name: string; userId?: string; email?: string };
+type MentionInvite = { name: string; email?: string };
+type MentionLookup = { email: string; seen: Set<string> };
 type PendingCommentFile = {
 	id: string;
 	file: File;
@@ -117,9 +117,11 @@ function CommentComposer({
 	const [caret, setCaret] = useState(0);
 	const [editing, setEditing] = useState<string | null>(null);
 	const [editBody, setEditBody] = useState("");
-	const [mentionInvites, setMentionInvites] = useState<MentionInvite[] | null>(
-		null,
-	);
+	const [mentionInvites, setMentionInvites] = useState<MentionInvite[]>([]);
+	const [failedMentionLookups, setFailedMentionLookups] = useState<
+		MentionLookup[]
+	>([]);
+	const [mentionInviteErrors, setMentionInviteErrors] = useState<string[]>([]);
 	const [invitedLinks, setInvitedLinks] = useState<
 		| { name: string; link: string; mail?: InviteMailStatus; email?: string }[]
 		| null
@@ -318,11 +320,39 @@ function CommentComposer({
 		});
 	}
 
-	async function resolveNonMemberInvites(
-		text: string,
-	): Promise<MentionInvite[]> {
-		if (!canInvite) return [];
-		const out: MentionInvite[] = [];
+	async function resolveMentionEmails(lookups: MentionLookup[]) {
+		const invites: MentionInvite[] = [];
+		const failures: MentionLookup[] = [];
+		for (const lookup of lookups) {
+			const { email, seen } = lookup;
+			try {
+				const res = await fetch(
+					`/api/users/lookup?email=${encodeURIComponent(email)}&exact=true`,
+					{ credentials: "include" },
+				);
+				if (!res.ok) throw new Error(`Mention lookup failed (${res.status})`);
+				const [person] = (await res.json()) as { id: string }[];
+				if (person) {
+					if (memberIds.has(person.id) || seen.has(person.id)) continue;
+					seen.add(person.id);
+				}
+				invites.push({ name: email, email });
+			} catch (caught) {
+				console.error("Mention lookup failed", caught);
+				failures.push(lookup);
+			}
+		}
+		if (invites.length > 0)
+			setMentionInvites((pending) => [...pending, ...invites]);
+		setFailedMentionLookups((pending) => [
+			...pending.filter((lookup) => !lookups.includes(lookup)),
+			...failures,
+		]);
+	}
+
+	async function resolveNonMemberInvites(text: string) {
+		if (!canInvite) return;
+		const invites: MentionInvite[] = [];
 		const seen = new Set<string>();
 		for (const handle of parseMentions(text)) {
 			if (memberPeople.some((p) => personMatchesHandle(p.name, handle)))
@@ -332,23 +362,24 @@ function CommentComposer({
 			);
 			if (conn?.userId && !seen.has(conn.userId)) {
 				seen.add(conn.userId);
-				out.push({ name: conn.name, userId: conn.userId });
+				invites.push({ name: conn.name });
 			}
 		}
-		for (const email of parseMentionEmails(text)) {
-			const res = await fetch(
-				`/api/users/lookup?email=${encodeURIComponent(email)}`,
-				{ credentials: "include" },
-			);
-			if (!res.ok)
-				throw new Error(
-					m.assignee_lookup_failed_status({ status: res.status }),
-				);
-			const found = (await res.json()) as { id: string }[];
-			if (!found.some((person) => memberIds.has(person.id)))
-				out.push({ name: email, email });
+		if (invites.length > 0)
+			setMentionInvites((pending) => [...pending, ...invites]);
+		const emails = parseMentionEmails(text);
+		if (emails.length > 0)
+			await resolveMentionEmails(emails.map((email) => ({ email, seen })));
+	}
+
+	async function retryMentionLookups() {
+		if (!canInvite || busy || failedMentionLookups.length === 0) return;
+		setBusy(true);
+		try {
+			await resolveMentionEmails(failedMentionLookups);
+		} finally {
+			setBusy(false);
 		}
-		return out;
 	}
 
 	function updatePendingFile(id: string, patch: Partial<PendingCommentFile>) {
@@ -469,10 +500,7 @@ function CommentComposer({
 				);
 			}
 			await uploadCommentFiles(files, commentId, key);
-			if (!existingCommentId) {
-				const invites = await resolveNonMemberInvites(text);
-				if (invites.length > 0) setMentionInvites(invites);
-			}
+			if (!existingCommentId) await resolveNonMemberInvites(text);
 		} catch (caught) {
 			setError(mutationErrorMessage(caught, m.mutation_failed));
 		} finally {
@@ -540,7 +568,7 @@ function CommentComposer({
 				return;
 			}
 			setError(null);
-			await run(
+			const saved = await run(
 				zero.mutate(
 					mutators.comment.add({
 						id: randomId(),
@@ -549,13 +577,13 @@ function CommentComposer({
 					}),
 				),
 			);
+			if (!saved) return;
 			setBody("");
 			setCaret(0);
 			if (focusIntent) focusIntent.ready = true;
-			const invites = await resolveNonMemberInvites(text);
-			if (invites.length > 0) setMentionInvites(invites);
+			await resolveNonMemberInvites(text);
 		} catch (caught) {
-			setError(mutationErrorMessage(caught, m.assignee_lookup_failed));
+			setError(mutationErrorMessage(caught, m.mutation_failed));
 		} finally {
 			submissionPending.current = false;
 			setBusy(false);
@@ -565,57 +593,61 @@ function CommentComposer({
 	}
 
 	async function confirmMentionInvites() {
-		if (!mentionInvites || busy) return;
+		if (!canInvite || mentionInvites.length === 0 || busy) return;
 		setBusy(true);
-		setError(null);
+		setMentionInviteErrors([]);
 		setCopied(null);
+		const failures: string[] = [];
 		try {
 			for (const inv of mentionInvites) {
-				const res = await fetch("/api/invite/create", {
-					method: "POST",
-					credentials: "include",
-					headers: { "content-type": "application/json" },
-					body: JSON.stringify({
-						workspaceId,
-						role: "member",
-						attachTaskId: task.id,
-						attachKind: "mention",
-						...(inv.email ? { email: inv.email } : {}),
-					}),
-				});
-				if (!res.ok) {
-					setError(
-						await httpErrorMessage(
-							res,
+				try {
+					const res = await fetch("/api/invite/create", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							workspaceId,
+							role: "member",
+							attachTaskId: task.id,
+							attachKind: "mention",
+							...(inv.email ? { email: inv.email } : {}),
+						}),
+					});
+					if (!res.ok) {
+						failures.push(
 							m.mention_invite_failed_status({
 								name: inv.name,
 								status: res.status,
 							}),
+						);
+						continue;
+					}
+					const data = (await res.json()) as {
+						link: string;
+						mail?: InviteMailStatus;
+					};
+					setInvitedLinks((links) => [
+						...(links ?? []),
+						{
+							name: inv.name,
+							link: data.link,
+							mail: data.mail,
+							email: inv.email,
+						},
+					]);
+					setMentionInvites((pending) =>
+						pending.filter((item) => item !== inv),
+					);
+				} catch (caught) {
+					failures.push(
+						mutationErrorMessage(caught, () =>
+							m.mention_invite_failed({ name: inv.name }),
 						),
 					);
-					return;
 				}
-				const data = (await res.json()) as {
-					link: string;
-					mail?: InviteMailStatus;
-				};
-				setInvitedLinks((links) => [
-					...(links ?? []),
-					{
-						name: inv.name,
-						link: data.link,
-						mail: data.mail,
-						email: inv.email,
-					},
-				]);
-				setMentionInvites(
-					(pending) => pending?.filter((item) => item !== inv) ?? null,
-				);
 			}
-			setMentionInvites(null);
-		} catch (e) {
-			setError(mutationErrorMessage(e, m.invite_create_failed));
 		} finally {
+			setMentionInviteErrors(failures);
 			setBusy(false);
 		}
 	}
@@ -787,7 +819,37 @@ function CommentComposer({
 				)}
 			</ul>
 
-			{mentionInvites && mentionInvites.length > 0 && (
+			{canInvite && failedMentionLookups.length > 0 && (
+				<div className="flex flex-col gap-2 rounded-md border p-2">
+					<p role="alert" className="text-xs text-destructive">
+						{m.mention_lookup_failed({
+							emails: formatList([
+								...new Set(failedMentionLookups.map(({ email }) => email)),
+							]),
+						})}
+					</p>
+					<div className="flex justify-end gap-2">
+						<Button
+							variant="ghost"
+							size="sm"
+							disabled={busy}
+							onClick={() => setFailedMentionLookups([])}
+						>
+							{m.mention_invite_not_now()}
+						</Button>
+						<Button
+							size="sm"
+							data-testid="mention-lookup-retry"
+							disabled={busy}
+							onClick={() => void retryMentionLookups()}
+						>
+							{m.action_retry()}
+						</Button>
+					</div>
+				</div>
+			)}
+
+			{canInvite && mentionInvites.length > 0 && (
 				<div
 					data-testid="mention-invite-confirm"
 					className="flex flex-col gap-2 rounded-md border p-2"
@@ -800,11 +862,20 @@ function CommentComposer({
 					<p className="text-xs text-muted-foreground">
 						{m.mention_invite_hint()}
 					</p>
+					{mentionInviteErrors.length > 0 && (
+						<p role="alert" className="text-xs text-destructive">
+							{mentionInviteErrors.join(" ")}
+						</p>
+					)}
 					<div className="flex justify-end gap-2">
 						<Button
 							variant="ghost"
 							size="sm"
-							onClick={() => setMentionInvites(null)}
+							disabled={busy}
+							onClick={() => {
+								setMentionInvites([]);
+								setMentionInviteErrors([]);
+							}}
 						>
 							{m.mention_invite_not_now()}
 						</Button>

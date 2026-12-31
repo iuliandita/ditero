@@ -601,8 +601,14 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.get(
 		"/api/users/lookup",
 		guardedGet(async (request, session) => {
-			const email = new URL(request.url).searchParams.get("email") ?? "";
-			return await lookupUsers(email, session.user.id, db);
+			const params = new URL(request.url).searchParams;
+			return await lookupUsers(
+				params.get("email") ?? "",
+				session.user.id,
+				db,
+				process.env,
+				params.get("exact") === "true",
+			);
 		}),
 	)
 	// Notification channels. The config column never syncs, so the settings form

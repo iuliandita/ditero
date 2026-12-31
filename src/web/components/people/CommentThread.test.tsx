@@ -399,9 +399,9 @@ test.each([
 				return Response.json([]);
 			const email = JSON.parse(String(init?.body)).email as string;
 			requests.push(email);
-			if (email === "b@example.test" && !failed) {
+			if (email === "b@example.test" && (!failed || mode === "mail")) {
 				failed = true;
-				return new Response(null, { status: 500 });
+				return new Response(null, { status: mode === "mail" ? 400 : 500 });
 			}
 			return Response.json({
 				link: `https://example.test/${email}`,
@@ -409,7 +409,7 @@ test.each([
 			});
 		}),
 	);
-	type("@a@example.test @b@example.test");
+	type("@a@example.test @b@example.test @c@example.test");
 	(
 		find(render(), (p) => p["data-testid"] === "comment-submit")
 			.onClick as () => void
@@ -422,7 +422,11 @@ test.each([
 			.onClick as () => void
 	)();
 	await vi.waitFor(() =>
-		expect(requests).toEqual(["a@example.test", "b@example.test"]),
+		expect(requests).toEqual([
+			"a@example.test",
+			"b@example.test",
+			"c@example.test",
+		]),
 	);
 	await vi.waitFor(() =>
 		expect(
@@ -431,6 +435,9 @@ test.each([
 				(p) => p["data-testid"] === "mention-invite-confirm-submit",
 			).disabled,
 		).toBe(false),
+	);
+	expect(find(render(), (p) => p.role === "alert").children).toBe(
+		"mention_invite_failed_status",
 	);
 	if (mode === "mail") {
 		const notice = find(
@@ -446,10 +453,11 @@ test.each([
 				(p) => p["data-testid"] === "mention-invite-confirm-submit",
 			).onClick as () => void
 		)();
-		await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(3));
+		await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4));
 		expect(requests).toEqual([
 			"a@example.test",
 			"b@example.test",
+			"c@example.test",
 			"b@example.test",
 		]);
 	}
@@ -485,4 +493,116 @@ test("mention email lookup does not invite a current member", async () => {
 	expect(() =>
 		find(render(), (p) => p["data-testid"] === "mention-invite-confirm"),
 	).toThrow();
+});
+
+function setupMentionConnection() {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+		{ userId: "user-1", workspaceId: "workspace-2" },
+		{ userId: "bob", workspaceId: "workspace-2", user: { name: "Bob" } },
+	];
+}
+
+function control(testId: string) {
+	return find(render(), (props) => props["data-testid"] === testId);
+}
+
+test.each([
+	true,
+	false,
+])("a comment keeps resolved mentions and retries only failed lookups (file: %s)", async (withFile) => {
+	setupMentionConnection();
+	const lookups: string[] = [];
+	const invites: (string | undefined)[] = [];
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockImplementation(async (input, init) => {
+			const url = new URL(String(input), "https://example.test");
+			if (url.pathname === "/api/users/lookup") {
+				const email = url.searchParams.get("email") ?? "";
+				const attempt = lookups.filter((value) => value === email).length;
+				lookups.push(email);
+				if (email === "bob@example.test" && attempt === 0)
+					throw new Error("offline");
+				if (email === "later@example.test" && attempt === 0)
+					return new Response(null, { status: 503 });
+				return Response.json(
+					email === "bob@example.test" ? [{ id: "bob" }] : [],
+				);
+			}
+			const email = JSON.parse(String(init?.body)).email as string | undefined;
+			invites.push(email);
+			return Response.json({
+				link: `https://example.test/invite/${invites.length}`,
+			});
+		});
+	vi.stubGlobal("fetch", fetcher);
+	type("@Bob @bob@example.test @ready@example.test @later@example.test");
+	if (withFile) selectFile();
+	await send();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	expect(() =>
+		find(
+			render(),
+			(props) => props.role === "alert" && props.children === "mutation_failed",
+		),
+	).toThrow();
+
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("mention-lookup-retry").disabled).toBe(false),
+	);
+	expect(invites).toEqual([undefined, "ready@example.test"]);
+
+	(control("mention-lookup-retry").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(invites).toEqual([
+			undefined,
+			"ready@example.test",
+			"later@example.test",
+		]),
+	);
+	expect(lookups).toEqual([
+		"bob@example.test",
+		"ready@example.test",
+		"later@example.test",
+		"bob@example.test",
+		"later@example.test",
+	]);
+	expect(fixture.mutate).toHaveBeenCalledOnce();
+	expect(fixture.upload).toHaveBeenCalledTimes(withFile ? 1 : 0);
+});
+
+test("a handle and email lookup for the same person queue one invite", async () => {
+	setupMentionConnection();
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockImplementation(async (input) =>
+			String(input).startsWith("/api/users/lookup")
+				? Response.json([{ id: "bob" }])
+				: Response.json({ link: "https://example.test/invite" }),
+		);
+	vi.stubGlobal("fetch", fetcher);
+	type("@Bob @bob@example.test");
+	await send();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("comment-submit")["aria-busy"]).toBe(false),
+	);
+	expect(fetcher).toHaveBeenCalledTimes(2);
 });

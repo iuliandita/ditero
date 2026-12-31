@@ -33,8 +33,7 @@
 				"extraEnv",
 				"publicUrl",
 				"publicZeroUrl",
-				"registrationMode",
-				"discovery"
+				"registrationMode"
 			],
 			"properties": {
 				"image": {

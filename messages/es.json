@@ -1462,6 +1462,7 @@
 	"assignee_no_match": "Sin resultados. Hace falta el correo exacto.",
 	"assignee_lookup_failed": "La búsqueda falló.",
 	"assignee_lookup_failed_status": "La búsqueda falló ({status}).",
+	"assignee_lookup_unavailable": "Usa una dirección de correo completa para enviar una invitación.",
 	"comments_heading": "Comentarios",
 	"comment_imported_author": "Autor importado: {name}",
 	"comment_imported_unknown": "Autor importado: desconocido",
@@ -1490,6 +1491,8 @@
 		}
 	],
 	"mention_invite_failed_status": "No se pudo invitar a {name} ({status}).",
+	"mention_invite_failed": "No se pudo invitar a {name}.",
+	"mention_lookup_failed": "Falló la búsqueda de menciones para {emails}.",
 	"login_heading": "Inicia sesión para ver tus listas",
 	"login_description": "Reúne tus planes del día a día en un solo lugar.",
 	"login_email_label": "Correo electrónico",

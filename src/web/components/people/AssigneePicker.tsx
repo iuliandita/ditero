@@ -11,7 +11,7 @@ import {
 import { runMutation } from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
 import type { InviteMailStatus } from "../../../domain/invite.ts";
-import { isValidMentionEmail } from "../../../domain/mention.ts";
+import { isValidInviteEmail } from "../../../domain/invite-email.ts";
 import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
@@ -178,10 +178,7 @@ export function AssigneePicker({
 				setResults(null);
 				return;
 			}
-			const found = (await res.json()) as LookupUser[];
-			setResults(
-				found.filter((u) => memberIds.has(u.id) || isValidMentionEmail(q)),
-			);
+			setResults((await res.json()) as LookupUser[]);
 		} catch (e) {
 			setResults(null);
 			setError(mutationErrorMessage(e, m.assignee_lookup_failed));
@@ -195,6 +192,14 @@ export function AssigneePicker({
 		if (await copyText(invitedLink)) setCopied(true);
 	}
 
+	const searchQuery = email.trim();
+	const inviteAddress = isValidInviteEmail(searchQuery) ? searchQuery : null;
+	const matches = searchQuery
+		? results?.filter(
+				(u) =>
+					memberIds.has(u.id) || inviteAddress || connectionIds.includes(u.id),
+			)
+		: undefined;
 	const assignedCount = assignedIds.size;
 	const assignedNameItems = [...assignedIds].map(
 		(id) => userMap.get(id)?.name ?? m.group_unknown_user(),
@@ -426,67 +431,74 @@ export function AssigneePicker({
 									</Button>
 								</div>
 								{results?.length === 0 &&
-									email.trim() !== "" &&
-									(isValidMentionEmail(email.trim()) ? (
+									searchQuery &&
+									(inviteAddress ? (
 										<button
 											type="button"
 											data-testid="assignee-invite-email"
 											disabled={!canInvite}
 											onClick={() =>
 												requestInvite({
-													name: email.trim(),
-													email: email.trim(),
+													name: inviteAddress,
+													email: inviteAddress,
 												})
 											}
 											className="rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60"
 										>
-											{m.assignee_invite_email({ email: email.trim() })}
+											{m.assignee_invite_email({ email: inviteAddress })}
 										</button>
 									) : (
 										<p className="text-xs text-muted-foreground">
 											{m.assignee_no_match()}
 										</p>
 									))}
-								{results
-									?.filter(
-										(u) =>
-											memberIds.has(u.id) || isValidMentionEmail(email.trim()),
-									)
-									.map((u) => (
-										<button
-											key={u.id}
-											type="button"
-											data-testid="assignee-option"
-											disabled={memberIds.has(u.id) ? !canAssign : !canInvite}
-											aria-pressed={
-												memberIds.has(u.id) ? assignedIds.has(u.id) : undefined
-											}
-											onClick={() =>
-												memberIds.has(u.id)
-													? toggleMember(u.id)
-													: requestInvite({ name: u.name, email: email.trim() })
-											}
-											className="flex items-center gap-2 rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60 disabled:hover:bg-transparent"
-										>
-											<MemberAvatar
-												name={u.name}
-												image={u.image}
-												className="size-6"
-											/>
-											<span className="min-w-0 flex-1 truncate">
-												<bdi>{u.name}</bdi>
-											</span>
-											<span className="text-xs text-muted-foreground">
-												{memberIds.has(u.id)
-													? assignedIds.has(u.id) && (
-															<Check className="size-3.5" />
-														)
-													: canInvite
-														? m.assignee_row_invite()
-														: m.assignee_row_ask_admin()}
-											</span>
-										</button>
-									))}
+								{matches?.map((u) => (
+									<button
+										key={u.id}
+										type="button"
+										data-testid="assignee-option"
+										disabled={memberIds.has(u.id) ? !canAssign : !canInvite}
+										aria-pressed={
+											memberIds.has(u.id) ? assignedIds.has(u.id) : undefined
+										}
+										onClick={() =>
+											memberIds.has(u.id)
+												? toggleMember(u.id)
+												: requestInvite(
+														inviteAddress
+															? { name: u.name, email: inviteAddress }
+															: { name: u.name, userId: u.id },
+													)
+										}
+										className="flex items-center gap-2 rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60 disabled:hover:bg-transparent"
+									>
+										<MemberAvatar
+											name={u.name}
+											image={u.image}
+											className="size-6"
+										/>
+										<span className="min-w-0 flex-1 truncate">
+											<bdi>{u.name}</bdi>
+										</span>
+										<span className="text-xs text-muted-foreground">
+											{memberIds.has(u.id)
+												? assignedIds.has(u.id) && (
+														<Check className="size-3.5" />
+													)
+												: canInvite
+													? m.assignee_row_invite()
+													: m.assignee_row_ask_admin()}
+										</span>
+									</button>
+								))}
+								{matches && results && matches.length < results.length && (
+									<p
+										data-testid="assignee-lookup-unavailable"
+										className="text-xs text-muted-foreground"
+									>
+										{m.assignee_lookup_unavailable()}
+									</p>
+								)}
 							</section>
 						)}
 					</div>

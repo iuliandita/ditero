@@ -3,7 +3,11 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Task } from "../../../zero/schema.gen.ts";
 import { AssigneePicker } from "./AssigneePicker.tsx";
 
-const fixture = vi.hoisted(() => ({ cursor: 0, slots: [] as unknown[] }));
+const fixture = vi.hoisted(() => ({
+	cursor: 0,
+	slots: [] as unknown[],
+	memberships: [] as unknown[],
+}));
 vi.mock("react", async (original) => ({
 	...(await original<typeof import("react")>()),
 	useState: (initial: unknown) => {
@@ -21,17 +25,7 @@ vi.mock("react", async (original) => ({
 vi.mock("@rocicorp/zero/react", () => ({
 	useZero: () => ({ userID: "owner" }),
 	useQuery: (query: string) => [
-		query === "memberships"
-			? [
-					{
-						userId: "owner",
-						workspaceId: "workspace-1",
-						role: "owner",
-						workspace: { kind: "shared", name: "Shared" },
-						user: { name: "Owner" },
-					},
-				]
-			: [],
+		query === "memberships" ? fixture.memberships : [],
 	],
 }));
 vi.mock("../../../zero/queries.ts", () => ({
@@ -53,23 +47,33 @@ function render() {
 		workspaceId: "workspace-1",
 	});
 }
+function findAll(node: ReactNode, testId: string): Record<string, unknown>[] {
+	if (Array.isArray(node))
+		return node.flatMap((child) => findAll(child, testId));
+	if (!isValidElement<Record<string, unknown>>(node)) return [];
+	return [
+		...(node.props["data-testid"] === testId ? [node.props] : []),
+		...findAll(node.props.children as ReactNode, testId),
+	];
+}
+
 function find(node: ReactNode, testId: string): Record<string, unknown> {
-	function visit(value: ReactNode): Record<string, unknown> | undefined {
-		if (!isValidElement<Record<string, unknown>>(value)) return;
-		if (value.props["data-testid"] === testId) return value.props;
-		const children = value.props.children;
-		for (const child of Array.isArray(children) ? children : [children]) {
-			const found = visit(child as ReactNode);
-			if (found) return found;
-		}
-	}
-	const found = visit(node);
+	const [found] = findAll(node, testId);
 	if (!found) throw new Error(`Missing ${testId}`);
 	return found;
 }
 
 beforeEach(() => {
 	fixture.slots = [];
+	fixture.memberships = [
+		{
+			userId: "owner",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+	];
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -101,6 +105,7 @@ test("an unmatched email can be invited and assigned without identifying an acco
 
 test.each([
 	["invalid text", "not-an-email", 200],
+	["invalid address", "a#b@example.test", 200],
 	["failed lookup", "guest@example.test", 500],
 ] as const)("%s never offers an invitation", async (_case, query, status) => {
 	const fetcher = vi
@@ -141,23 +146,7 @@ test("a lookup that finds a member keeps their assign toggle", async () => {
 		expect(find(render(), "assignee-email").disabled).toBe(false),
 	);
 	expect(() => find(render(), "assignee-invite-email")).toThrow();
-	function countOptions(node: ReactNode): number {
-		if (Array.isArray(node))
-			return node.reduce<number>(
-				(count, child) => count + countOptions(child),
-				0,
-			);
-		if (!isValidElement<Record<string, unknown>>(node)) return 0;
-		const children = node.props.children;
-		return (
-			(node.props["data-testid"] === "assignee-option" ? 1 : 0) +
-			(Array.isArray(children) ? children : [children]).reduce<number>(
-				(count, child) => count + countOptions(child as ReactNode),
-				0,
-			)
-		);
-	}
-	expect(countOptions(render())).toBe(2);
+	expect(findAll(render(), "assignee-option")).toHaveLength(2);
 });
 
 test("a network failure clears an earlier empty lookup", async () => {
@@ -214,4 +203,54 @@ test("a lookup that finishes after the picker closes does not offer an invite fo
 		return containsGuest(node.props.children as ReactNode);
 	}
 	expect(containsGuest(render())).toBe(false);
+});
+
+test.each([
+	true,
+	false,
+])("a directory prefix match is actionable only for a connection (connected: %s)", async (connected) => {
+	if (connected) {
+		fixture.memberships.push(
+			{ userId: "owner", workspaceId: "workspace-2" },
+			{ userId: "bob", workspaceId: "workspace-2", user: { name: "Bob" } },
+		);
+	}
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockResolvedValueOnce(
+			Response.json([{ id: "bob", name: "Bob", image: null }]),
+		)
+		.mockResolvedValueOnce(
+			Response.json({ link: "https://example.test/invite" }),
+		);
+	vi.stubGlobal("fetch", fetcher);
+	(find(render(), "assignee-email").onChange as (event: unknown) => void)({
+		target: { value: "bo" },
+	});
+	(find(render(), "assignee-email").onKeyDown as (event: unknown) => void)({
+		key: "Enter",
+	});
+	await vi.waitFor(() =>
+		expect(find(render(), "assignee-email").disabled).toBe(false),
+	);
+	const options = findAll(render(), "assignee-option");
+	if (!connected) {
+		expect(options).toHaveLength(1);
+		expect(find(render(), "assignee-lookup-unavailable").children).toBe(
+			"assignee_lookup_unavailable",
+		);
+		return;
+	}
+	expect(options).toHaveLength(3);
+	const option = options[2];
+	if (!option) throw new Error("Missing connection lookup option");
+	(option.onClick as () => void)();
+	(find(render(), "assignee-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+	const invite = JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body));
+	expect(invite).toMatchObject({
+		attachKind: "assign",
+		attachTaskId: "task-1",
+	});
+	expect(invite).not.toHaveProperty("email");
 });

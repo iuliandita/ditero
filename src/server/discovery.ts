@@ -12,9 +12,11 @@ export type DiscoveryMode = "email" | "directory" | "private";
 
 export function resolveDiscoveryMode(env: AppEnv): DiscoveryMode {
 	const value = env.DITERO_DISCOVERY;
-	if (value === undefined || value === "email") return "email";
+	if (!value || value === "email") return "email";
 	if (value === "directory" || value === "private") return value;
-	throw new Error(`DITERO_DISCOVERY: invalid value "${value}"`);
+	throw new Error(
+		`DITERO_DISCOVERY: invalid value "${value}". Expected email, directory, or private.`,
+	);
 }
 
 export type LookupResult = { id: string; name: string; image: string | null };
@@ -29,6 +31,7 @@ export async function lookupUsers(
 	callerId: string,
 	database: typeof defaultDb = defaultDb,
 	env: AppEnv = process.env,
+	exactOnly = false,
 ): Promise<LookupResult[]> {
 	const q = query.trim().toLowerCase();
 	if (!q) return [];
@@ -58,7 +61,7 @@ export async function lookupUsers(
 		.where(eq(user.email, q))
 		.limit(1);
 
-	if (mode === "email") return exact;
+	if (mode === "email" || exactOnly) return exact;
 
 	// Directory mode: additionally prefix-search co-workspace users only.
 	const callerWorkspaces = await database

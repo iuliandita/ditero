@@ -1462,6 +1462,7 @@
 	"assignee_no_match": "Aucun résultat. Il faut l'adresse e-mail exacte.",
 	"assignee_lookup_failed": "La recherche a échoué.",
 	"assignee_lookup_failed_status": "La recherche a échoué ({status}).",
+	"assignee_lookup_unavailable": "Saisis une adresse e-mail complète pour envoyer une invitation.",
 	"comments_heading": "Commentaires",
 	"comment_imported_author": "Auteur importé : {name}",
 	"comment_imported_unknown": "Auteur importé : inconnu",
@@ -1490,6 +1491,8 @@
 		}
 	],
 	"mention_invite_failed_status": "Impossible d'inviter {name} ({status}).",
+	"mention_invite_failed": "Impossible d’inviter {name}.",
+	"mention_lookup_failed": "La recherche de mentions a échoué pour {emails}.",
 	"login_heading": "Connecte-toi pour retrouver tes listes",
 	"login_description": "Garde tes projets du quotidien au même endroit.",
 	"login_email_label": "Adresse e-mail",
