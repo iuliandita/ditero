@@ -55,9 +55,14 @@ function grantIdFromLocation(): string | null {
 const clockOffset = () => Date.now() - performance.now();
 const MAX_CLOCK_DRIFT_MS = 2_000;
 
-// `startedAt` is when the preview was requested, so a slow response cannot extend
-// the deadline.
-function parsePreview(data: unknown, code: string, startedAt: number): View {
+// `startedAt` and `offset` are from when the preview was requested, so neither a
+// slow response nor sleep while waiting for it can extend the deadline.
+function parsePreview(
+	data: unknown,
+	code: string,
+	startedAt: number,
+	offset: number,
+): View {
 	if (typeof data !== "object" || data === null) return { kind: "error" };
 	const { deviceLabel, expiresAt, state, ageSeconds, expiresInSeconds } =
 		data as Record<string, unknown>;
@@ -79,7 +84,7 @@ function parsePreview(data: unknown, code: string, startedAt: number): View {
 		code,
 		requestedAt: startedAt - ageSeconds * 1000,
 		expiresAt: deadline,
-		clockOffset: clockOffset(),
+		clockOffset: offset,
 	};
 }
 
@@ -253,6 +258,7 @@ function Consent({
 				// know itself by another URL behind a proxy.
 				const code = await nativeSignInCode(window.location.origin, grantId);
 				const startedAt = performance.now();
+				const offset = clockOffset();
 				const res = await fetch(
 					`/api/native/grants/preview?grantId=${encodeURIComponent(grantId)}`,
 					{ credentials: "include", signal: controller.signal },
@@ -263,6 +269,7 @@ function Consent({
 						await res.json().catch(() => null),
 						code,
 						startedAt,
+						offset,
 					);
 				else if (res.status === 401) next = { kind: "signin" };
 				else if (res.status === 404 || res.status === 400)

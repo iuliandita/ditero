@@ -199,6 +199,20 @@ test("waking from sleep asks the server again before anything is approved", asyn
 	expect(calls("/approve")).toHaveLength(0);
 });
 
+test("sleep while the preview is loading asks the server again", async () => {
+	vi.mocked(fetch).mockImplementationOnce(async () => {
+		vi.setSystemTime(Date.now() + 600_000);
+		return Response.json(preview);
+	});
+	const { page, output } = await open();
+	vi.mocked(fetch).mockImplementation(async () =>
+		Response.json({ code: "invalid-grant" }, { status: 404 }),
+	);
+	clickAllow(output);
+	await page.until((o) => find(o, invalid) !== undefined);
+	expect(calls("/approve")).toHaveLength(0);
+});
+
 test.each([
 	"ageSeconds",
 	"expiresInSeconds",

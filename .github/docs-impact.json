@@ -2,7 +2,7 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "87c9fd36f3d4ac3b3412f8e210fca7a194264734f145893e9372cf41ecb1f424",
+			"sourceDigest": "ab4d76268933e0dda719c30add9da2a4144b015b04f18970b37e895f19b40401",
 			"docs": ["docs/security.md"],
 			"note": "The native sign-in consent page shows the matching code, the server address, the localized request age and a device name labeled as claimed by the requester. It asks people to allow only when their own app shows the same code and address, keeps the older-app exception in a closed note that still requires the address, and withdraws approval at expiry, on return and before sending. The code reads left to right in Arabic and by character in screen readers. All six locales are updated."
 		},
