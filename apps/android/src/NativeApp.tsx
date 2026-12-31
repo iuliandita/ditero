@@ -373,6 +373,9 @@ function NativeAppRoutes({
 										<p className="text-sm leading-relaxed text-muted-foreground">
 											{m.native_approval_code_hint()}
 										</p>
+										<p className="text-sm leading-relaxed text-muted-foreground">
+											{m.native_approval_code_missing()}
+										</p>
 									</div>
 									<Button
 										className="min-h-11 w-full"

@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { nativeSignInCode } from "../../domain/native-sign-in-code.ts";
 import { m } from "../../paraglide/messages.js";
 import { getLocale } from "../../paraglide/runtime.js";
 import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
@@ -20,7 +21,9 @@ type Session = ReturnType<typeof authClient.useSession>["data"];
 type PendingRequest = {
 	deviceLabel: string;
 	code: string;
+	// On the performance.now() timeline, which a clock change cannot move.
 	requestedAt: number;
+	expiresAt: number;
 };
 
 type View =
@@ -40,48 +43,46 @@ function grantIdFromLocation(): string | null {
 	return ids.length === 1 && GRANT_ID.test(ids[0]) ? ids[0] : null;
 }
 
-export function parsePreview(data: unknown): View {
+function parsePreview(data: unknown, code: string): View {
 	if (typeof data !== "object" || data === null) return { kind: "error" };
-	const { deviceLabel, expiresAt, state, code, ageSeconds } = data as Record<
-		string,
-		unknown
-	>;
+	const { deviceLabel, expiresAt, state, ageSeconds, expiresInSeconds } =
+		data as Record<string, unknown>;
 	if (
 		typeof deviceLabel !== "string" ||
 		typeof expiresAt !== "string" ||
-		typeof code !== "string" ||
 		typeof ageSeconds !== "number" ||
+		typeof expiresInSeconds !== "number" ||
 		Number.isNaN(Date.parse(expiresAt))
 	)
 		return { kind: "error" };
 	if (state === "approved") return { kind: "approved" };
-	// Anchored to this clock from the server's age, so clock skew cannot shift it.
 	if (state === "pending")
 		return {
 			kind: "pending",
 			deviceLabel,
 			code,
-			requestedAt: Date.now() - ageSeconds * 1000,
+			requestedAt: performance.now() - ageSeconds * 1000,
+			expiresAt: performance.now() + expiresInSeconds * 1000,
 		};
 	return { kind: "error" };
 }
 
-export function requestAge(requestedAt: number, now: number): string {
+function requestAge(requestedAt: number, now: number): string {
 	const minutes = Math.floor((now - requestedAt) / 60_000);
 	if (minutes < 1) return m.native_authorize_requested_recently();
 	return new Intl.RelativeTimeFormat(getLocale()).format(-minutes, "minute");
 }
 
 function RequestAge({ requestedAt }: { requestedAt: number }) {
-	const [now, setNow] = useState(Date.now);
+	const [now, setNow] = useState(() => performance.now());
 	useEffect(() => {
-		const timer = setInterval(() => setNow(Date.now()), 5_000);
+		const timer = setInterval(() => setNow(performance.now()), 5_000);
 		return () => clearInterval(timer);
 	}, []);
 	return requestAge(requestedAt, now);
 }
 
-export function RequestDetails({
+function RequestDetails({
 	request,
 	name,
 	email,
@@ -227,13 +228,16 @@ function Consent({
 		setView({ kind: "loading" });
 		(async () => {
 			try {
+				// The address bar's origin is the one the app opened; the server may
+				// know itself by another URL behind a proxy.
+				const code = await nativeSignInCode(window.location.origin, grantId);
 				const res = await fetch(
 					`/api/native/grants/preview?grantId=${encodeURIComponent(grantId)}`,
 					{ credentials: "include", signal: controller.signal },
 				);
 				let next: View;
 				if (res.status === 200)
-					next = parsePreview(await res.json().catch(() => null));
+					next = parsePreview(await res.json().catch(() => null), code);
 				else if (res.status === 401) next = { kind: "signin" };
 				else if (res.status === 404 || res.status === 400)
 					next = { kind: "invalid" };
@@ -245,6 +249,15 @@ function Consent({
 		})();
 		return () => controller.abort();
 	}, [grantId, attempt]);
+
+	useEffect(() => {
+		if (view.kind !== "pending" || submitting || switching) return;
+		const timer = setTimeout(
+			() => setView({ kind: "invalid" }),
+			view.expiresAt - performance.now(),
+		);
+		return () => clearTimeout(timer);
+	}, [view, submitting, switching]);
 
 	useEffect(() => () => approveAbort.current?.abort(), []);
 
@@ -373,7 +386,7 @@ function Consent({
 				request={view}
 				name={name}
 				email={email}
-				server={window.location.host}
+				server={window.location.origin}
 			/>
 			{approveFailed ? (
 				<p

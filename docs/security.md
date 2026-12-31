@@ -167,9 +167,10 @@ or inline data URLs; other image URLs fall back to initials.
 Android and desktop use explicit system-browser consent to obtain a device-bound
 native session. The consent page shows a matching code, the age of the request and the
 device name claimed by the requester. Allow a request only if the app on your own
-device shows the same code. A link or code that someone sent you is not evidence that
-the request is yours. If an older app shows no code, allow the request only if you
-started it on that device just now. Credentials remain in native storage. After sign-out or session/device
+device shows the same code and the same server address. The code alone does not protect
+you if the app is connected to a hostile server. A link or code that someone sent you
+is not evidence that the request is yours. If an older app shows no code, allow the
+request only in the browser tab that app opened for this attempt. Credentials remain in native storage. After sign-out or session/device
 revocation commits, subsequent HTTP requests (including Zero query and mutation
 requests) reject the old session. Already-open Zero subscriptions revalidate through
 `/api/zero/query` every 30 seconds in shipped Compose, AIO, Helm and Kustomize

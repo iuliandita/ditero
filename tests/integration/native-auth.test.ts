@@ -3,7 +3,6 @@ import { makeSignature } from "better-auth/crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { auth } from "../../src/auth/auth.ts";
-import { nativeSignInCode } from "../../src/domain/native-sign-in-code.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import {
 	type SessionHandle,
@@ -672,6 +671,7 @@ test("grant preview exposes only metadata while pending and approved, then refus
 		deviceLabel: "Test device",
 		expiresAt: expiry,
 		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "pending",
 	});
 	expect(await store.approve(grantId, owner.id, owner.browser.id)).toBe(
@@ -681,6 +681,7 @@ test("grant preview exposes only metadata while pending and approved, then refus
 		deviceLabel: "Test device",
 		expiresAt: expiry,
 		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "approved",
 	});
 	await successful(grantId);
@@ -697,6 +698,8 @@ test("grant preview reports the request age from the database clock", async () =
 	const preview = await store.preview(grantId, owner.id, owner.browser.id);
 	expect(preview?.ageSeconds).toBeGreaterThanOrEqual(125);
 	expect(preview?.ageSeconds).toBeLessThan(185);
+	expect(preview?.expiresInSeconds).toBeGreaterThan(240);
+	expect(preview?.expiresInSeconds).toBeLessThanOrEqual(300);
 });
 
 test("grant preview refuses unknown and expired metadata", async () => {
@@ -789,8 +792,8 @@ test("grant preview GET uses real browser guards, validates the capability, and 
 		deviceLabel: "Test device",
 		expiresAt: expiry.toISOString(),
 		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "pending",
-		code: await nativeSignInCode(grantId),
 	});
 	const unknown = await get(
 		`?grantId=${randomBytes(32).toString("base64url")}`,
@@ -823,8 +826,8 @@ test("grant preview GET uses real browser guards, validates the capability, and 
 		deviceLabel: "Test device",
 		expiresAt: expiry.toISOString(),
 		ageSeconds: expect.any(Number),
+		expiresInSeconds: expect.any(Number),
 		state: "approved",
-		code: await nativeSignInCode(grantId),
 	});
 	await successful(grantId);
 	expect((await get(query, { cookie })).status).toBe(404);

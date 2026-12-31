@@ -138,10 +138,12 @@ export class NativeGrantStore {
 			device_label: string;
 			expires_at: Date;
 			age_seconds: number;
+			expires_in_seconds: number;
 			approved: boolean;
 		}>(
 			`select g.device_label, g.expires_at, g.approved_at is not null as approved,
-				greatest(0, floor(extract(epoch from statement_timestamp() - g.created_at)))::int as age_seconds
+				greatest(0, floor(extract(epoch from statement_timestamp() - g.created_at)))::int as age_seconds,
+				ceil(extract(epoch from g.expires_at - statement_timestamp()))::int as expires_in_seconds
 			from native_auth_grant g
 			where g.id = $1 and g.expires_at > statement_timestamp()
 				and g.consumed_at is null
@@ -164,6 +166,7 @@ export class NativeGrantStore {
 					deviceLabel: row.device_label,
 					expiresAt: row.expires_at,
 					ageSeconds: row.age_seconds,
+					expiresInSeconds: row.expires_in_seconds,
 					state: row.approved ? ("approved" as const) : ("pending" as const),
 				}
 			: null;

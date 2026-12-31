@@ -645,13 +645,22 @@ export type GrantInfo = {
 };
 
 export async function requestGrant(): Promise<GrantInfo> {
-	const { grantId, ...grant } = await request({ op: "grant" }, (reply) => {
-		const authorizeUrl = field(ok(reply), "authorizeUrl");
-		const grantId = new URL(authorizeUrl).searchParams.get("grantId");
-		if (!grantId) throw new NativeError("invalid-reply");
-		return { authorizeUrl, expiresAt: field(reply, "expiresAt"), grantId };
-	});
-	return { ...grant, code: await nativeSignInCode(grantId) };
+	const { origin, grantId, ...grant } = await request(
+		{ op: "grant" },
+		(reply) => {
+			const authorizeUrl = field(ok(reply), "authorizeUrl");
+			const url = new URL(authorizeUrl);
+			const grantId = url.searchParams.get("grantId");
+			if (!grantId) throw new NativeError("invalid-reply");
+			return {
+				authorizeUrl,
+				expiresAt: field(reply, "expiresAt"),
+				origin: url.origin,
+				grantId,
+			};
+		},
+	);
+	return { ...grant, code: await nativeSignInCode(origin, grantId) };
 }
 
 export async function openBrowser(): Promise<void> {

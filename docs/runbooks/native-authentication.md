@@ -69,8 +69,8 @@ and explicit device approval succeed. No native bearer or Zero token is availabl
 from the pending challenge. Keep the server and web bundle together when upgrading;
 reload open sign-in pages. Backup and rollback guidance is in
 [local second factor](sign-in-providers.md#local-second-factor-after-provider-sign-in).
-Preview exposes only the device label, expiry, request age in seconds, matching
-code, and pending or approved status.
+Preview exposes only the device label, expiry, request age and remaining time in
+seconds, and pending or approved status.
 An approved grant is visible only to its approving account while the original
 approving session remains live. Cancel leaves the request unapproved.
 "Forgot your password?" on that sign-in page starts a reset by email. The mailed
@@ -287,24 +287,41 @@ the same admission, no-store, and empty-body contract as native bootstrap.
 Anyone can create a grant with any device label and send its link to a signed-in
 user. The consent page therefore shows a matching code, how long ago the request was
 made, and the device name marked as claimed by the requester. The app shows the same
-code while it waits for the browser. Allow the request only when the app on your own
-device shows that code; a code that arrives in a message proves nothing.
+code and its selected server address while it waits for the browser. Allow the
+request only when the app on your own device shows that code and that server address;
+a code that arrives in a message proves nothing.
 
-The code is six Crockford base32 characters taken from a SHA-256 hash of the grant ID
-with a fixed prefix (`src/domain/native-sign-in-code.ts`). The app and the server
-each derive it from the grant ID they already hold, so nothing extra is stored or
-sent by the app. It is a comparison aid, not a credential: no endpoint accepts it,
-and exchange still requires the PKCE verifier. It is not derived from the verifier or
-from the challenge, which the requester chooses.
+The code is six Crockford base32 characters taken from the SHA-256 hash of
+`ditero-native-sign-in-code:v1:<origin>:<grantId>`
+(`src/domain/native-sign-in-code.ts`). The app uses the origin of the authorize URL
+its host built from the selected server; the consent page uses the origin in its own
+address bar. Both are the lowercase origin without a default port or trailing slash.
+The public URL in the server's configuration is not used, so a proxy or a second
+public address does not change the code. If a proxy redirects the consent page to
+another address, the codes differ: select the final address in the app.
 
-The request age comes from the database clock, so a wrong clock on either device
-does not change it. App versions from before the code can still sign in. The page
-tells their users to continue only if they started signing in on their own device
-just now. A newer app on an older server shows a code that the browser does not.
+The code is a comparison aid, not a credential: no endpoint accepts it, and exchange
+still requires the PKCE verifier. It is not derived from the verifier or from the
+challenge, which the requester chooses. The origin stops a server from relaying a
+grant ID from another server unchanged. It does not stop a hostile server that
+searches for a grant ID with the same short code, because the app accepts the ID its
+selected server returns. That is why both screens ask for the server address too.
 
-Keep the server and web bundle together when upgrading, and reload open consent
-pages: a page and server from different versions report that the request could not
-be checked.
+The request age and expiry come from the database clock and then advance on a timer
+that clock changes do not affect. The page withdraws **Allow this device** when the
+request expires.
+
+Version differences:
+
+- An older app shows no code. The page tells its users to continue only in the
+  browser tab their app opened for this attempt.
+- An older server shows no code in the browser. A newer app says so, and tells its
+  users to continue only in the tab it opened and to check the server address there.
+- A new consent page refuses a preview from an older server and reports that the
+  request could not be checked.
+- An old consent page that is still open or cached accepts a preview from a new
+  server and offers approval without a code. Upgrade the server and web bundle
+  together and reload open consent pages.
 
 ## Choosing a different browser account
 

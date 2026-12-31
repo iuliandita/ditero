@@ -131,13 +131,14 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
-// Same vectors as the server's preview test: both sides must show one code.
+// Same grant and code as the consent page's test: both sides must agree.
 test.each([
-	["BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc", "QVXFG2"],
-	["CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg", "27FA5H"],
-])("a grant carries its matching code: %s", async (grantId, code) => {
+	["https://example.test", "1MSM3G"],
+	["https://other.test", "DHQXRQ"],
+	["https://example.test:8443", "46AS83"],
+])("a grant carries the matching code for its server: %s", async (server, code) => {
 	await connectBridge();
-	const authorizeUrl = `${origin}/native/authorize?grantId=${grantId}`;
+	const authorizeUrl = `${server}/native/authorize?grantId=BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc`;
 	const expiresAt = "2030-01-01T00:00:00Z";
 	grantReply = { authorizeUrl, expiresAt };
 	expect(await requestGrant()).toEqual({ authorizeUrl, expiresAt, code });
