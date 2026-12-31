@@ -356,6 +356,25 @@ it("saves an edit before a new client group in another tab reloads this one", as
 	await updated.close();
 });
 
+it("reloads for a second client while a closed one holds the reload timer", async () => {
+	const { reload, reloaded } = watchReload();
+	// Zero spaces repeated reloads.
+	sessionStorage.setItem(
+		"_zeroReloadBackoffState",
+		JSON.stringify({ lastReloadTime: Date.now(), nextIntervalMs: 500 }),
+	);
+	const first = openRefused(randomUUID());
+	await first.refuse("ClientNotFound");
+	await vi.waitFor(() => expect(reloadScheduled()).toBe(true));
+	await first.zero.close();
+	const second = openRefused(randomUUID());
+	await addItem(second.zero);
+	await second.refuse("ClientNotFound");
+	expect(reload).not.toHaveBeenCalled();
+	await reloaded();
+	expect(await unsentOnDisk(second.zero.idbName)).toBe(1);
+});
+
 it("leaves another tab's unsaved edit alone when the server refuses this one", async () => {
 	const { reloaded } = watchReload();
 	const userID = randomUUID();
