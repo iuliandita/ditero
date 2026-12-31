@@ -891,6 +891,7 @@ export class NativeWebSocket extends EventTarget {
 	#url: string;
 	#cid: number;
 	#gen: number;
+	#origin: string | undefined;
 	#authHandle: string | undefined;
 	#state = 0;
 	#openRid = 0;
@@ -915,6 +916,7 @@ export class NativeWebSocket extends EventTarget {
 		this.#url = parsed.toString();
 		this.#cid = ++nextCid;
 		this.#gen = current.gen;
+		this.#origin = current.server?.origin;
 		this.#authHandle = current.session?.authHandle;
 		for (const name of OPENISH) {
 			this.addEventListener(name, (event) => {
@@ -939,6 +941,8 @@ export class NativeWebSocket extends EventTarget {
 				cid: this.#cid,
 				url: this.#url,
 				protocol: protocols,
+				// Older hosts already accept and ignore a body on ws.open.
+				body: { ack: true },
 			});
 		} catch (error) {
 			sockets.delete(this.#cid);
@@ -1035,8 +1039,10 @@ export class NativeWebSocket extends EventTarget {
 							: typeof event.binary === "string"
 								? this.#binary(event.binary)
 								: undefined;
-					if (data !== undefined)
+					if (data !== undefined) {
 						this.dispatchEvent(new MessageEvent("message", { data }));
+						this.#acknowledge(event.seq);
+					}
 					break;
 				}
 				case "error":
@@ -1068,6 +1074,30 @@ export class NativeWebSocket extends EventTarget {
 			JSON.stringify({ ...fields, rid: id, gen: current.gen }),
 		);
 		return id;
+	}
+
+	#acknowledge(sequence: unknown): void {
+		if (
+			typeof sequence !== "number" ||
+			!Number.isSafeInteger(sequence) ||
+			sequence <= 0 ||
+			this.#finished ||
+			!this.#authHandle ||
+			state?.gen !== this.#gen ||
+			state.server?.origin !== this.#origin ||
+			state.session?.authHandle !== this.#authHandle
+		)
+			return;
+		try {
+			this.#post({
+				op: "ws.ack",
+				cid: this.#cid,
+				id: this.#authHandle,
+				body: sequence,
+			});
+		} catch {
+			this.#fail(1006);
+		}
 	}
 
 	// Native relays binary frames (Zero's poke chunks) as base64. Dropping one would

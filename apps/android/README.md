@@ -26,8 +26,22 @@ editing and account/server transitions still require broader device qualificatio
 The Android and desktop hosts open only the sync path the bundled Zero client
 requests (`/sync/v53/connect` for Zero 1.11.1) on the configured Zero origin, and
 relay Zero's binary poke chunks to the page as ArrayBuffers. The page cannot send
-binary frames. `zero-protocol-pin.test.ts` fails when a Zero upgrade changes that
-path or its chunk size; update both native pins in the same change.
+binary frames. Android checks the combined payload length of inbound text and
+binary messages at each frame header, including continuation frames. A message
+over 1 MiB closes the page socket as an abnormal disconnect. Android sync uses
+uncompressed WebSockets, so the OkHttp reader cannot inflate an oversized message.
+`zero-protocol-pin.test.ts` fails when a Zero upgrade changes the path or its
+chunk size; update both native pins in the same change.
+
+The bundled page negotiates acknowledgements on `ws.open` and sends `ws.ack`
+after dispatching each text or binary message to Zero. Each socket queues one
+data message for the page and pauses at the next data frame until the same
+page acknowledges it for the captured server, account, and session. Control
+frames ahead of a paused data frame still pass, and closing the socket releases
+the wait. If the next data frame waits 20 seconds for the page, the socket closes
+with code 1013 so Zero can reconnect. The deadline is per wait, so a large sync
+can continue as long as the page keeps taking messages. Mixed versions that share
+the same Zero protocol can still exchange frames without page acknowledgements.
 
 When device storage fails, sign-out and account/server changes wait for the
 actual pending sync queue to be acknowledged by the server. A localized warning

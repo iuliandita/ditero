@@ -268,10 +268,74 @@ test("binary frames reach Zero as ArrayBuffers and a malformed one ends the sock
 		0, 0xff, 0x5b, 0x5d,
 	]);
 	expect(received[1]).toBe('["pokeEnd",{}]');
+	expect(sent.filter((command) => command.op === "ws.ack")).toEqual([]);
 	event({ e: "message", binary: "AP9bX" });
 	expect(received).toHaveLength(2);
 	expect(socket.readyState).toBe(NativeWebSocket.CLOSED);
 	expect(sent.at(-1)).toMatchObject({ op: "ws.close", cid: open.cid });
+});
+
+test("socket delivery acknowledges each frame after dispatch, in arrival order", async () => {
+	snapshot.session = session;
+	await connectBridge();
+	await readConfig();
+	const socket = new NativeWebSocket(
+		"wss://zero.example.test/sync/v53/connect",
+		"opaque",
+	);
+	expect(sent.at(-1)).toMatchObject({ op: "ws.open", body: { ack: true } });
+	const cid = sent.at(-1)?.cid;
+	socket.binaryType = "arraybuffer";
+	const acknowledgements = () =>
+		sent.filter((command) => command.op === "ws.ack");
+	const received: unknown[] = [];
+	const countsAtDelivery: number[] = [];
+	socket.onmessage = ({ data }) => {
+		countsAtDelivery.push(acknowledgements().length);
+		received.push(data);
+	};
+	socket.nativeEvent({ e: "open" });
+	socket.nativeEvent({ e: "message", binary: "AAE=", seq: 5 });
+	expect(acknowledgements()).toEqual([]);
+	await vi.advanceTimersByTimeAsync(0);
+	expect(acknowledgements()).toEqual([
+		{
+			op: "ws.ack",
+			gen: snapshot.gen,
+			id: session.authHandle,
+			rid: expect.any(Number),
+			cid,
+			body: 5,
+		},
+	]);
+	socket.nativeEvent({ e: "message", data: "poke end", seq: 6 });
+	expect(received).toEqual([new Uint8Array([0, 1]).buffer, "poke end"]);
+	expect(countsAtDelivery).toEqual([0, 1]);
+	expect(acknowledgements().map((command) => command.body)).toEqual([5, 6]);
+	socket.nativeEvent({ e: "message", binary: "AAE", seq: 7 });
+	expect(socket.readyState).toBe(NativeWebSocket.CLOSED);
+	expect(acknowledgements()).toHaveLength(2);
+});
+
+test("a frame handler that retires the page cannot acknowledge for its replacement", async () => {
+	snapshot.session = session;
+	await connectBridge();
+	await readConfig();
+	const socket = new NativeWebSocket(
+		"wss://zero.example.test/sync/v53/connect",
+		"opaque",
+	);
+	let replacement: Promise<Hello> | undefined;
+	socket.onmessage = () => {
+		snapshot = { ...snapshot, gen: 2, session: null };
+		replacement = connectBridge();
+	};
+	socket.nativeEvent({ e: "open" });
+	await vi.advanceTimersByTimeAsync(0);
+	socket.nativeEvent({ e: "message", data: "poke end", seq: 8 });
+	expect(await replacement).toMatchObject({ gen: 2, session: null });
+	expect(socket.readyState).toBe(NativeWebSocket.CLOSED);
+	expect(sent.filter((command) => command.op === "ws.ack")).toEqual([]);
 });
 
 test("only confirmed current socket refusal removes native authority", async () => {
