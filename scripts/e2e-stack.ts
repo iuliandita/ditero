@@ -428,14 +428,14 @@ export function assertDistinctPorts(ports: Readonly<Record<string, number>>) {
 }
 
 export type PortHold = { port: number; close(): Promise<void> };
-export type PortBinder = (host: string) => Promise<PortHold>;
+export type PortBinder = (host: string, port?: number) => Promise<PortHold>;
 const MAX_BIND_ATTEMPTS = 16;
 
-export const bindEphemeral: PortBinder = (host) =>
+export const bindEphemeral: PortBinder = (host, port = 0) =>
 	new Promise((resolve, reject) => {
 		const server = createServer();
 		server.once("error", reject);
-		server.listen({ host, port: 0, exclusive: true }, () => {
+		server.listen({ host, port, exclusive: true }, () => {
 			const address = server.address();
 			if (!address || typeof address === "string") {
 				server.close();
@@ -456,7 +456,7 @@ export const bindEphemeral: PortBinder = (host) =>
 // They are released afterwards: a race with another process is not hidden here;
 // the consumers (strictPort, reuseExistingServer: false) fail loudly on it.
 export async function allocatePorts<K extends string>(
-	requests: readonly { name: K; host: string }[],
+	requests: readonly { name: K; host: string; port?: number }[],
 	bind: PortBinder,
 	reserved: Iterable<number> = [],
 	whileHeld?: (ports: Record<K, number>) => Promise<void>,
@@ -467,10 +467,10 @@ export async function allocatePorts<K extends string>(
 	let primaryFailure: unknown;
 	let failed = false;
 	try {
-		for (const { name, host } of requests) {
+		for (const { name, host, port: fixed } of requests) {
 			let port: number | undefined;
 			for (let attempt = 0; attempt < MAX_BIND_ATTEMPTS && !port; attempt++) {
-				const hold = await bind(host);
+				const hold = await bind(host, fixed);
 				holds.push(hold);
 				parsePort(String(hold.port), `${name} port`);
 				if (!taken.has(hold.port)) {

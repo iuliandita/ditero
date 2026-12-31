@@ -30,6 +30,7 @@ import {
 	ownedInventory,
 	PROJECT_LABEL,
 	parseIds,
+	parsePort,
 	parseRecords,
 	planCleanup,
 	RUN_LABEL,
@@ -383,7 +384,15 @@ try {
 	const ntfyHost = privateHost();
 	await allocatePorts(
 		[
-			{ name: "api", host: "127.0.0.1" },
+			// Zero calls the API from its container, so a host firewall may only
+			// allow a known port.
+			{
+				name: "api",
+				host: "127.0.0.1",
+				port: process.env.DITERO_E2E_API_PORT
+					? parsePort(process.env.DITERO_E2E_API_PORT, "DITERO_E2E_API_PORT")
+					: undefined,
+			},
 			{ name: "web", host: "127.0.0.1" },
 			{ name: "mail", host: "127.0.0.1" },
 			{ name: "smtp", host: "127.0.0.1" },

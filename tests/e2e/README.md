@@ -79,7 +79,9 @@ mail API, web, SMTP, SMTP-HTTP, and ntfy ports are reserved together on ephemera
 sockets (ntfy on the private interface, the rest on loopback), released
 afterwards, and must differ from each other and from the Docker ports. Web
 runs with `--strictPort` and Playwright never reuses a server, so losing a
-reservation race fails the run. `TRUSTED_ORIGINS` follows the web origin. The Vite
+reservation race fails the run. Set `DITERO_E2E_API_PORT` to pin the API port
+when a host firewall only lets containers reach a known one; otherwise sign-up
+works but no workspace ever syncs. `TRUSTED_ORIGINS` follows the web origin. The Vite
 `/api` proxy follows `E2E_API_URL` only when `NODE_ENV=test` and the value is a
 plain loopback `http:` origin; otherwise it stays `http://localhost:3000`.
 Outside the runner, `bunx playwright test` keeps the old fixed ports. The
