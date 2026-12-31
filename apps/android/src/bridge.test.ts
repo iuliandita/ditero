@@ -17,6 +17,7 @@ import {
 	NativeWebSocket,
 	readBridgeState,
 	readConfig,
+	requestGrant,
 	revokeSession,
 	selectServer,
 	setNativeSessionRefusalHandler,
@@ -39,6 +40,7 @@ let snapshot: Hello & {
 	grantPending: boolean;
 };
 let sent: Record<string, unknown>[];
+let grantReply: Record<string, unknown>;
 let native: {
 	postMessage(message: string): void;
 	onmessage: ((event: MessageEvent) => void) | null;
@@ -63,6 +65,7 @@ beforeEach(() => {
 	vi.useFakeTimers();
 	vi.mocked(getLocale).mockReturnValue("en");
 	sent = [];
+	grantReply = {};
 	snapshot = {
 		gen: 1,
 		server: {
@@ -87,6 +90,7 @@ beforeEach(() => {
 					...snapshot.server,
 					zeroURL: "https://zero.example.test",
 				});
+			else if (command.op === "grant") reply(command, grantReply);
 			else if (command.op === "complete") {
 				snapshot.exchanging = true;
 				setTimeout(() => {
@@ -125,6 +129,29 @@ afterEach(() => {
 	vi.clearAllTimers();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
+});
+
+// Same vectors as the server's preview test: both sides must show one code.
+test.each([
+	["BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc", "QVXFG2"],
+	["CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg", "27FA5H"],
+])("a grant carries its matching code: %s", async (grantId, code) => {
+	await connectBridge();
+	const authorizeUrl = `${origin}/native/authorize?grantId=${grantId}`;
+	const expiresAt = "2030-01-01T00:00:00Z";
+	grantReply = { authorizeUrl, expiresAt };
+	expect(await requestGrant()).toEqual({ authorizeUrl, expiresAt, code });
+});
+
+test("a grant reply without a grant id is refused", async () => {
+	await connectBridge();
+	grantReply = {
+		authorizeUrl: `${origin}/native/authorize`,
+		expiresAt: "2030-01-01T00:00:00Z",
+	};
+	await expect(requestGrant()).rejects.toMatchObject({
+		code: "invalid-reply",
+	});
 });
 
 test("Finish reconciles a late successful exchange without starting another grant or exchange", async () => {

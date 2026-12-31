@@ -69,7 +69,8 @@ and explicit device approval succeed. No native bearer or Zero token is availabl
 from the pending challenge. Keep the server and web bundle together when upgrading;
 reload open sign-in pages. Backup and rollback guidance is in
 [local second factor](sign-in-providers.md#local-second-factor-after-provider-sign-in).
-Preview exposes only the device label, expiry, and pending or approved status.
+Preview exposes only the device label, expiry, request age in seconds, matching
+code, and pending or approved status.
 An approved grant is visible only to its approving account while the original
 approving session remains live. Cancel leaves the request unapproved.
 "Forgot your password?" on that sign-in page starts a reset by email. The mailed
@@ -280,6 +281,30 @@ and its credentials active, reports the unsynced count, and permits retry after
 acknowledgement. It must not restart the provider or clear key material on failure.
 Local forgetting alone does not prove server revocation. The endpoint retains
 the same admission, no-store, and empty-body contract as native bootstrap.
+
+## Checking where a request came from
+
+Anyone can create a grant with any device label and send its link to a signed-in
+user. The consent page therefore shows a matching code, how long ago the request was
+made, and the device name marked as claimed by the requester. The app shows the same
+code while it waits for the browser. Allow the request only when the app on your own
+device shows that code; a code that arrives in a message proves nothing.
+
+The code is six Crockford base32 characters taken from a SHA-256 hash of the grant ID
+with a fixed prefix (`src/domain/native-sign-in-code.ts`). The app and the server
+each derive it from the grant ID they already hold, so nothing extra is stored or
+sent by the app. It is a comparison aid, not a credential: no endpoint accepts it,
+and exchange still requires the PKCE verifier. It is not derived from the verifier or
+from the challenge, which the requester chooses.
+
+The request age comes from the database clock, so a wrong clock on either device
+does not change it. App versions from before the code can still sign in. The page
+tells their users to continue only if they started signing in on their own device
+just now. A newer app on an older server shows a code that the browser does not.
+
+Keep the server and web bundle together when upgrading, and reload open consent
+pages: a page and server from different versions report that the request could not
+be checked.
 
 ## Choosing a different browser account
 

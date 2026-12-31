@@ -137,9 +137,11 @@ export class NativeGrantStore {
 		const result = await this.pool.query<{
 			device_label: string;
 			expires_at: Date;
+			age_seconds: number;
 			approved: boolean;
 		}>(
-			`select g.device_label, g.expires_at, g.approved_at is not null as approved
+			`select g.device_label, g.expires_at, g.approved_at is not null as approved,
+				greatest(0, floor(extract(epoch from statement_timestamp() - g.created_at)))::int as age_seconds
 			from native_auth_grant g
 			where g.id = $1 and g.expires_at > statement_timestamp()
 				and g.consumed_at is null
@@ -161,6 +163,7 @@ export class NativeGrantStore {
 			? {
 					deviceLabel: row.device_label,
 					expiresAt: row.expires_at,
+					ageSeconds: row.age_seconds,
 					state: row.approved ? ("approved" as const) : ("pending" as const),
 				}
 			: null;

@@ -2,8 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "b30f2fea8f950a36f3234fb945926c359fa3b6ed278f596d51eeb54ce45847b5",
-			"noImpact": "Names inside translated text use the shared bidi helper, and the phone list composer keeps focus and caret when the layout moves it. No setting, permission, stored data or documented behavior changes."
+			"sourceDigest": "9873f475bfaffd4f30a7642b2399497356ec7d235b8c2d78eb966d1f9aec3f62",
+			"docs": ["docs/security.md"],
+			"note": "The native sign-in consent page shows the matching code, the localized request age and a device name labeled as claimed by the requester. It asks people to allow only when their own app shows the same code, and tells users of older apps to continue only for a sign-in they just started. The code reads left to right in Arabic and by character in screen readers. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -19,13 +20,14 @@
 			"noImpact": "Refresh pinned Alpine musl packages and patched ws, undici, fastify, fast-uri and cross-spawn versions. Settings, commands, volumes, image layout and the documented build steps are unchanged."
 		},
 		"native": {
-			"sourceDigest": "ce5540cdbe11623488ed62f1d1a57eb0428dbb1b6795ff9c266d00c1e580661e",
-			"noImpact": "The desktop cold-link test creates a session with an expiry one hour after the test starts. Desktop session verification, link delivery and expiry behavior are unchanged."
+			"sourceDigest": "0576689706e36fcb5708b496966a7b7d7f64b063f28c2ca959fdee1a27e6395c",
+			"docs": ["docs/runbooks/native-authentication.md"],
+			"note": "The shared Android and desktop sign-in screen shows the matching code while it waits for browser approval. It derives the code from the grant ID in the authorize URL that both hosts already return, so bridge operations and native code are unchanged. The runbook covers older apps and older servers."
 		},
 		"authentication": {
-			"sourceDigest": "907c9202fed51d5676bf8a58c73f39412d61bc963971826323c773f9be53f6e0",
+			"sourceDigest": "f571be9a28f095e399c1c52ed02584a4844ece55192ed4a85ab8db20ddcb917d",
 			"docs": ["docs/runbooks/native-authentication.md"],
-			"note": "Retain auth/JWT/provider upgrades, migrations/linking, nonce/verified-email and scoped Apple origin checks. Reset atomically consumes proof, writes password, verifies email and retires sessions/native authority/tokens/feeds/passkeys/providers/pending proofs; retain TOTP/backups. Password changes retain passkeys/providers/verification, transactionally retire other authority and replace initiating cookie without returning its token. Require local MFA for password/social/OIDC/SAML/passkey/native via plugin challenge, provisional-session deletion and reset invalidation; no provider MFA/remembered-device substitute. Native grants retain ID, factor and consent; upgrade/reload server+web together; rollback loses guards. Password stays linked; other providers may unlink. Preserve credential/storage/native handoff/bridge contracts. SAML requires browser-bound RelayState unless IdP initiation is enabled. Count deleted users for bootstrap; require production auth origin and test mode for E2E rate relaxation. Detached reset mail keeps hashed-recipient budgets/uniform responses. Portability retains storage/bearer/session/route guards; three process slots and one/account give retryable 429. Errors use generic text/correlation ID; logs keep ID/class/SQLSTATE; saved-plan/apply retries remain idempotent. Guardian admission locks user/workspace/membership; refusal precedes invite revocation. Live creator roles gate invites; lost authority revokes unclaimed invites; finalization needs membership. Normalize email, reject invalid caps/expiry, allow null caps. Email/password admission needs matching token/address. SMTP email-bound grants need single-use 15-minute mailbox proof, per-invite/address resend limits preserving valid links; verified accounts skip; document no-SMTP grants. Mail omits invite tokens/key fragments. Verify-only browser/native pages return to original tab before joining. Mask preview; preserve owner grants/atomic redeem/fragment recovery."
+			"note": "Grant preview adds a matching code hashed from the grant ID and the request age from the database clock. The runbook explains the derivation, why the code is not a credential and why the verifier and challenge are not used. Stored grants, rate limits, expiry, approval and exchange are unchanged and there is no migration. Older apps still sign in. Upgrade the server and web bundle together and reload open consent pages."
 		},
 		"compatibility": {
 			"sourceDigest": "e175f7f1e787ebfd80d27faa7b83f5be175b0a85e9cad856c416317ee3616151",

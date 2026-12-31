@@ -133,6 +133,51 @@ describe("native auth routes", () => {
 		expect(signZeroToken).not.toHaveBeenCalled();
 	});
 
+	// Same vectors as the app's bridge test: both sides must show one code.
+	it.each([
+		["BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc", "QVXFG2"],
+		["CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg", "27FA5H"],
+	])("preview carries the matching code and age: %s", async (grantId, code) => {
+		const expiresAt = new Date("2030-01-01T00:00:00Z");
+		const query = vi.fn(async () => ({
+			rows: [
+				{
+					device_label: "Phone",
+					expires_at: expiresAt,
+					age_seconds: 42,
+					approved: false,
+				},
+			],
+		}));
+		const routes = nativeAuthRoutes({
+			pool: { query } as unknown as Pool,
+			sessions: { createSession: vi.fn(), deleteSession: vi.fn() },
+			guards: {
+				guardedPost: vi.fn() as never,
+				guardedGet: ((handler: (...args: unknown[]) => unknown) =>
+					({ request }: { request: Request }) =>
+						handler(request, {
+							user: { id: "u" },
+							session: { id: "s" },
+						})) as never,
+			},
+			rateLimit: async () => true,
+			signZeroToken: vi.fn(),
+		});
+		const response = await routes.handle(
+			new Request(
+				`http://localhost/api/native/grants/preview?grantId=${grantId}`,
+			),
+		);
+		expect(await response.json()).toEqual({
+			deviceLabel: "Phone",
+			expiresAt: expiresAt.toISOString(),
+			ageSeconds: 42,
+			state: "pending",
+			code,
+		});
+	});
+
 	it("marks guard rejections on approve as no-store", async () => {
 		const { routes } = app();
 		const response = await routes.handle(

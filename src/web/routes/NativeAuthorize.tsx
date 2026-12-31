@@ -1,5 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { m } from "../../paraglide/messages.js";
+import { getLocale } from "../../paraglide/runtime.js";
+import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { authClient } from "../lib/auth-client.ts";
 import {
@@ -15,9 +17,15 @@ import { AuthShell, Login } from "./Login.tsx";
 
 type Session = ReturnType<typeof authClient.useSession>["data"];
 
+type PendingRequest = {
+	deviceLabel: string;
+	code: string;
+	requestedAt: number;
+};
+
 type View =
 	| { kind: "loading" }
-	| { kind: "pending"; deviceLabel: string }
+	| ({ kind: "pending" } & PendingRequest)
 	| { kind: "approved" }
 	| { kind: "invalid" }
 	| { kind: "signin" }
@@ -32,18 +40,93 @@ function grantIdFromLocation(): string | null {
 	return ids.length === 1 && GRANT_ID.test(ids[0]) ? ids[0] : null;
 }
 
-function parsePreview(data: unknown): View {
+export function parsePreview(data: unknown): View {
 	if (typeof data !== "object" || data === null) return { kind: "error" };
-	const { deviceLabel, expiresAt, state } = data as Record<string, unknown>;
+	const { deviceLabel, expiresAt, state, code, ageSeconds } = data as Record<
+		string,
+		unknown
+	>;
 	if (
 		typeof deviceLabel !== "string" ||
 		typeof expiresAt !== "string" ||
+		typeof code !== "string" ||
+		typeof ageSeconds !== "number" ||
 		Number.isNaN(Date.parse(expiresAt))
 	)
 		return { kind: "error" };
 	if (state === "approved") return { kind: "approved" };
-	if (state === "pending") return { kind: "pending", deviceLabel };
+	// Anchored to this clock from the server's age, so clock skew cannot shift it.
+	if (state === "pending")
+		return {
+			kind: "pending",
+			deviceLabel,
+			code,
+			requestedAt: Date.now() - ageSeconds * 1000,
+		};
 	return { kind: "error" };
+}
+
+export function requestAge(requestedAt: number, now: number): string {
+	const minutes = Math.floor((now - requestedAt) / 60_000);
+	if (minutes < 1) return m.native_authorize_requested_recently();
+	return new Intl.RelativeTimeFormat(getLocale()).format(-minutes, "minute");
+}
+
+function RequestAge({ requestedAt }: { requestedAt: number }) {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		const timer = setInterval(() => setNow(Date.now()), 5_000);
+		return () => clearInterval(timer);
+	}, []);
+	return requestAge(requestedAt, now);
+}
+
+export function RequestDetails({
+	request,
+	name,
+	email,
+	server,
+}: {
+	request: PendingRequest;
+	name: string;
+	email: string;
+	server: string;
+}) {
+	const rows: [string, ReactNode][] = [
+		[
+			m.native_sign_in_code_label(),
+			<NativeSignInCode key="code" code={request.code} />,
+		],
+		[
+			m.native_authorize_requested_label(),
+			<RequestAge key="age" requestedAt={request.requestedAt} />,
+		],
+		[m.native_authorize_device_label(), request.deviceLabel],
+		[m.native_authorize_account_label(), name],
+		[m.native_authorize_email_label(), email],
+		[m.native_authorize_server_label(), server],
+	];
+	return (
+		<>
+			<dl className="space-y-3 text-sm leading-6">
+				{rows.map(([label, value]) => (
+					<div key={label}>
+						<dt className="text-muted-foreground">{label}</dt>
+						<dd className="font-medium break-words">
+							<bdi>{value}</bdi>
+						</dd>
+					</div>
+				))}
+			</dl>
+			<p className="text-sm leading-6 font-medium">
+				{m.native_authorize_code_check()}
+			</p>
+			<p className="text-sm leading-6">{m.native_authorize_code_missing()}</p>
+			<p className="text-sm leading-6 text-muted-foreground">
+				{m.native_authorize_access()}
+			</p>
+		</>
+	);
 }
 
 export function NativeAuthorize({
@@ -284,28 +367,14 @@ function Consent({
 			</Panel>
 		);
 
-	const rows: [string, string][] = [
-		[m.native_authorize_device_label(), view.deviceLabel],
-		[m.native_authorize_account_label(), name],
-		[m.native_authorize_email_label(), email],
-		[m.native_authorize_server_label(), window.location.host],
-	];
 	return (
 		<Panel testId="native-authorize" title={m.native_authorize_title()}>
-			<dl className="space-y-3 text-sm leading-6">
-				{rows.map(([label, value]) => (
-					<div key={label}>
-						<dt className="text-muted-foreground">{label}</dt>
-						<dd className="font-medium break-words">
-							<bdi>{value}</bdi>
-						</dd>
-					</div>
-				))}
-			</dl>
-			<p className="text-sm leading-6">{m.native_authorize_access()}</p>
-			<p className="text-sm leading-6 text-muted-foreground">
-				{m.native_authorize_only_if_started()}
-			</p>
+			<RequestDetails
+				request={view}
+				name={name}
+				email={email}
+				server={window.location.host}
+			/>
 			{approveFailed ? (
 				<p
 					role="alert"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { m } from "../../../src/paraglide/messages.js";
 import { BrandLogo } from "../../../src/web/components/BrandLogo.tsx";
+import { NativeSignInCode } from "../../../src/web/components/NativeSignInCode.tsx";
 import { BootSkeleton } from "../../../src/web/components/shell/AppSkeleton.tsx";
 import { Button } from "../../../src/web/components/ui/button.tsx";
 import { ConfirmProvider } from "../../../src/web/components/ui/confirm.tsx";
@@ -107,6 +108,7 @@ function NativeAppRoutes({
 	const [loading, setLoading] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [approval, setApproval] = useState(false);
+	const [code, setCode] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
 	const epoch = useRef(0);
@@ -248,9 +250,12 @@ function NativeAppRoutes({
 			setOrigin(next.server?.origin ?? origin);
 			if (next.session) await activate(owner);
 			else {
-				await requestGrant();
+				const grant = await requestGrant();
 				await openBrowser();
-				if (owner === epoch.current) setApproval(true);
+				if (owner === epoch.current) {
+					setCode(grant.code);
+					setApproval(true);
+				}
 			}
 		} catch (error) {
 			if (owner === epoch.current)
@@ -358,6 +363,17 @@ function NativeAppRoutes({
 									<p className="break-all text-sm text-muted-foreground">
 										{origin}
 									</p>
+									<div>
+										<p className="text-sm text-muted-foreground">
+											{m.native_sign_in_code_label()}
+										</p>
+										<p>
+											<NativeSignInCode code={code} />
+										</p>
+										<p className="text-sm leading-relaxed text-muted-foreground">
+											{m.native_approval_code_hint()}
+										</p>
+									</div>
 									<Button
 										className="min-h-11 w-full"
 										disabled={busy}

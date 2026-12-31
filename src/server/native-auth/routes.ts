@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import type { Pool } from "pg";
+import { nativeSignInCode } from "../../domain/native-sign-in-code.ts";
 import type { Guards } from "../guards.ts";
 import {
 	bootstrapNativeWorkspace,
@@ -90,7 +91,11 @@ export function nativeAuthRoutes(deps: NativeAuthDependencies) {
 			session.session.id,
 		);
 		if (!grant) return reply("invalid-grant", 404);
-		return ok({ ...grant, expiresAt: grant.expiresAt.toISOString() });
+		return ok({
+			...grant,
+			expiresAt: grant.expiresAt.toISOString(),
+			code: await nativeSignInCode(ids[0]),
+		});
 	});
 
 	return new Elysia()

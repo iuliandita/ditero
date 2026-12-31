@@ -165,7 +165,11 @@ never forwards that token to Zero. Member avatars load only from the app origin
 or inline data URLs; other image URLs fall back to initials.
 
 Android and desktop use explicit system-browser consent to obtain a device-bound
-native session. Credentials remain in native storage. After sign-out or session/device
+native session. The consent page shows a matching code, the age of the request and the
+device name claimed by the requester. Allow a request only if the app on your own
+device shows the same code. A link or code that someone sent you is not evidence that
+the request is yours. If an older app shows no code, allow the request only if you
+started it on that device just now. Credentials remain in native storage. After sign-out or session/device
 revocation commits, subsequent HTTP requests (including Zero query and mutation
 requests) reject the old session. Already-open Zero subscriptions revalidate through
 `/api/zero/query` every 30 seconds in shipped Compose, AIO, Helm and Kustomize
