@@ -146,7 +146,7 @@ dependencies {
     googleImplementation 'com.google.firebase:firebase-appcheck'
     googleDebugImplementation 'com.google.firebase:firebase-appcheck-debug:19.4.1'
     googleReleaseImplementation 'com.google.firebase:firebase-appcheck-playintegrity:19.4.1'
-    implementation "org.unifiedpush.android:connector:3.3.5"
+    implementation "org.unifiedpush.android:connector:3.3.6"
     implementation "androidx.work:work-runtime:2.12.0"
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
