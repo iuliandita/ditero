@@ -2,7 +2,7 @@ diff --git a/out/replicache/src/kv/idb-store.d.ts b/out/replicache/src/kv/idb-st
 index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d80afb9eb0 100644
 --- a/out/replicache/src/kv/idb-store.d.ts
 +++ b/out/replicache/src/kv/idb-store.d.ts
-@@ -20,7 +20,7 @@
+@@ -20,7 +20,7 @@ export declare class IDBNotFoundError extends Error {
  /**
   * `read()` and `write()` reject with this error when the initial
   * `indexedDB.open` failed. The browser's error is the `cause`. A failure after
@@ -15,7 +15,7 @@ diff --git a/out/replicache/src/kv/idb-store.js b/out/replicache/src/kv/idb-stor
 index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb0c4d9baf 100644
 --- a/out/replicache/src/kv/idb-store.js
 +++ b/out/replicache/src/kv/idb-store.js
-@@ -47,7 +47,7 @@
+@@ -47,7 +47,7 @@ var IDBStore = class {
  				reject(new IDBNotFoundError(`Expected IndexedDB not found: ${name}. This likely means that the user deleted IndexedDB instances while the app was running. This is non-fatal. The app will continue running in memory until reload.`));
  			};
  			req.onsuccess = () => resolve(req.result);
@@ -24,7 +24,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  			const db = await promise;
  			db.onversionchange = () => db.close();
  			return db;
-@@ -59,14 +59,18 @@
+@@ -59,14 +59,18 @@ var IDBStore = class {
  			if (!this.#closed && e instanceof DOMException) {
  				if (e.name === "InvalidStateError") {
  					this.#db = reopenExistingDB(db.name);
@@ -45,7 +45,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  		}
  	}
  };
-@@ -82,7 +86,7 @@
+@@ -82,7 +86,7 @@ var ReadImpl = class {
  			const req = objectStore(this.#tx).count(key);
  			req.onsuccess = () => resolve(req.result > 0);
  			req.onerror = () => reject(req.error);
@@ -54,7 +54,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  	}
  	get(key) {
  		if (this.#closed) return transactionIsClosedRejection();
-@@ -90,7 +94,7 @@
+@@ -90,7 +94,7 @@ var ReadImpl = class {
  			const req = objectStore(this.#tx).get(key);
  			req.onsuccess = () => resolve(deepFreezeAllowUndefined(req.result));
  			req.onerror = () => reject(req.error);
@@ -63,7 +63,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  	}
  	release() {
  		this.#closed = true;
-@@ -111,12 +115,19 @@
+@@ -111,12 +115,19 @@ var WriteImpl = class extends WriteImplBase {
  		if (this._pending.size === 0) return promiseVoid;
  		return new Promise((resolve, reject) => {
  			const tx = this.#tx;
@@ -89,7 +89,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  	}
  	release() {
  		this.#closed = true;
-@@ -126,6 +137,16 @@
+@@ -126,6 +137,16 @@ var WriteImpl = class extends WriteImplBase {
  		return this.#closed;
  	}
  };
@@ -106,7 +106,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  function writeImpl(db) {
  	return new WriteImpl(db.transaction(OBJECT_STORE, "readwrite", RELAXED));
  }
-@@ -162,7 +183,7 @@
+@@ -162,7 +183,7 @@ var DISK_FULL = /database or disk is full/;
  /**
  * `read()` and `write()` reject with this error when the initial
  * `indexedDB.open` failed. The browser's error is the `cause`. A failure after
@@ -115,6 +115,24 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..0ca30abe5de628c43b0fff0e6f3d07cb
  *
  * It is a `cannot-open` storage failure, or `full` when the browser says so
  * (WebKit's IndexedDB is SQLite underneath and reports `database or disk is
+diff --git a/out/replicache/src/kv/mem-fallback-store.js b/out/replicache/src/kv/mem-fallback-store.js
+index b7a8ffc259137d541bc4f1fe58383d1627113a99..cbe2676c05f280ef42fa949feb1e1cf9441c9d77 100644
+--- a/out/replicache/src/kv/mem-fallback-store.js
++++ b/out/replicache/src/kv/mem-fallback-store.js
+@@ -108,6 +108,13 @@ var MemFallbackStore = class {
+ 		this.#provider.report(e);
+ 		throw e;
+ 	};
++	/** Takes over the database of `other`. Only before the first transaction. */
++	use(other) {
++		this.#store.close().catch(() => void 0);
++		this.#name = other.#name;
++		this.#store = other.#store;
++		this.#onMemory = other.#onMemory;
++	}
+ 	/** The store currently backing this one: the real store, or memory. */
+ 	get backing() {
+ 		if (!this.#onMemory && !this.#closed && this.#provider.failure !== void 0) {
 diff --git a/out/replicache/src/persist/client-group-gc.js b/out/replicache/src/persist/client-group-gc.js
 index bae90e8..a10edb9 100644
 --- a/out/replicache/src/persist/client-group-gc.js
@@ -180,10 +198,20 @@ index d31a5ca..4d4176d 100644
  		assertSnapshotCommitDD31(clientGroupSnapshotCommit);
  		const { cookieJSON } = clientGroupSnapshotCommit.meta;
 diff --git a/out/replicache/src/persist/collect-idb-databases.js b/out/replicache/src/persist/collect-idb-databases.js
-index 45c683a..a4ad972 100644
+index 45c683a..4132a4d 100644
 --- a/out/replicache/src/persist/collect-idb-databases.js
 +++ b/out/replicache/src/persist/collect-idb-databases.js
-@@ -191,10 +191,8 @@ function closeIgnoringErrors(store) {
+@@ -38,7 +38,8 @@ function initCollectIDBDatabases(idbDatabasesStore, kvStoreProvider, collectInte
+ */
+ async function collectIDBDatabases(idbDatabasesStore, now, maxAge, kvStoreProvider, enableMutationRecovery, onClientsDeleted, newDagStore = defaultNewDagStore) {
+ 	const databases = await idbDatabasesStore.getDatabases();
+-	const dbs = Object.values(databases);
++	// The app decides about corrupt ones: what they hold may be unreadable here.
++	const dbs = Object.values(databases).filter((db) => db.corruptAt === void 0);
+ 	const collectResults = await Promise.all(dbs.map(async (db) => [db.name, await gatherDatabaseInfoForCollect(db, now, maxAge, enableMutationRecovery, kvStoreProvider.create, newDagStore)]));
+ 	const dbNamesToRemove = [];
+ 	const dbNamesToKeep = [];
+@@ -191,10 +192,8 @@ function closeIgnoringErrors(store) {
  */
  function canDatabaseBeCollectedAndGetDeletedClientIDs(enableMutationRecovery, perdag, now, maxAge) {
  	return withRead(perdag, async (read) => {
@@ -196,11 +224,76 @@ index 45c683a..a4ad972 100644
  		const clients = await getClients(read);
  		for (const [, client] of clients) if (now - client.heartbeatTimestampMs < maxAge) return [false];
  		const deletedClients = [...await getDeletedClients(read)];
+diff --git a/out/replicache/src/persist/idb-databases-store.js b/out/replicache/src/persist/idb-databases-store.js
+index 4d6256395352ccca7bb584ed1c33635028f9ede2..28137055aebc29bce40f4e338f1ca413fa30550c 100644
+--- a/out/replicache/src/persist/idb-databases-store.js
++++ b/out/replicache/src/persist/idb-databases-store.js
+@@ -1,12 +1,15 @@
+ import { assert, assertNumber, assertObject, assertString } from "../../../shared/src/asserts.js";
+ import { getBrowserGlobal } from "../../../shared/src/browser-env.js";
+ import { deepFreeze } from "../frozen-json.js";
++import { StorageFailureError } from "../storage-failure.js";
+ import { withRead, withWrite } from "../with-transactions.js";
+ import { makeClientID } from "./make-client-id.js";
+ import { getIDBDatabasesDBName } from "./idb-databases-store-db-name.js";
+ //#region ../replicache/src/persist/idb-databases-store.ts
+ var DBS_KEY = "dbs";
+ var PROFILE_ID_KEY = "profileId";
++/** More corrupt databases than this within an hour mean a new one will not help. */
++var MAX_RECENT_CORRUPT = 3;
+ function assertIndexedDBDatabaseRecord(value) {
+ 	assertObject(value);
+ 	for (const [name, db] of Object.entries(value)) {
+@@ -44,6 +47,44 @@ var IDBDatabasesStore = class {
+ 			return dbRecord;
+ 		});
+ 	}
++	/**
++	* Registers the database to open for `db` and returns its record. A corrupt
++	* one stays as it is, since it can hold unsent mutations, and the next one
++	* gets a numbered name. Choosing in one transaction keeps tabs together.
++	*/
++	openDatabase(db) {
++		return withWrite(this.#kvStore, async (write) => {
++			const dbRecord = await getDatabases(write);
++			const same = Object.values(dbRecord).filter((other) => other.replicacheName === db.replicacheName && other.schemaVersion === db.schemaVersion && other.replicacheFormatVersion === db.replicacheFormatVersion);
++			if (same.filter(({ corruptAt }) => Math.abs(Date.now() - corruptAt) < 36e5).length >= MAX_RECENT_CORRUPT) throw new StorageFailureError("io-error", `Databases for ${db.name} keep getting corrupt`);
++			let generation = 0;
++			for (const other of same) generation = Math.max(generation, (other.generation ?? 0) + (other.corruptAt === void 0 ? 0 : 1));
++			const opened = generation === 0 ? db : {
++				...db,
++				name: `${db.name}~${generation}`,
++				generation
++			};
++			await write.put(DBS_KEY, {
++				...dbRecord,
++				[opened.name]: opened
++			});
++			return opened;
++		});
++	}
++	/** Makes later calls of {@link openDatabase} pass over this database. */
++	markCorrupt(name) {
++		return withWrite(this.#kvStore, async (write) => {
++			const dbRecord = await getDatabases(write);
++			const db = dbRecord[name];
++			if (db && db.corruptAt === void 0) await write.put(DBS_KEY, {
++				...dbRecord,
++				[name]: {
++					...db,
++					corruptAt: Date.now()
++				}
++			});
++		});
++	}
+ 	clearDatabases() {
+ 		return withWrite(this.#kvStore, (write) => write.del(DBS_KEY));
+ 	}
 diff --git a/out/replicache/src/replicache-impl.d.ts b/out/replicache/src/replicache-impl.d.ts
 index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad5edc6bd3 100644
 --- a/out/replicache/src/replicache-impl.d.ts
 +++ b/out/replicache/src/replicache-impl.d.ts
-@@ -262,7 +262,7 @@
+@@ -262,7 +262,7 @@ export declare class ReplicacheImpl<MD extends MutatorDefs = {}> {
       *
       * When closed all subscriptions end and no more read or writes are allowed.
       */
@@ -210,10 +303,10 @@ index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad
      /**
       * Push pushes pending changes to the {@link pushURL}.
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..e5795bb 100644
+index 0732d55..8d0a367 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
-@@ -5,7 +5,7 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
+@@ -5,25 +5,26 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
  import { getBrowserGlobal } from "../../shared/src/browser-env.js";
  import { promiseFalse, promiseVoid } from "../../shared/src/resolved-promises.js";
  import { deepFreeze } from "./frozen-json.js";
@@ -222,7 +315,50 @@ index 0732d55..e5795bb 100644
  import { makeIDBName } from "./make-idb-name.js";
  import { AbortError } from "../../shared/src/abort-error.js";
  import { InvalidRefCountError } from "./dag/invalid-ref-count-error.js";
-@@ -172,6 +172,10 @@ var ReplicacheImpl = class {
+ import { assertHash, emptyHash, newRandomHash } from "./hash.js";
+ import { ChunkNotFoundError, mustGetHeadHash } from "./dag/store.js";
++import { chunkDataKey, headKey } from "./dag/key.js";
+ import { StoreImpl } from "./dag/store-impl.js";
+-import { DEFAULT_HEAD_NAME, baseSnapshotFromHash, isLocalMetaDD31 } from "./db/commit.js";
++import { DEFAULT_HEAD_NAME, baseSnapshotFromHash, baseSnapshotFromHead, isLocalMetaDD31 } from "./db/commit.js";
+ import { readFromDefaultHead } from "./db/read.js";
+ import { newWriteLocal } from "./db/write.js";
+ import { withRead, withWrite, withWriteNoImplicitCommit } from "./with-transactions.js";
+-import { disableClientGroup } from "./persist/client-groups.js";
++import { CLIENT_GROUPS_HEAD_NAME, disableClientGroup } from "./persist/client-groups.js";
+ import { makeClientID } from "./persist/make-client-id.js";
+ import { ClientStateNotFoundError, hasClientState, initClientV6 } from "./persist/clients.js";
+ import { getKVStoreProvider } from "./get-kv-store-provider.js";
+ import { MemFallbackStoreProvider } from "./kv/mem-fallback-store.js";
+ import { createLogContext } from "./log-options.js";
+ import { IDBDatabasesStore } from "./persist/idb-databases-store.js";
+-import { COLLECT_IDB_INTERVAL, INITIAL_COLLECT_IDB_DELAY, dropDatabaseInternal, initCollectIDBDatabases } from "./persist/collect-idb-databases.js";
++import { COLLECT_IDB_INTERVAL, INITIAL_COLLECT_IDB_DELAY, initCollectIDBDatabases } from "./persist/collect-idb-databases.js";
+ import { throwIfClosed } from "./transaction-closed-error.js";
+ import { getDocumentVisibilityWatcher } from "../../shared/src/document-visible.js";
+ import { PullDelegate, PushDelegate } from "./connection-loop-delegates.js";
+@@ -99,8 +100,10 @@ var ReplicacheImpl = class {
+ 	* stored.
+ 	*/
+ 	get idbName() {
+-		return makeIDBName(this.name, this.schemaVersion);
++		return this.#idbName ?? makeIDBName(this.name, this.schemaVersion);
+ 	}
++	/** Set while opening when an earlier database of that name is corrupt. */
++	#idbName;
+ 	/**
+ 	* The KV store backing this instance. It is a memory store once a storage
+ 	* failure while opening moved the instance onto memory (see
+@@ -120,7 +123,7 @@ var ReplicacheImpl = class {
+ 	schemaVersion;
+ 	get #idbDatabase() {
+ 		return {
+-			name: this.idbName,
++			name: makeIDBName(this.name, this.schemaVersion),
+ 			replicacheName: this.name,
+ 			replicacheFormatVersion: 7,
+ 			schemaVersion: this.schemaVersion
+@@ -172,6 +175,10 @@ var ReplicacheImpl = class {
  	#idbDatabases;
  	#lc;
  	#zero;
@@ -233,18 +369,61 @@ index 0732d55..e5795bb 100644
  	#closeAbortController = new AbortController();
  	/**
  	* Aborted on close, on a storage failure after the open, and by
-@@ -378,7 +382,9 @@ var ReplicacheImpl = class {
+@@ -227,9 +234,9 @@ var ReplicacheImpl = class {
+ 	* longer be used. This happens when:
+ 	* - the persistent client has been garbage collected. This can happen if the
+ 	*   client has no pending mutations and has not been used for a while.
+-	* - the persistent store was found to be corrupt. Replicache then tries to
+-	*   drop the database, including any pending mutations, so that a fresh one
+-	*   is created on reload.
++	* - the persistent store was found to be corrupt. Replicache then sets the
++	*   database aside, including any pending mutations, so that a fresh one is
++	*   created on reload.
+ 	*
+ 	* The default behavior is to reload the page (using `location.reload()`). Set
+ 	* this to `null` or provide your own function to prevent the page from
+@@ -259,11 +266,10 @@ var ReplicacheImpl = class {
+ 	* caller, and is reported here as well, whichever caller it was (a query,
+ 	* a mutation, a poke, a background process). An invalid ref count reported while
+ 	* the store is failing with `cannot-open` or `io-error` is NOT treated as
+-	* corruption (the database is not dropped and {@link onClientStateNotFound}
++	* corruption (the database is not set aside and {@link onClientStateNotFound}
+ 	* is not called), because a store that cannot complete a read or write is
+-	* what produces such readings. A `full` disk keeps the drop: a torn write
+-	* there is real corruption, and deleting the database is also what frees
+-	* the space.
++	* what produces such readings. On a `full` disk it is: a torn write there is
++	* real corruption.
+ 	*
+ 	* After the open, the failure is detected when a transaction on the store
+ 	* fails to begin or to commit, whichever caller ran it (`persist()`, the
+@@ -378,12 +384,19 @@ var ReplicacheImpl = class {
  		this.#onPersist = initOnPersistChannel(this.name, this.#closeAbortController.signal, (persistInfo) => {
  			this.#handlePersist(persistInfo);
  		});
 -		const open = () => this.#open(indexes, enableClientGroupForking, enableMutationRecovery, clientMaxAgeMs, profileIDResolver.resolve, clientGroupIDResolver.resolve, readyResolver.resolve, onClientsDeleted);
+-		open().catch((e) => {
+-			if (e instanceof InvalidRefCountError) {
+-				this.#openFailed.resolve();
+-				this.#lc.debug?.("Open failed because the persistent store is corrupt");
+-				return;
 +		// Initialization retries wait only for the predecessor, never our own close.
 +		const previousClose = closingInstances.get(this.name);
 +		const open = () => this.#open(previousClose, indexes, enableClientGroupForking, enableMutationRecovery, clientMaxAgeMs, profileIDResolver.resolve, clientGroupIDResolver.resolve, readyResolver.resolve, onClientsDeleted);
- 		open().catch((e) => {
- 			if (e instanceof InvalidRefCountError) {
++		open().catch(async (e) => {
++			// Nothing removes a chunk this client just referenced, so one missing
++			// here is corruption too, and no later start would get past it.
++			if (e instanceof InvalidRefCountError || e instanceof ChunkNotFoundError) {
++				e = await this.#handleInvalidRefCount(e);
++				if (e === void 0) {
++					this.#openFailed.resolve();
++					this.#lc.debug?.("Open failed because the persistent store is corrupt");
++					return;
++				}
+ 			}
+ 			if (!this.#closed && this.#kvStoreProvider.fallBack(e)) return open().catch((e) => {
  				this.#openFailed.resolve();
-@@ -394,10 +400,10 @@ var ReplicacheImpl = class {
+@@ -394,12 +407,16 @@ var ReplicacheImpl = class {
  			this.#lc.error?.("Error during open", e);
  		});
  	}
@@ -255,9 +434,16 @@ index 0732d55..e5795bb 100644
 -		await closingInstances.get(this.name);
 +		await previousClose;
  		await this.#idbDatabases.getProfileID().then(profileIDResolver);
- 		await this.#idbDatabases.putDatabase(this.#idbDatabase);
+-		await this.#idbDatabases.putDatabase(this.#idbDatabase);
++		const { name } = await this.#idbDatabases.openDatabase(this.#idbDatabase);
++		if (name !== this.idbName && this.#kvStoreProvider.failure === void 0) {
++			this.#idbName = name;
++			this.#perKVStore.use(this.#kvStoreProvider.create(name));
++		}
  		const [client, headHash, , isNewClientGroup] = await initClientV6(clientID, this.#lc, this.perdag, Object.keys(this.#mutatorRegistry), indexes, 7, enableClientGroupForking);
-@@ -489,24 +495,61 @@ var ReplicacheImpl = class {
+ 		resolveClientGroupID(client.clientGroupID);
+ 		await withWrite(this.memdag, (write) => write.setHead(DEFAULT_HEAD_NAME, headHash));
+@@ -489,24 +506,64 @@ var ReplicacheImpl = class {
  	*
  	* When closed all subscriptions end and no more read or writes are allowed.
  	*/
@@ -303,6 +489,8 @@ index 0732d55..e5795bb 100644
 +				const drained = (error || this.#storageFailure) && await this.#persistLock.withLock(async () => (await this.experimentalPendingMutations()).length === 0);
 +				if (!drained && !error) try {
 +					await this.#persist(true);
++					// No client opens a corrupt database again, so saving there is not enough.
++					if (this.#corruptDatabaseRecovery) error = new Error("The local database is corrupt");
 +				} catch (e) { error = e; }
 +				if (!drained && error) await this.#persistLock.withLock(async () => {
 +					// Without its client row or database this client can never save again.
@@ -315,6 +503,7 @@ index 0732d55..e5795bb 100644
 +					const pendingMutations = (await this.experimentalPendingMutations()).length;
 +					if (pendingMutations > 0) throw Object.assign(new Error("Cannot close while unsaved mutations are pending", { cause: failure }), { pendingMutations });
 +				});
++				if (this.#corruptDatabaseRecovery) await this.#confirmInCorruptDatabase().catch((e) => this.#lc.error?.("Failed to record confirmed mutations in a corrupt database", e));
 +				this.#closePersisted = true;
 +			}
 +			this.#closed = true;
@@ -337,7 +526,7 @@ index 0732d55..e5795bb 100644
  	}
  	async maybeEndPull(syncHead, requestID) {
  		for (;;) {
-@@ -741,13 +784,17 @@ var ReplicacheImpl = class {
+@@ -741,13 +798,17 @@ var ReplicacheImpl = class {
  		};
  	}
  	persist() {
@@ -357,7 +546,7 @@ index 0732d55..e5795bb 100644
  				if (e instanceof ClientStateNotFoundError) this.#clientStateNotFoundOnClient(clientID);
  				else if (e instanceof InvalidRefCountError) {
  					await this.#handleInvalidRefCount(e);
-@@ -760,6 +807,7 @@ var ReplicacheImpl = class {
+@@ -760,6 +821,7 @@ var ReplicacheImpl = class {
  					return;
  				}
  			}
@@ -365,7 +554,102 @@ index 0732d55..e5795bb 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -959,6 +1007,8 @@ var ReplicacheImpl = class {
+@@ -872,14 +934,17 @@ var ReplicacheImpl = class {
+ 	* Disabling the client group is not enough: the corrupt ref count stays in
+ 	* the underlying kv store and any later write that touches that chunk (for
+ 	* example rewriting the `clients` chunk when a new client starts) would hit
+-	* it again. Instead we drop the whole database so that the reload starts
+-	* from a fresh store. Pending local mutations in this database are lost.
++	* it again. Instead we mark the whole database so that the reload starts
++	* from a fresh store with another name. The corrupt one is left as it is,
++	* because pending local mutations in it can still be readable.
+ 	*
+ 	* This is expected to be exceedingly rare. Other instances sharing the
+-	* database are not told: they simply hit the same corrupt key (or, once
+-	* this instance drops the database, a generic storage error) on their own
+-	* next write and recover the same way then. That's an acceptable delay for
+-	* something we don't expect to ever happen.
++	* database are not told: they simply hit the same corrupt key on their own
++	* next write and recover the same way then, or reload once an instance has a
++	* new client group in the fresh database.
++	*
++	* Resolves to the storage failure if the database could not be marked. A
++	* reload would only find it again, so the instance goes on without storage.
+ 	*/
+ 	#handleInvalidRefCount(e) {
+ 		if (this.#storageFailure !== void 0 && this.#storageFailure.kind !== "full") {
+@@ -887,33 +952,60 @@ var ReplicacheImpl = class {
+ 			return promiseVoid;
+ 		}
+ 		if (this.#corruptDatabaseRecovery === void 0) {
+-			this.#lc.error?.(`Client state is corrupt on client, clientID: ${this.clientID}. Dropping database ${this.idbName}`, e);
+-			this.#corruptDatabaseRecovery = this.#dropDatabaseAndFireOnClientStateNotFound();
++			this.#lc.error?.(`Client state is corrupt on client, clientID: ${this.clientID}. Setting aside database ${this.idbName}`, e);
++			this.#corruptDatabaseRecovery = this.#setDatabaseAsideAndFireOnClientStateNotFound();
+ 		}
+ 		return this.#corruptDatabaseRecovery;
+ 	}
+ 	/**
+-	* Drops our database, then fires `onClientStateNotFound` so the app can
+-	* recover, whether or not the drop itself succeeded.
++	* Marks our database as corrupt, then fires `onClientStateNotFound` so the
++	* app can recover.
+ 	*
+ 	* Uses its own handle on the databases registry rather than `#idbDatabases`
+ 	* so it works even when `close()` is already closing this instance.
+ 	*/
+-	async #dropDatabaseAndFireOnClientStateNotFound() {
++	async #setDatabaseAsideAndFireOnClientStateNotFound() {
+ 		const { idbName, clientID } = this;
+ 		let idbDatabases;
++		let failure;
+ 		try {
+ 			idbDatabases = new IDBDatabasesStore(this.#kvStoreProvider.create);
+-			await dropDatabaseInternal(idbName, idbDatabases, this.#kvStoreProvider.drop);
+-		} catch (dropError) {
+-			this.#lc.error?.(`Failed to drop database ${idbName}, clientID: ${clientID}`, dropError);
++			await idbDatabases.markCorrupt(idbName);
++		} catch (markError) {
++			this.#lc.error?.(`Failed to set aside database ${idbName}, clientID: ${clientID}`, markError);
++			failure = getStorageFailure(markError) ?? new StorageFailureError("io-error", "Could not set aside a corrupt database", { cause: markError });
++			this.#kvStoreProvider.report(failure);
+ 		}
+ 		try {
+ 			await idbDatabases?.close();
+ 		} catch (closeError) {
+-			this.#lc.debug?.(`Failed to close the databases registry after dropping ${idbName}, clientID: ${clientID}`, closeError);
++			this.#lc.debug?.(`Failed to close the databases registry after setting aside ${idbName}, clientID: ${clientID}`, closeError);
+ 		}
+-		this.#fireOnClientStateNotFound();
++		if (failure === void 0) this.#fireOnClientStateNotFound();
++		return failure;
++	}
++	/**
++	* Records what the server confirmed since the last persist, so the database
++	* is not kept for mutations that arrived. Bypasses the dag store, whose
++	* writes fail on the corrupt ref count.
++	*/
++	async #confirmInCorruptDatabase() {
++		const clientGroupID = await this.#clientGroupIDPromise;
++		const { meta } = await withRead(this.memdag, (read) => baseSnapshotFromHead(DEFAULT_HEAD_NAME, read));
++		await withWrite(this.#perKVStore, async (write) => {
++			const key = chunkDataKey(await write.get(headKey(CLIENT_GROUPS_HEAD_NAME)));
++			const clientGroups = await write.get(key);
++			const clientGroup = clientGroups[clientGroupID];
++			const acked = { ...clientGroup.lastServerAckdMutationIDs };
++			for (const [id, lastMutationID] of Object.entries(meta.lastMutationIDs)) acked[id] = Math.max(acked[id] ?? 0, lastMutationID);
++			await write.put(key, {
++				...clientGroups,
++				[clientGroupID]: {
++					...clientGroup,
++					lastServerAckdMutationIDs: acked
++				}
++			});
++		});
+ 	}
+ 	async #clientStateNotFoundOnServer() {
+ 		const clientGroupID = await this.#clientGroupIDPromise;
+@@ -959,6 +1051,8 @@ var ReplicacheImpl = class {
  		const clientGroupID = await this.#clientGroupIDPromise;
  		assert(clientGroupID, "Expected clientGroupID to be defined");
  		this.isClientGroupDisabled = true;
@@ -374,7 +658,7 @@ index 0732d55..e5795bb 100644
  		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
  	}
  	#fireOnUpdateNeeded(reason) {
-@@ -1076,8 +1126,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1170,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -387,7 +671,7 @@ index 0732d55..e5795bb 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1199,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1243,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -489,7 +773,7 @@ diff --git a/out/zero-client/src/client/zero.d.ts b/out/zero-client/src/client/z
 index 4a4cb9d633eeb7949d7ad8831de139b00fa939a6..2d9002c4ad13c312baaebd78cd2db03d144a92b1 100644
 --- a/out/zero-client/src/client/zero.d.ts
 +++ b/out/zero-client/src/client/zero.d.ts
-@@ -303,6 +303,8 @@
+@@ -303,6 +303,8 @@ export declare class Zero<const S extends BaseDefaultSchema = DefaultSchema, MD
       * longer query or mutate data with it, and its query views stop updating.
       */
      close(): Promise<void>;

@@ -14,7 +14,11 @@ import { ShellSkeleton } from "../components/shell/AppSkeleton.tsx";
 import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { ConnectionRequiredError } from "./connection-required.ts";
-import { scanEarlierUnsyncedEdits } from "./earlier-edits.ts";
+import {
+	discardDamagedEdits,
+	type EarlierEditsScan,
+	scanEarlierUnsyncedEdits,
+} from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
@@ -76,11 +80,9 @@ export function AppZeroProvider({
 		tracker: SyncTracker;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
 	} | null>(null);
-	const [earlierEdits, setEarlierEdits] = useState<{
-		zero: ZeroClient;
-		found: string[];
-		incomplete: boolean;
-	} | null>(null);
+	const [earlierEdits, setEarlierEdits] = useState<
+		({ zero: ZeroClient } & EarlierEditsScan) | null
+	>(null);
 	const [startupFailed, setStartupFailed] = useState(false);
 	const [connectionFailed, setConnectionFailed] = useState(false);
 	const initializing = useRef(false);
@@ -290,13 +292,33 @@ export function AppZeroProvider({
 			</main>
 		);
 	if (!client) return <ShellSkeleton />;
+	const damaged = earlierEdits?.damaged;
 	return (
 		<ZeroProvider zero={client.zero}>
 			{earlierEdits?.zero === client.zero &&
-				(earlierEdits.found.length > 0 || earlierEdits.incomplete) && (
+				(earlierEdits.found.length > 0 ||
+					earlierEdits.incomplete ||
+					damaged !== undefined) && (
 					<EarlierEditsNotice
 						found={earlierEdits.found.length > 0}
 						incomplete={earlierEdits.incomplete}
+						unreadable={damaged?.unreadable}
+						onDiscardDamaged={
+							damaged &&
+							(async () => {
+								await discardDamagedEdits(damaged.names);
+								setEarlierEdits(
+									(current) =>
+										current && {
+											...current,
+											found: current.found.filter(
+												(name) => !damaged.names.includes(name),
+											),
+											damaged: undefined,
+										},
+								);
+							})
+						}
 						onDismiss={() => setEarlierEdits(null)}
 					/>
 				)}

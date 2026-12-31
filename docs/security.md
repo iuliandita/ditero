@@ -354,12 +354,12 @@ connected server is removed.
 Some data can stay behind. If edits have not reached the server, signing out from Settings asks
 whether to keep or delete them; keeping them leaves the copy on the device, readable to anyone who
 can use that browser profile, until the account signs in there again. The invite and device-approval
-switches do not ask and always keep unsynced edits. Edits left by an older version of Ditero can
-be kept but no longer sync. The copy also stays if another tab does not save and close in time, or if
-the browser refuses the removal; Ditero shows a notice when that happens. Over plain HTTP the browser
-cannot tell whether a tab that does not respond is still open, so close other tabs first. An expired or
-remotely revoked session removes nothing, because the edits may still need to sync. Clear the site
-data on a shared device you can no longer sign in to.
+switches do not ask and always keep unsynced edits. Edits left by an older version of Ditero or in a
+damaged local copy can be kept but no longer sync. The copy also stays if another tab does not save
+and close in time, or if the browser refuses the removal; Ditero shows a notice when that happens.
+Over plain HTTP the browser cannot tell whether a tab that does not respond is still open, so close
+other tabs first. An expired or remotely revoked session removes nothing, because the edits may
+still need to sync. Clear the site data on a shared device you can no longer sign in to.
 
 A device-registry entry or session revocation is not cryptographic revocation. A compromised E2E
 identity must be replaced and every held workspace-key wrap moved to the new identity. Rotation

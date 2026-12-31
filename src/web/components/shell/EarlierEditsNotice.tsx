@@ -1,5 +1,7 @@
 import { TriangleAlert } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useConfirm } from "@/components/ui/confirm";
 import { m } from "../../../paraglide/messages.js";
 
 // Shown again on every start while the earlier database still holds edits, or
@@ -7,12 +9,43 @@ import { m } from "../../../paraglide/messages.js";
 export function EarlierEditsNotice({
 	found,
 	incomplete,
+	unreadable = false,
+	onDiscardDamaged,
 	onDismiss,
 }: {
 	found: boolean;
 	incomplete: boolean;
+	// Some edits in a damaged copy cannot be read.
+	unreadable?: boolean;
+	// Set when a damaged copy can be deleted.
+	onDiscardDamaged?: () => Promise<void>;
 	onDismiss: () => void;
 }) {
+	const confirm = useConfirm();
+	const [discarding, setDiscarding] = useState(false);
+	const [failed, setFailed] = useState(false);
+
+	async function discard() {
+		if (
+			!(await confirm({
+				body: m.sync_damaged_edits_delete_confirm(),
+				confirmLabel: m.action_delete(),
+				destructive: true,
+			}))
+		)
+			return;
+		setDiscarding(true);
+		setFailed(false);
+		try {
+			await onDiscardDamaged?.();
+		} catch (error) {
+			console.error("Deleting damaged local data failed", error);
+			setFailed(true);
+		} finally {
+			setDiscarding(false);
+		}
+	}
+
 	return (
 		<div
 			role="alert"
@@ -39,14 +72,27 @@ export function EarlierEditsNotice({
 						{m.sync_earlier_edits_incomplete_detail()}
 					</p>
 				)}
-				<Button
-					variant="outline"
-					size="sm"
-					className="self-start"
-					onClick={onDismiss}
-				>
-					{m.sync_rejected_dismiss()}
-				</Button>
+				{unreadable && (
+					<p className="text-muted-foreground">
+						{m.sync_damaged_edits_detail()}
+					</p>
+				)}
+				{failed && <p className="text-destructive">{m.mutation_failed()}</p>}
+				<div className="flex flex-wrap gap-2">
+					<Button variant="outline" size="sm" onClick={onDismiss}>
+						{m.sync_rejected_dismiss()}
+					</Button>
+					{onDiscardDamaged && (
+						<Button
+							variant="destructive"
+							size="sm"
+							disabled={discarding}
+							onClick={() => void discard()}
+						>
+							{m.sync_damaged_edits_delete()}
+						</Button>
+					)}
+				</div>
 			</div>
 		</div>
 	);

@@ -261,3 +261,20 @@ it("finds edits while another tab replaces the client groups", async () => {
 	).toEqual([earlier]);
 	expect(replaced).toBe(true);
 });
+
+it("does not take a missing list of edits for an empty one", async () => {
+	const name = `zero-${randomUUID()}-key`;
+	const earlier = await earlierClient(name, 1);
+	const db = await openAt(earlier);
+	const store = db.transaction("chunks", "readwrite").objectStore("chunks");
+	await new Promise<void>((resolve) => {
+		const head = store.get("h/client-groups");
+		head.onsuccess = () => {
+			store.delete(`c/${head.result}/d`).onsuccess = () => resolve();
+		};
+	});
+	db.close();
+	expect(
+		await scanEarlierUnsyncedEdits(makeIDBName(name, "52.current"), () => {}),
+	).toEqual({ found: [], incomplete: true });
+});

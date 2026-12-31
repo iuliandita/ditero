@@ -48,7 +48,8 @@ Keep subjects plain ASCII and at most 72 characters. Put detail in the body.
 
 Zero is pinned to 1.11.1 with a Bun package patch under `patches/`. The patch makes
 `Zero.close()` persist accepted local edits before releasing the client, so sign-in
-and language reloads preserve queued changes. Frozen installs apply it in both
+and language reloads preserve queued changes. It also keeps databases with unsent edits,
+including corrupt ones, which Zero would delete. Frozen installs apply it in both
 application Docker stages. Prepare changes with `bun patch` before editing installed
 runtime files, which may share hardlinks with the install cache. When upgrading
 Zero, keep the close/reopen and storage failure regression checks passing before

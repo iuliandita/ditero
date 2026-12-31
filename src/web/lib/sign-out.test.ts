@@ -249,6 +249,123 @@ it("leaves other accounts and other servers alone", async () => {
 	expect(await holdsData(otherServer.name)).toBe(true);
 });
 
+const damageCases: [string, boolean, (name: string) => Promise<void>][] = [
+	["holding an unsent edit", true, async () => {}],
+	[
+		"whose edits cannot be read",
+		true,
+		(name) => changeChunks(name, (rows) => rows.delete("h/client-groups")),
+	],
+	["holding nothing unsent", false, confirmEdits],
+];
+
+async function changeChunks(
+	name: string,
+	change: (rows: Map<string, unknown>) => void,
+) {
+	const db = await openRaw(name);
+	const tx = db.transaction("chunks", "readwrite");
+	const store = tx.objectStore("chunks");
+	const keys = store.getAllKeys();
+	const values = store.getAll();
+	values.onsuccess = () => {
+		const rows = new Map(
+			keys.result.map((key, i) => [key as string, values.result[i] as unknown]),
+		);
+		change(rows);
+		store.clear();
+		for (const [key, value] of rows) store.put(value, key);
+	};
+	await new Promise((resolve) => {
+		tx.oncomplete = resolve;
+	});
+	db.close();
+}
+
+function confirmEdits(name: string) {
+	return changeChunks(name, (rows) => {
+		const groups = rows.get(`c/${rows.get("h/client-groups")}/d`) as Record<
+			string,
+			{ mutationIDs: object; lastServerAckdMutationIDs: object }
+		>;
+		for (const group of Object.values(groups))
+			group.lastServerAckdMutationIDs = group.mutationIDs;
+	});
+}
+
+// Leaves a copy that Zero set aside as corrupt, with one unsent edit.
+async function leaveDamagedCopy(userID: string): Promise<string> {
+	const { name, edit } = await openClient(userID);
+	await edit("a");
+	await retireZeroClients();
+	await changeChunks(name, (rows) =>
+		rows.set(`c/${rows.get("h/clients")}/r`, -1),
+	);
+	const reload = vi.fn();
+	vi.stubGlobal("location", { reload, host: "localhost" });
+	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
+	new Zero<typeof schema>({
+		userID,
+		cacheURL: null,
+		schema,
+		logSink: { log: () => {} },
+	});
+	await vi.waitFor(() => expect(reload).toHaveBeenCalled(), 15_000);
+	return name;
+}
+
+it.each(damageCases)(
+	"treats a damaged copy %s like a healthy one",
+	async (_, unsynced, prepare) => {
+		const userID = randomUUID();
+		const damaged = await leaveDamagedCopy(userID);
+		await prepare(damaged);
+		const current = await openClient(userID);
+		expect(
+			(await accountDatabases(userID)).map(({ name }) => name).sort(),
+		).toEqual([damaged, `${damaged}~1`]);
+		await current.ack(0);
+		expect(await hasUnsyncedReplicas(userID)).toBe(unsynced);
+		expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+			dataKept: unsynced,
+		});
+		expect(await holdsData(damaged)).toBe(unsynced);
+		expect(await holdsData(`${damaged}~1`)).toBe(false);
+
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: false,
+		});
+		expect(await holdsData(damaged)).toBe(false);
+	},
+	30_000,
+);
+
+it("keeps a copy whose list of edits is missing", async () => {
+	const userID = randomUUID();
+	const { name } = await openClient(userID);
+	await retireZeroClients();
+	await changeChunks(name, (rows) =>
+		rows.delete(`c/${rows.get("h/client-groups")}/d`),
+	);
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
+	expect(await holdsData(name)).toBe(true);
+});
+
+it("leaves another account's damaged copy alone", async () => {
+	const other = randomUUID();
+	const damaged = await leaveDamagedCopy(other);
+	const userID = randomUUID();
+	const current = await openClient(userID);
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(current.name)).toBe(false);
+	expect(await holdsData(damaged)).toBe(true);
+	expect(await hasUnsyncedReplicas(other)).toBe(true);
+}, 30_000);
+
 it("offers edits a closed tab saved in the replica this page still has open", async () => {
 	const userID = randomUUID();
 	const closedTab = await openClient(userID);
