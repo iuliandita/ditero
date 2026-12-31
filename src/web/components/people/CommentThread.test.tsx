@@ -10,6 +10,8 @@ import { CommentThread } from "./CommentThread.tsx";
 
 const fixture = vi.hoisted(() => ({
 	cursor: 0,
+	queryCursor: 0,
+	memberships: [] as unknown[],
 	slots: [] as unknown[],
 	runtime: {} as {
 		fetcher?: typeof fetch;
@@ -48,7 +50,10 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("@rocicorp/zero/react", () => ({
 	useZero: () => ({ userID: "user-1", mutate: fixture.mutate }),
-	useQuery: () => [[], { type: "complete" }],
+	useQuery: () => [
+		fixture.queryCursor++ === 1 ? fixture.memberships : [],
+		{ type: "complete" },
+	],
 }));
 vi.mock("../../../zero/queries.ts", () => ({
 	queries: new Proxy({}, { get: () => ({ mine: () => ({}) }) }),
@@ -95,6 +100,7 @@ function wrapper(taskId = "task-1") {
 
 function render() {
 	fixture.cursor = 0;
+	fixture.queryCursor = 0;
 	const element = wrapper();
 	return (element.type as typeof CommentThread)(element.props);
 }
@@ -137,6 +143,7 @@ async function send() {
 beforeEach(() => {
 	fixture.cursor = 0;
 	fixture.slots = [];
+	fixture.memberships = [];
 	fixture.runtime = {};
 	fixture.mutate.mockReset().mockImplementation(() => ({
 		client: Promise.resolve({ type: "success" }),
@@ -311,4 +318,46 @@ test("a key for another workspace never encrypts the comment's files", async () 
 test("the composer is keyed by task so picked files never follow a task change", () => {
 	expect(wrapper("task-1").key).toBe("task-1");
 	expect(wrapper("task-2").key).toBe("task-2");
+});
+
+test("mention picker sends the typed email with a mention invitation", async () => {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+	];
+	const fetcher = vi.fn<typeof fetch>().mockResolvedValue(
+		new Response(JSON.stringify({ link: "https://example.test/invite" }), {
+			headers: { "content-type": "application/json" },
+		}),
+	);
+	vi.stubGlobal("fetch", fetcher);
+	type("Review @guest@example.test");
+	find(render(), (props) => props["data-testid"] === "mention-invite-email");
+	const submit = find(
+		render(),
+		(props) => props["data-testid"] === "comment-submit",
+	);
+	(submit.onClick as () => void)();
+	await vi.waitFor(() =>
+		find(
+			render(),
+			(props) => props["data-testid"] === "mention-invite-confirm",
+		),
+	);
+	const confirm = find(
+		render(),
+		(props) => props["data-testid"] === "mention-invite-confirm-submit",
+	);
+	(confirm.onClick as () => void)();
+	await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+	expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toMatchObject({
+		email: "guest@example.test",
+		attachKind: "mention",
+		attachTaskId: "task-1",
+	});
 });

@@ -723,7 +723,10 @@ export function buildConfiguration(
 				out.DITERO_ENCRYPTION_KEY_NEXT,
 			);
 		for (const name of [...PLAIN_SECRETS, ...PASSTHROUGH]) {
-			const value = plainValue(env, name);
+			const value =
+				name === "DITERO_DISCOVERY" && env[name] !== undefined
+					? checkValue(name, env[name])
+					: plainValue(env, name);
 			if (value !== undefined) out[name] = value;
 		}
 		for (const name of Object.keys(env).sort()) {

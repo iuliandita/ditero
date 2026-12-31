@@ -12,7 +12,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { runMutation } from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
-import { parseMentions, personMatchesHandle } from "../../../domain/mention.ts";
+import {
+	parseMentionEmails,
+	parseMentions,
+	personMatchesHandle,
+} from "../../../domain/mention.ts";
 import { randomId } from "../../../domain/random-id.ts";
 import { ADMIN_ROLES, WRITE_ROLES } from "../../../domain/role.ts";
 import { m } from "../../../paraglide/messages.js";
@@ -46,7 +50,7 @@ import { MemberAvatar } from "./avatar.tsx";
 const INVITE_ROLES = new Set(["owner", "admin", "member"]);
 
 type Person = { name: string; userId?: string; image?: string | null };
-type MentionInvite = { name: string; userId?: string };
+type MentionInvite = { name: string; userId?: string; email?: string };
 type PendingCommentFile = {
 	id: string;
 	file: File;
@@ -73,13 +77,10 @@ function activeMention(
 	caret: number,
 ): { start: number; query: string } | null {
 	const upto = text.slice(0, caret);
-	const at = upto.lastIndexOf("@");
-	if (at < 0) return null;
-	const before = at === 0 ? "" : upto[at - 1];
-	if (before && !/\s/.test(before)) return null;
-	const query = upto.slice(at + 1);
-	if (/\s/.test(query)) return null;
-	return { start: at, query };
+	const match = /(?:^|\s)@([^\s]*)$/.exec(upto);
+	if (!match) return null;
+	const query = match[1];
+	return { start: upto.length - query.length - 1, query };
 }
 
 // Keyed by task: the draft, picked files and any wait for file access belong to
@@ -278,6 +279,12 @@ function CommentComposer({
 	);
 
 	const mention = activeMention(body, caret);
+	const emailMention =
+		canInvite &&
+		mention &&
+		parseMentionEmails(`@${mention.query}`)[0] === mention.query.toLowerCase()
+			? mention.query
+			: null;
 	const suggestions = useMemo(() => {
 		if (!mention || restricted) return [];
 		const q = mention.query.toLowerCase();
@@ -322,6 +329,9 @@ function CommentComposer({
 				seen.add(conn.userId);
 				out.push({ name: conn.name, userId: conn.userId });
 			}
+		}
+		for (const email of parseMentionEmails(text)) {
+			out.push({ name: email, email });
 		}
 		return out;
 	}
@@ -552,6 +562,7 @@ function CommentComposer({
 						role: "member",
 						attachTaskId: task.id,
 						attachKind: "mention",
+						...(inv.email ? { email: inv.email } : {}),
 					}),
 				});
 				if (!res.ok) {
@@ -917,11 +928,23 @@ function CommentComposer({
 							}
 							className="w-full rounded-lg border bg-transparent p-2 text-sm outline-none placeholder:text-muted-foreground focus-visible:border-ring"
 						/>
-						{!busy && mention && suggestions.length > 0 && (
+						{!busy && mention && (suggestions.length > 0 || emailMention) && (
 							<ul
 								data-testid="mention-suggest"
 								className="absolute bottom-full left-0 z-10 mb-1 max-h-48 w-56 overflow-y-auto rounded-md border bg-popover p-1 shadow-overlay"
 							>
+								{emailMention && (
+									<li>
+										<button
+											type="button"
+											data-testid="mention-invite-email"
+											onClick={() => insertMention(emailMention)}
+											className="w-full rounded-sm px-1.5 py-1 text-start hover:bg-muted"
+										>
+											{m.assignee_invite_email({ email: emailMention })}
+										</button>
+									</li>
+								)}
 								{suggestions.map((p) => (
 									<li key={p.userId ?? p.name}>
 										<button

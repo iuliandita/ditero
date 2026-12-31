@@ -828,3 +828,34 @@ describe("lookupUsers (directory mode)", () => {
 		expect(res.map((r) => r.id)).not.toContain("outsider");
 	});
 });
+
+describe("lookupUsers (private mode)", () => {
+	const privateMode = { DITERO_DISCOVERY: "private" };
+	test("stranger and missing lookups execute the same SQL", async () => {
+		const statements: { query: string; params: unknown[] }[] = [];
+		const logged = drizzle(pool, {
+			schema: tables,
+			logger: {
+				logQuery: (query, params) => statements.push({ query, params }),
+			},
+		});
+		await lookupUsers("outsider@test.invalid", "owner", logged, privateMode);
+		const strangerQueries = statements.splice(0);
+		await lookupUsers("ghost@test.invalid", "owner", logged, privateMode);
+		expect(strangerQueries).toHaveLength(1);
+		expect(statements).toEqual(strangerQueries);
+	});
+
+	test("returns exact co-members and hides strangers like missing accounts", async () => {
+		expect(
+			await lookupUsers("member@test.invalid", "owner", db, privateMode),
+		).toMatchObject([{ id: "member" }]);
+		expect(
+			await lookupUsers("outsider@test.invalid", "owner", db, privateMode),
+		).toEqual([]);
+		expect(
+			await lookupUsers("ghost@test.invalid", "owner", db, privateMode),
+		).toEqual([]);
+		expect(await lookupUsers("member", "owner", db, privateMode)).toEqual([]);
+	});
+});

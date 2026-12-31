@@ -1458,6 +1458,7 @@
 	"assignee_find_by_email_heading": "Caută după email",
 	"assignee_find_by_email_aria": "Caută pe cineva după adresa de email",
 	"assignee_search_action": "Caută",
+	"assignee_invite_email": "Invită {email}",
 	"assignee_no_match": "Nicio potrivire. E nevoie de adresa de email exactă.",
 	"assignee_lookup_failed": "Căutarea a eșuat.",
 	"assignee_lookup_failed_status": "Căutarea a eșuat ({status}).",

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseMentions } from "./mention.ts";
+import { parseMentionEmails, parseMentions } from "./mention.ts";
 
 describe("parseMentions", () => {
 	test("single mention", () => {
@@ -51,4 +51,13 @@ describe("parseMentions", () => {
 	test("never throws on odd input", () => {
 		expect(() => parseMentions("@@@ @. @- @_x")).not.toThrow();
 	});
+});
+
+test("email mentions are explicit, normalized and deduplicated", () => {
+	expect(
+		parseMentionEmails(
+			"mail a@example.com, invite @A@example.com and @a@example.com",
+		),
+	).toEqual(["a@example.com"]);
+	expect(parseMentions("invite @a@example.com")).toEqual([]);
 });

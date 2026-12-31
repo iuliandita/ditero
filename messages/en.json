@@ -1431,6 +1431,7 @@
 	"assignee_find_by_email_heading": "Find by email",
 	"assignee_find_by_email_aria": "Find someone by email",
 	"assignee_search_action": "Search",
+	"assignee_invite_email": "Invite {email}",
 	"assignee_no_match": "No match. An exact email is required.",
 	"assignee_lookup_failed": "Lookup failed.",
 	"assignee_lookup_failed_status": "Lookup failed ({status}).",

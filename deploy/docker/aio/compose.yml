@@ -66,6 +66,7 @@ services:
       DITERO_ENCRYPTION_KEY_FILE: /run/credentials/DITERO_ENCRYPTION_KEY
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:?Set the public application origin}
       PUBLIC_ZERO_URL: ${PUBLIC_ZERO_URL:?Set the public sync origin}
+      DITERO_DISCOVERY: ${DITERO_DISCOVERY-email}
     volumes:
       - attachments:/var/lib/ditero/attachments
       - type: bind

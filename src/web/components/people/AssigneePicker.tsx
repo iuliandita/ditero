@@ -396,11 +396,15 @@ export function AssigneePicker({
 								<div className="flex items-center gap-1.5">
 									<Input
 										type="email"
+										disabled={busy}
 										placeholder={m.email_placeholder()}
 										aria-label={m.assignee_find_by_email_aria()}
 										data-testid="assignee-email"
 										value={email}
-										onChange={(e) => setEmail(e.target.value)}
+										onChange={(e) => {
+											setEmail(e.target.value);
+											setResults(null);
+										}}
 										onKeyDown={(e) => {
 											if (e.key === "Enter") void lookup();
 										}}
@@ -417,9 +421,17 @@ export function AssigneePicker({
 									</Button>
 								</div>
 								{results?.length === 0 && (
-									<span className="px-1 text-xs text-muted-foreground">
-										{m.assignee_no_match()}
-									</span>
+									<button
+										type="button"
+										data-testid="assignee-invite-email"
+										disabled={!canInvite}
+										onClick={() =>
+											requestInvite({ name: email.trim(), email: email.trim() })
+										}
+										className="rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60"
+									>
+										{m.assignee_invite_email({ email: email.trim() })}
+									</button>
 								)}
 								{results?.map((u) => (
 									<button

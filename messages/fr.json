@@ -1458,6 +1458,7 @@
 	"assignee_find_by_email_heading": "Chercher par e-mail",
 	"assignee_find_by_email_aria": "Chercher quelqu'un par adresse e-mail",
 	"assignee_search_action": "Chercher",
+	"assignee_invite_email": "Inviter {email}",
 	"assignee_no_match": "Aucun résultat. Il faut l'adresse e-mail exacte.",
 	"assignee_lookup_failed": "La recherche a échoué.",
 	"assignee_lookup_failed_status": "La recherche a échoué ({status}).",

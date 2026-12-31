@@ -309,3 +309,12 @@ for (const invalid of [
 console.log(
 	"Helm rendering passed: default, both/single Ingress, existing claims, digest, storage class, six invalid configurations.",
 );
+
+const privateDiscovery = deployment(render("app.discovery=private"), "app");
+assert.equal(
+	privateDiscovery.spec.template?.spec.containers[0].env.find(
+		(entry) => entry.name === "DITERO_DISCOVERY",
+	)?.value,
+	"private",
+);
+assert.notEqual(template("app.discovery=unknown").exitCode, 0);

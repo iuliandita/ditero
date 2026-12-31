@@ -1431,6 +1431,7 @@
 	"assignee_find_by_email_heading": "Per E-Mail finden",
 	"assignee_find_by_email_aria": "Jemanden über die E-Mail-Adresse finden",
 	"assignee_search_action": "Suchen",
+	"assignee_invite_email": "{email} einladen",
 	"assignee_no_match": "Kein Treffer. Es braucht die exakte E-Mail-Adresse.",
 	"assignee_lookup_failed": "Die Suche ist fehlgeschlagen.",
 	"assignee_lookup_failed_status": "Die Suche ist fehlgeschlagen ({status}).",

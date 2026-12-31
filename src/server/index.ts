@@ -58,7 +58,7 @@ import { startAttachmentSweep } from "./attachments/sweep.ts";
 import { admittedAuthRequest, enforceRequestBodyLimit } from "./body-limit.ts";
 import { resolveClientRateKey, trustedProxyCIDRsFromEnv } from "./client-ip.ts";
 import { ctxFromAuthHeader } from "./ctx.ts";
-import { lookupUsers } from "./discovery.ts";
+import { lookupUsers, resolveDiscoveryMode } from "./discovery.ts";
 import { notifyGrantCapable } from "./e2e/grants.ts";
 import { e2eInviteRoutes } from "./e2e/invite-routes.ts";
 import { e2eRoutes } from "./e2e/routes.ts";
@@ -714,6 +714,7 @@ const app = staticDir
 	: routes;
 
 if (import.meta.main) {
+	resolveDiscoveryMode(process.env);
 	if (e2eEnabled()) await verifyAttachmentStorage(attachmentConfig);
 	const authContext = await auth.$context;
 	await verifyStoredJwks(

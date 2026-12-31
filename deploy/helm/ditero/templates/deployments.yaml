@@ -103,6 +103,8 @@ spec:
               value: {{ $.Values.app.publicZeroUrl | quote }}
             - name: DITERO_REGISTRATION_MODE
               value: {{ $.Values.app.registrationMode | quote }}
+            - name: DITERO_DISCOVERY
+              value: {{ $.Values.app.discovery | quote }}
             - name: DITERO_ATTACHMENT_STORAGE_DRIVER
               value: filesystem
             - name: DITERO_ATTACHMENT_FS_PATH

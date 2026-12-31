@@ -437,6 +437,83 @@ test("invite-on-assign: pick a non-member by email -> accept resolves the assign
 	await c.close();
 });
 
+test("email-only lookup lets an assignee invitation reach an existing account", async ({
+	browser,
+}) => {
+	const ownerContext = await browser.newContext();
+	const inviteeContext = await browser.newContext();
+	try {
+		const owner = await ownerContext.newPage();
+		const invitee = await inviteeContext.newPage();
+		const email = uniqueEmail("private-assign");
+		const ownerId = await signUp(owner, uniqueEmail("private-owner"));
+		await joinShared(ownerId, "owner");
+		await signUp(invitee, email);
+		await owner.route("**/api/users/lookup?*", (route) =>
+			route.fulfill({ json: [] }),
+		);
+		await openSharedDesktop(owner);
+		await addTask(owner, "Private invite assign");
+		await openTaskDetail(owner, "Private invite assign");
+		await revealDetails(owner);
+		await owner.getByTestId("assignee-open").click();
+		await owner.getByTestId("assignee-email").fill(email);
+		await owner.getByTestId("assignee-email").press("Enter");
+		await owner.getByTestId("assignee-invite-email").click();
+		await expect(owner.getByTestId("assignee-invite-confirm")).toContainText(
+			email,
+		);
+		await owner.getByTestId("assignee-invite-confirm-submit").click();
+		const link = owner.getByTestId("assignee-invite-link");
+		await expect(link).toBeVisible();
+		await redeemViaAcceptPage(invitee, tokenFrom(await link.inputValue()), {
+			mode: "join",
+		});
+		await owner.keyboard.press("Escape");
+		await expect(taskRowChips(owner, "Private invite assign")).toHaveAttribute(
+			"aria-label",
+			new RegExp(`Assignees: .*${nameOf(email)}`),
+			{ timeout: 15000 },
+		);
+	} finally {
+		await ownerContext.close();
+		await inviteeContext.close();
+	}
+});
+
+test("mention picker invites a typed email", async ({ browser }) => {
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		const ownerId = await signUp(page, uniqueEmail("mention-owner"));
+		await joinShared(ownerId, "owner");
+		await openSharedDesktop(page);
+		await addTask(page, "Email mention");
+		await openTaskDetail(page, "Email mention");
+		const email = uniqueEmail("mention-target");
+		await page
+			.getByTestId("comment-input")
+			.pressSequentially(`Please review @${email}`);
+		await page.getByTestId("mention-invite-email").click();
+		await page.getByTestId("comment-submit").click();
+		await expect(page.getByTestId("mention-invite-confirm")).toContainText(
+			email,
+		);
+		const request = page.waitForRequest(
+			(req) =>
+				req.url().includes("/api/invite/create") && req.method() === "POST",
+		);
+		await page.getByTestId("mention-invite-confirm-submit").click();
+		expect((await request).postDataJSON()).toMatchObject({
+			email,
+			attachKind: "mention",
+		});
+		await expect(page.getByTestId("mention-invite-link")).toBeVisible();
+	} finally {
+		await context.close();
+	}
+});
+
 // --- Scenario 4: comment with an @mention -> renders on the other client ---
 test("comment: @mention comment on A renders on B within the sync window", async ({
 	browser,

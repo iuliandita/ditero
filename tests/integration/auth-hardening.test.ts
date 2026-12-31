@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { APIError } from "better-auth";
 import { eq, like } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
@@ -481,4 +482,42 @@ describe("managed account display names", () => {
 		}
 		expect(await db.select().from(tables.managedAccount)).toEqual([]);
 	});
+});
+
+test("private lookup gives identical HTTP responses for strangers and missing accounts", async () => {
+	const cookie = await signUp("lookup-owner@test.invalid");
+	await withRegistrationBypass(() => signUp("lookup-stranger@test.invalid"));
+	const old = process.env.DITERO_DISCOVERY;
+	process.env.DITERO_DISCOVERY = "private";
+	try {
+		const request = (email: string) =>
+			app.handle(
+				new Request(
+					`http://localhost:3000/api/users/lookup?email=${encodeURIComponent(email)}`,
+					{ headers: { cookie, origin: "http://localhost:5173" } },
+				),
+			);
+		const stranger = await request("lookup-stranger@test.invalid");
+		const missing = await request("lookup-missing@test.invalid");
+		expect(stranger.status).toBe(200);
+		expect(stranger.status).toBe(missing.status);
+		expect([...stranger.headers]).toEqual([...missing.headers]);
+		const body = await stranger.text();
+		expect(body).toBe("[]");
+		expect(body).toBe(await missing.text());
+	} finally {
+		if (old === undefined) delete process.env.DITERO_DISCOVERY;
+		else process.env.DITERO_DISCOVERY = old;
+	}
+});
+
+test("unknown discovery configuration prevents server startup", () => {
+	const child = spawnSync("bun", ["run", "src/server/index.ts"], {
+		env: { ...process.env, DITERO_DISCOVERY: "invalid" },
+		encoding: "utf8",
+		timeout: 15000,
+	});
+	expect(child.error).toBeUndefined();
+	expect(child.status).not.toBe(0);
+	expect(child.stderr).toContain("DITERO_DISCOVERY: invalid value");
 });

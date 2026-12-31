@@ -93,6 +93,15 @@ check(() => {
 	);
 });
 check(() => {
+	for (const value of ["", "private", "invalid"]) {
+		assert.equal(
+			buildConfiguration("api", { ...api, DITERO_DISCOVERY: value }).env
+				.DITERO_DISCOVERY,
+			value,
+		);
+	}
+});
+check(() => {
 	const config = buildConfiguration("postgres", pg);
 	assert.equal(config.env.PGDATABASE, "postgres");
 	assert.equal(config.env.PGUSER, "ditero_pgadmin");

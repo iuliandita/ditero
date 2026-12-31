@@ -1458,6 +1458,7 @@
 	"assignee_find_by_email_heading": "Buscar por correo",
 	"assignee_find_by_email_aria": "Buscar a alguien por correo",
 	"assignee_search_action": "Buscar",
+	"assignee_invite_email": "Invitar a {email}",
 	"assignee_no_match": "Sin resultados. Hace falta el correo exacto.",
 	"assignee_lookup_failed": "La búsqueda falló.",
 	"assignee_lookup_failed_status": "La búsqueda falló ({status}).",

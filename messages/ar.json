@@ -1539,6 +1539,7 @@
 	"assignee_find_by_email_heading": "البحث بالبريد الإلكتروني",
 	"assignee_find_by_email_aria": "ابحث عن شخص بالبريد الإلكتروني",
 	"assignee_search_action": "بحث",
+	"assignee_invite_email": "دعوة {email}",
 	"assignee_no_match": "لا يوجد تطابق. يلزم بريد إلكتروني مطابق تمامًا.",
 	"assignee_lookup_failed": "فشل البحث.",
 	"assignee_lookup_failed_status": "فشل البحث ({status}).",
