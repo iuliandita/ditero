@@ -6,6 +6,7 @@ import { getLocale } from "../../../paraglide/runtime.js";
 import { queries } from "../../../zero/queries.ts";
 import type { schema, Task } from "../../../zero/schema.gen.ts";
 import { useHabitLogs } from "../../hooks/useHabitLogs.ts";
+import { isolated } from "../../lib/bidi.tsx";
 
 type Props = {
 	task: Task;
@@ -95,7 +96,7 @@ function CompletionEvent(props: Props) {
 				props.className,
 			)}
 		>
-			{m.task_completed_by({ name: `\u2068${cue.name}\u2069` })}
+			{isolated((name) => m.task_completed_by({ name }), cue.name)}
 			<span className="sr-only">{` ${time}`}</span>
 			<span
 				aria-hidden="true"

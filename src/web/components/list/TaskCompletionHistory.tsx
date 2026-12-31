@@ -11,6 +11,7 @@ import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { queries } from "../../../zero/queries.ts";
 import type { schema } from "../../../zero/schema.gen.ts";
+import { isolated } from "../../lib/bidi.tsx";
 import { formatDayKey } from "../../lib/intl-format.ts";
 import {
 	loadTaskHistory,
@@ -263,16 +264,27 @@ function HistoryPage({
 											<p>
 												{row.actor.kind === "source_claim" &&
 												row.actor.displayName
-													? m.completion_history_imported_actor({
-															name: `\u2068${row.actor.displayName}\u2069`,
-														})
+													? isolated(
+															(name) =>
+																m.completion_history_imported_actor({ name }),
+															row.actor.displayName,
+														)
 													: m.completion_history_imported_actor_unknown()}
 											</p>
 											<p>
 												{row.origin.kind === "source_claim"
-													? m.completion_history_imported_origin({
-															origin: `\u2068${row.origin.label || (row.origin.mechanism === "capability_recipient" ? m.completion_history_origin_link() : row.origin.mechanism === "member_mutation" ? m.completion_history_origin_member() : m.completion_history_origin_unknown())}\u2069`,
-														})
+													? isolated(
+															(origin) =>
+																m.completion_history_imported_origin({
+																	origin,
+																}),
+															row.origin.label ||
+																(row.origin.mechanism === "capability_recipient"
+																	? m.completion_history_origin_link()
+																	: row.origin.mechanism === "member_mutation"
+																		? m.completion_history_origin_member()
+																		: m.completion_history_origin_unknown()),
+														)
 													: m.completion_history_imported_origin_unknown()}
 											</p>
 											{row.provenanceRedactedAt != null && (
