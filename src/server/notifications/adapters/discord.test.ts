@@ -92,6 +92,32 @@ function executed(): Response {
 }
 
 describe("discordAdapter", () => {
+	it.each([
+		[
+			"webhook",
+			(message: ChannelPayload) => webhookRequest(WEBHOOK_URL, message),
+		],
+		["app", (message: ChannelPayload) => appRequest(CHANNEL_ID, message)],
+	])("escapes user text as literal Discord content in %s mode", (_mode, request) => {
+		const message = {
+			...payload,
+			title:
+				"[Open](https://example.test/a_(b)) http://example.com/a_b, then \\**bold**",
+			body: "# heading\n1. item\n> quote\n- list\n||spoiler|| `code` _em_ <@123>",
+		};
+		expect(request(message).body.content).toBe(
+			[
+				String.raw`\[Open\]\(<https://example.test/a_(b)>\) <http://example.com/a_b>, then \\\*\*bold\*\*`,
+				"",
+				"\\# heading",
+				"1\\. item",
+				"\\> quote",
+				"\\- list",
+				"\\|\\|spoiler\\|\\| \\`code\\` \\_em\\_ \\<@123\\>",
+			].join("\n"),
+		);
+	});
+
 	it("executes the webhook and treats 204 No Content as delivered", async () => {
 		const { calls, fetchImpl } = recorder(() => executed());
 		const result = await discordAdapter.send(

@@ -3,16 +3,12 @@
 // this file owns authenticity, rate limiting and the HTTP retry protocol, and
 // nothing else.
 //
-// Authenticity is the secret token Telegram echoes on every webhook delivery
-// (setWebhook's `secret_token`), compared constant-time. It is DEPLOYMENT-level
-// (DITERO_TELEGRAM_WEBHOOK_SECRET), not per user: setWebhook is per bot and
-// every bot posts to this one URL, so a per-channel secret would have nothing
-// to select it by before the body is parsed -- which
-// is exactly the parse-before-verify order this seam exists to prevent. Unset
-// means the listener authenticates nothing, so it rejects everything.
+// Every bot posts to this one URL. Its setWebhook secret carries a key for
+// that bot and a MAC that authenticates it before the body is parsed. The
+// deployment secret (DITERO_TELEGRAM_WEBHOOK_SECRET) stays on this server.
 //
 // Status codes here are a retry protocol with Telegram, not an oracle: only a
-// holder of DITERO_TELEGRAM_WEBHOOK_SECRET reaches any branch past the secret
+// holder of a registered bot's webhook secret reaches any branch past the
 // check (raw-body.ts states the same reasoning for omitting REJECT_FLOOR_MS),
 // so there is no unauthenticated observer to hide outcomes from.
 //
@@ -23,6 +19,7 @@
 // transaction it rethrows out of, so the burn rolls back with everything else
 // and the token is still live. Answering 200 there would drop the user's tap
 // and tell them the reminder was over while it was still escalating.
+import { createHmac } from "node:crypto";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Elysia } from "elysia";
 import type * as tables from "../../db/schema.ts";
@@ -41,6 +38,30 @@ type Database = NodePgDatabase<typeof tables>;
 
 export const TELEGRAM_WEBHOOK_PATH = "/api/notifications/telegram/webhook";
 export const TELEGRAM_SECRET_HEADER = "x-telegram-bot-api-secret-token";
+
+const WEBHOOK_TOKEN = /^([A-Za-z0-9_-]{43})-[A-Za-z0-9_-]{43}$/;
+
+function webhookBotKey(secret: string, botToken: string): string {
+	return createHmac("sha256", secret)
+		.update("telegram webhook bot:")
+		.update(botToken)
+		.digest("base64url");
+}
+
+function authenticatedWebhookToken(secret: string, botKey: string): string {
+	const mac = createHmac("sha256", secret)
+		.update("telegram webhook key:")
+		.update(botKey)
+		.digest("base64url");
+	return `${botKey}-${mac}`;
+}
+
+export function telegramWebhookSecret(
+	secret: string,
+	botToken: string,
+): string {
+	return authenticatedWebhookToken(secret, webhookBotKey(secret, botToken));
+}
 
 // This bucket keys on the client address, and every delivery arrives from
 // Telegram's own narrow ranges -- so the whole instance shares one key, for
@@ -70,6 +91,7 @@ export function telegramWebhookRoutes(
 	const env = options.env ?? process.env;
 	const secret = env.DITERO_TELEGRAM_WEBHOOK_SECRET?.trim() ?? "";
 	const send = options.fetch ?? safeFetch;
+	const verifiedBots = new WeakMap<Request, string>();
 
 	return new Elysia().post(
 		TELEGRAM_WEBHOOK_PATH,
@@ -81,15 +103,25 @@ export function telegramWebhookRoutes(
 				capacity: options.capacity,
 				refillPerSec: options.refillPerSec,
 			}),
-			// verifyTelegramSecret is false for an empty expected secret, so an
-			// unconfigured listener rejects every delivery rather than accepting
-			// every one of them.
-			verify: ({ request }) =>
-				verifyTelegramSecret(
-					secret,
-					request.headers.get(TELEGRAM_SECRET_HEADER) ?? "",
-				),
-			handle: async ({ body }) => {
+			verify: ({ request }) => {
+				const received = request.headers.get(TELEGRAM_SECRET_HEADER) ?? "";
+				const botKey = WEBHOOK_TOKEN.exec(received)?.[1];
+				if (
+					!secret ||
+					!botKey ||
+					!verifyTelegramSecret(
+						authenticatedWebhookToken(secret, botKey),
+						received,
+					)
+				) {
+					return false;
+				}
+				verifiedBots.set(request, botKey);
+				return true;
+			},
+			handle: async ({ request, body }) => {
+				const botKey = verifiedBots.get(request);
+				verifiedBots.delete(request);
 				// A malformed or uninteresting update is accepted and dropped: it is
 				// authentic (it carried the secret) and redelivering it would change
 				// nothing.
@@ -98,6 +130,7 @@ export function telegramWebhookRoutes(
 					body.json,
 					send,
 					env,
+					(token) => botKey === webhookBotKey(secret, token),
 				);
 				return new Response(null, {
 					status: outcome === "failed" ? 500 : 200,

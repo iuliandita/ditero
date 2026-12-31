@@ -444,6 +444,7 @@ describe("slack interactions: ack", () => {
 		expect(calls).toHaveLength(1);
 		expect(calls[0].url).toBe(RESPONSE_URL);
 		expect(calls[0].body.replace_original).toBe(true);
+		expect(calls[0].body.mrkdwn).toBe(false);
 		expect(calls[0].body.text).toBe(`${MESSAGE_TEXT}\n\n✓ Done`);
 		// No blocks in the replacement is what removes the button, so a second
 		// press is not offered at all.

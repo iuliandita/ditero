@@ -206,12 +206,13 @@ async function handleCallback(
 	callback: ParsedCallback,
 	send: typeof SafeFetch,
 	env: NodeJS.ProcessEnv,
+	matchesBot: (botToken: string) => boolean,
 ): Promise<CallbackOutcome> {
-	const candidates = await telegramChannels(database, env, {
+	const channels = await telegramChannels(database, env, {
 		chatKeys: callback.chatKeys,
 	});
-	// No configured chat matched, so there is no bot token to answer with and no
-	// recipient this callback could legitimately be acting for.
+	const candidates = channels.filter(({ botToken }) => matchesBot(botToken));
+	// Only the bot that delivered the update can answer for this chat.
 	if (candidates.length === 0) return "ignored";
 	// Defence in depth (design 5): the capability must belong to someone this
 	// chat actually delivers to. Keyed on the CHAT, not callback_query.from.id:
@@ -219,6 +220,7 @@ async function handleCallback(
 	// chat id never equals a member's user id, so gating on `from` would break
 	// group delivery outright. Residual and accepted: any member of a bound
 	// group can ack, exactly as any holder of an ntfy topic can.
+	const { botToken } = candidates[0];
 	const allowedRecipients = candidates.map((candidate) => candidate.userId);
 
 	let redeemed: string | null;
@@ -234,21 +236,12 @@ async function handleCallback(
 		console.error("telegram: redeem failed:", error);
 		// Best-effort answer so the button loses its spinner; the caller's
 		// retry-worthy outcome is what actually recovers the tap.
-		await callBotApi(send, candidates[0].botToken, "answerCallbackQuery", {
+		await callBotApi(send, botToken, "answerCallbackQuery", {
 			callback_query_id: callback.callbackId,
 			text: ACK_RETRY_TEXT,
 		});
 		return "failed";
 	}
-
-	// botToken is per-user config, so it is read from the row that actually
-	// matched rather than from an arbitrary member of the chat -- a mismatched
-	// token makes every bot call fail silently, leaving the ack recorded but the
-	// button still live under a spinner. A refusal has no matched row to read,
-	// and the first candidate is the only token available then.
-	const botToken =
-		candidates.find((candidate) => candidate.userId === redeemed)?.botToken ??
-		candidates[0].botToken;
 
 	await callBotApi(send, botToken, "answerCallbackQuery", {
 		callback_query_id: callback.callbackId,
@@ -281,9 +274,10 @@ export async function handleTelegramUpdate(
 	update: unknown,
 	send: typeof SafeFetch,
 	env: NodeJS.ProcessEnv,
+	matchesBot: (botToken: string) => boolean,
 ): Promise<CallbackOutcome> {
 	const callback = parseAckCallback(update);
 	return callback
-		? await handleCallback(database, callback, send, env)
+		? await handleCallback(database, callback, send, env, matchesBot)
 		: "ignored";
 }

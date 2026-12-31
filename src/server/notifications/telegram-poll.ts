@@ -41,7 +41,10 @@ import {
 	handleTelegramUpdate,
 	telegramChannels,
 } from "./telegram-update.ts";
-import { TELEGRAM_WEBHOOK_PATH } from "./telegram-webhook.ts";
+import {
+	TELEGRAM_WEBHOOK_PATH,
+	telegramWebhookSecret,
+} from "./telegram-webhook.ts";
 
 type Database = NodePgDatabase<typeof tables>;
 
@@ -188,7 +191,7 @@ export function startTelegramPoller(
 		const url = `${baseUrl.replace(/\/+$/, "")}${TELEGRAM_WEBHOOK_PATH}`;
 		const envelope = await botRequest(botToken, "setWebhook", {
 			url,
-			secret_token: secret,
+			secret_token: telegramWebhookSecret(secret, botToken),
 			allowed_updates: ALLOWED_UPDATES,
 		});
 		if (!envelope?.ok) {
@@ -239,7 +242,13 @@ export function startTelegramPoller(
 			const id = updateId(update);
 			if (id !== null && (highest === null || id > highest)) highest = id;
 			try {
-				await handleTelegramUpdate(database, update, send, env);
+				await handleTelegramUpdate(
+					database,
+					update,
+					send,
+					env,
+					(token) => token === botToken,
+				);
 			} catch (error) {
 				console.error("telegram: poll update failed:", error);
 			}

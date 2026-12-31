@@ -34,6 +34,7 @@ import {
 	TELEGRAM_SECRET_HEADER,
 	TELEGRAM_WEBHOOK_PATH,
 	telegramWebhookRoutes,
+	telegramWebhookSecret,
 } from "../../src/server/notifications/telegram-webhook.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -129,7 +130,7 @@ function callbackUpdate(
 function post(
 	instance: ReturnType<typeof listener>,
 	body: unknown,
-	headers: Record<string, string> = { [TELEGRAM_SECRET_HEADER]: SECRET },
+	headers: Record<string, string> = botHeaders(BOT_TOKEN),
 ) {
 	return instance.handle(
 		new Request(`http://localhost:3000${TELEGRAM_WEBHOOK_PATH}`, {
@@ -138,6 +139,10 @@ function post(
 			body: JSON.stringify(body),
 		}),
 	);
+}
+
+function botHeaders(botToken: string): Record<string, string> {
+	return { [TELEGRAM_SECRET_HEADER]: telegramWebhookSecret(SECRET, botToken) };
 }
 
 async function seedReminder(id: string, recipientUserId: string) {
@@ -362,7 +367,11 @@ describe("telegram webhook: ack", () => {
 		const token = await mintCapability(reminderId, LAST_GROUP_USER);
 		const calls = fakeFetch();
 
-		const response = await post(listener(calls), callbackUpdate(`c:${token}`));
+		const response = await post(
+			listener(calls),
+			callbackUpdate(`c:${token}`),
+			botHeaders(groupBotToken(LAST_GROUP_USER)),
+		);
 		expect(response.status).toBe(200);
 
 		expect((await reminderRow(reminderId)).status).toBe("acked");
@@ -388,6 +397,7 @@ describe("telegram webhook: ack", () => {
 				chatId: NAMED_CHAT_ID,
 				username: "family",
 			}),
+			botHeaders(groupBotToken(NAMED_USER)),
 		);
 		expect(response.status).toBe(200);
 		expect((await reminderRow(reminderId)).status).toBe("acked");
@@ -405,6 +415,7 @@ describe("telegram webhook: ack", () => {
 				chatId: NAMED_CHAT_ID,
 				username: "notfamily",
 			}),
+			botHeaders(groupBotToken(NAMED_USER)),
 		);
 		expect(response.status).toBe(200);
 		expect((await reminderRow(reminderId)).status).toBe("pending");
@@ -468,9 +479,17 @@ describe("telegram webhook: ack", () => {
 });
 
 describe("telegram webhook: rejection", () => {
-	test("a wrong or missing secret token changes nothing", async () => {
+	test("an invalid, legacy or missing secret token changes nothing", async () => {
+		const first = telegramWebhookSecret(SECRET, BOT_TOKEN);
+		const second = telegramWebhookSecret(
+			SECRET,
+			groupBotToken(LAST_GROUP_USER),
+		);
 		const headerSets: Record<string, string>[] = [
 			{ [TELEGRAM_SECRET_HEADER]: "not-the-secret" },
+			{ [TELEGRAM_SECRET_HEADER]: SECRET },
+			// A bot key and MAC from different registrations cannot authenticate.
+			{ [TELEGRAM_SECRET_HEADER]: first.slice(0, 44) + second.slice(44) },
 			{},
 		];
 		const reminderId = await seedReminder("tg-r3", USER);
@@ -492,6 +511,27 @@ describe("telegram webhook: rejection", () => {
 			expect((await capabilityRow(token)).consumedAt).toBeNull();
 			expect(calls.calls).toHaveLength(0);
 		}
+	});
+
+	test("a bot registered for the same chat cannot acknowledge another bot's reminder", async () => {
+		const reminderId = await seedReminder("tg-r-wrong-bot", USER);
+		const token = await mintCapability(reminderId, USER);
+		const calls = fakeFetch();
+		const otherBot = groupBotToken(LAST_GROUP_USER);
+		const response = await post(
+			listener(calls),
+			callbackUpdate(`c:${token}`),
+			botHeaders(otherBot),
+		);
+
+		expect(response.status).toBe(200);
+		expect((await reminderRow(reminderId)).status).toBe("pending");
+		expect((await taskRow()).done).toBe(false);
+		expect(calls.calls.map(method)).toEqual(["answerCallbackQuery"]);
+		expect(calls.calls[0].url).toContain(otherBot);
+		expect(calls.calls[0].body).toMatchObject({
+			text: "This reminder is no longer active.",
+		});
 	});
 
 	test("a callback from a chat the capability is not bound to is refused", async () => {

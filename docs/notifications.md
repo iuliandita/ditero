@@ -81,6 +81,9 @@ use the test message's acknowledgement control to verify the return path too.
 Settings supplies the Discord and Slack interactions URLs for provider setup.
 App mode is refused without `DITERO_PUBLIC_URL` or a usable `BETTER_AUTH_URL`.
 Discord and Slack webhook URLs require HTTPS on the default port.
+Anyone holding a shared Slack app's signing secret can sign interactions for all
+channels using the app, though a button press still needs the reminder's own
+acknowledgement token. Use separate Slack apps to keep signing credentials separate.
 Enabling or testing email is refused when SMTP or the public base URL is unavailable; disabling or removing a stored channel remains available. SMTP settings and secrets
 are documented in [.env.example](../.env.example).
 
@@ -225,24 +228,20 @@ offset and is handed only what was never confirmed.
 
 #### Webhook mode
 
-Every delivery must carry the shared secret Telegram echoes for you:
+1. Set `DITERO_TELEGRAM_WEBHOOK_SECRET` to a high-entropy secret and keep it on
+   the server.
+2. Set `DITERO_TELEGRAM_MODE=webhook` and start Ditero. It registers the same URL
+   with every configured bot and gives each bot a separate delivery secret.
 
-1. Set `DITERO_TELEGRAM_WEBHOOK_SECRET` (1-256 characters, `A-Z a-z 0-9 _ -`).
-2. Set `DITERO_TELEGRAM_MODE=webhook`. The app registers the endpoint with
-   every configured bot itself; the equivalent by hand is:
+Ditero re-registers the webhooks on startup, including when upgrading from a
+shared webhook token. Deliveries using the old token receive `400` until the
+bot is re-registered. An unset deployment secret also produces a `400` on each
+delivery. Check the registration log and Telegram's `getWebhookInfo` for
+delivery errors.
 
-```
-curl -X POST "https://api.telegram.org/bot<token>/setWebhook" \
-  -d url=https://ditero.example.com/api/notifications/telegram/webhook \
-  -d secret_token="$DITERO_TELEGRAM_WEBHOOK_SECRET"
-```
-
-It is **deployment-level, not per user**: one URL serves every bot, and nothing
-in the request identifies a channel before the body is parsed. Leave it unset
-and the listener authenticates nothing, so it rejects every delivery with the
-same `400` — buttons will simply never work, with nothing in the update to say
-why. `getWebhookInfo` reporting `last_error_message` on every delivery is the
-symptom.
+Both transports bind a button press to the bot and chat configured for the
+recipient. People who use different bots in the same group can acknowledge
+through the bot that sent their reminder.
 
 The listener has its own IP rate limit, much larger than the ack route's: all of
 its traffic arrives from Telegram's own address ranges, so the whole instance
