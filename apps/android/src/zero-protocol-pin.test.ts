@@ -75,3 +75,34 @@ test("native inbound limits admit Zero's largest binary poke chunk", () => {
 	expect(android).toBeGreaterThanOrEqual(chunk);
 	expect(desktop).toBeGreaterThanOrEqual(chunk);
 });
+
+test("native page stall deadlines stay ahead of Zero's downstream send timeout", () => {
+	const zeroTimeout = Number(
+		only(
+			read(`${zeroRoot}/out/zero-cache/src/workers/connection.js`),
+			/WEBSOCKET_SEND_TIMEOUT_MS = ([\d.e]+);/g,
+			"Zero cache",
+		),
+	);
+	const android = Number(
+		only(
+			repo(
+				"apps/android/android/app/src/main/java/io/ditero/app/NativeSocketFlow.java",
+			),
+			/PAGE_DELIVERY_TIMEOUT_MS = (\d+);/g,
+			"Android",
+		),
+	);
+	const desktop =
+		1000 *
+		Number(
+			only(
+				repo("apps/desktop/src-tauri/src/host.rs"),
+				/PAGE_DELIVERY_TIMEOUT: Duration = Duration::from_secs\((\d+)\);/g,
+				"desktop",
+			),
+		);
+	expect(android).toBe(desktop);
+	expect(android).toBeGreaterThan(0);
+	expect(android).toBeLessThanOrEqual(zeroTimeout - 1000);
+});

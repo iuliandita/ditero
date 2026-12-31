@@ -17,6 +17,19 @@ Session credentials, the grant verifier, and Zero JWTs remain native. JavaScript
 receives public account metadata and an opaque authentication handle. Rust validates
 Zero's destination, callbacks, and frames before replacing that handle with the JWT.
 
+Desktop sync uses uncompressed WebSockets and limits inbound frames and complete
+messages to 1 MiB. The bundled page sends an owner-bound `ws.ack` after dispatching
+each message to Zero. A socket queues one data message for the page, reads at most
+one more while waiting, and then pauses reads until the page acknowledges.
+Control frames ahead of the pause and outbound writes still pass, including a
+local close. The page can acknowledge while the host is waiting for an HTTP
+request. After 8 seconds of waiting for the page, the host closes the socket with
+retryable code 1013. The wait starts again for each delivery, so an initial sync
+can take longer. If Zero's cache reaches its own send timeout, the bundled client
+keeps its reconnect loop active. A new attempt can make progress once the page
+keeps up. Mixed versions that share the same Zero protocol can still exchange
+frames without acknowledgements.
+
 The native vault uses the operating system credential store: Secret Service on
 Linux, Keychain on macOS, and Credential Manager on Windows. A locked or unavailable
 vault shows a localized keyring requirement with Retry; start or unlock a provider

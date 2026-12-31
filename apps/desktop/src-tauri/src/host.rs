@@ -19,7 +19,7 @@ use std::{
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -27,11 +27,16 @@ use tauri::{
     ipc::Channel, webview::NewWindowResponse, Manager, State, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{mpsc, oneshot, Notify},
+    time::Instant,
+};
 use tokio_tungstenite::tungstenite::{
     client::IntoClientRequest,
     http::HeaderValue,
-    protocol::{frame::coding::CloseCode, CloseFrame, Message},
+    protocol::{frame::coding::CloseCode, CloseFrame, Message, WebSocketConfig},
+    Error as SocketError,
 };
 
 struct ProcessLock {
@@ -41,15 +46,20 @@ pub struct Host {
     tx: mpsc::Sender<Work>,
     clock: Arc<AtomicU64>,
     page: Arc<AtomicU64>,
+    socket_acks: SocketAcks,
     files: Transfers,
     link_epoch: Arc<AtomicU64>,
     links_verified: Arc<AtomicBool>,
 }
 enum Work {
     Attach(Channel<String>, u64, oneshot::Sender<Result<u64>>),
-    Post(String, u64),
+    Post {
+        message: String,
+        page: u64,
+        parsed: Option<Result<Value>>,
+    },
     Drain(oneshot::Sender<()>),
-    Ended(u64, u64),
+    Ended(u64, u64, Arc<AtomicBool>),
     FileReply(attachments::Context, u64, Result<Value>),
     Notification(NotificationEvent),
     NotificationCleaned(DesktopRegistration),
@@ -84,6 +94,46 @@ struct Socket {
     task: tauri::async_runtime::JoinHandle<()>,
     handshake: oneshot::Receiver<()>,
 }
+type SocketAcks = Arc<Mutex<HashMap<u64, SocketAck>>>;
+
+struct SocketAck {
+    gen: u64,
+    handle: String,
+    page: u64,
+    delivery: Arc<SocketDelivery>,
+}
+
+static DELIVERY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+// Stay ahead of Zero's downstream send deadline (see zero-protocol-pin.test.ts).
+const PAGE_DELIVERY_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Default)]
+struct SocketDelivery {
+    outstanding: AtomicU64,
+    resumed: Notify,
+}
+impl SocketDelivery {
+    fn available(&self) -> bool {
+        self.outstanding.load(Ordering::SeqCst) == 0
+    }
+
+    fn sent(&self) -> u64 {
+        let sequence = DELIVERY_SEQUENCE.fetch_add(1, Ordering::SeqCst);
+        self.outstanding.store(sequence, Ordering::SeqCst);
+        sequence
+    }
+
+    fn acknowledge(&self, sequence: u64) {
+        if sequence != 0
+            && self
+                .outstanding
+                .compare_exchange(sequence, 0, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+        {
+            self.resumed.notify_one();
+        }
+    }
+}
 async fn retire_socket(mut socket: Socket) {
     if !socket.is_open.load(Ordering::SeqCst) {
         // Let the existing 20-second handshake classify trust before cancellation.
@@ -111,6 +161,7 @@ struct Actor {
     zero: Option<String>,
     pending: Option<Pending>,
     sockets: HashMap<u64, Socket>,
+    socket_acks: SocketAcks,
     files: Transfers,
     pages: Arc<AtomicU64>,
     push: Option<notifications::Receiver>,
@@ -128,6 +179,8 @@ struct Actor {
     app: Option<tauri::AppHandle>,
     #[cfg(test)]
     responses: std::collections::VecDeque<(u16, String, bool)>,
+    #[cfg(test)]
+    http_gate: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     #[cfg(test)]
     requests: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
     #[cfg(test)]
@@ -195,15 +248,63 @@ fn native_post(
     page: u64,
 ) -> Result<()> {
     trusted(&window)?;
-    if host.page.load(Ordering::SeqCst) != page {
-        return Err("stale-page");
+    host.post(message, page)
+}
+impl Host {
+    fn post(&self, message: String, page: u64) -> Result<()> {
+        if self.page.load(Ordering::SeqCst) != page {
+            return Err("stale-page");
+        }
+        if message.len() > 2 * 1024 * 1024 {
+            return Err("invalid-message");
+        }
+        let parsed = (message.len() <= 8192).then(|| protocol::parse(&message));
+        if let Some(Ok(v)) = &parsed {
+            if v.get("op").and_then(Value::as_str) == Some("ws.ack") {
+                self.socket_ack(v, page);
+                return Ok(());
+            }
+        }
+        self.tx
+            .try_send(Work::Post {
+                message,
+                page,
+                parsed,
+            })
+            .map_err(|_| "busy")
     }
-    if message.len() > 2 * 1024 * 1024 {
-        return Err("invalid-message");
+
+    fn socket_ack(&self, v: &Value, page: u64) {
+        let (Some(cid), Some(gen), Some(handle), Some(sequence)) = (
+            v["cid"].as_u64(),
+            v["gen"].as_u64(),
+            v["id"].as_str(),
+            v["body"].as_u64(),
+        ) else {
+            return;
+        };
+        if !v.as_object().is_some_and(|v| v.len() == 6)
+            || !v["rid"]
+                .as_u64()
+                .is_some_and(|rid| (1..=0x7fffffff).contains(&rid))
+        {
+            return;
+        }
+        // Only the actor registers delivery for an authenticated socket and
+        // revokes it on close or owner retirement. The page can return credit
+        // while the actor is blocked on HTTP, even if its mailbox is full.
+        let acks = self.socket_acks.lock().unwrap();
+        if let Some(ack) = acks.get(&cid) {
+            if ack.page == page
+                && self.page.load(Ordering::SeqCst) == page
+                && ack.gen == gen
+                && self.clock.load(Ordering::SeqCst) == gen
+                && ack.handle == handle
+            {
+                ack.delivery.acknowledge(sequence);
+            }
+        }
     }
-    host.tx
-        .try_send(Work::Post(message, page))
-        .map_err(|_| "busy")
 }
 #[tauri::command]
 async fn native_drain(window: WebviewWindow, host: State<'_, Host>, page: u64) -> Result<()> {
@@ -271,6 +372,7 @@ pub fn run() {
         zero: None,
         pending: None,
         sockets: HashMap::new(),
+        socket_acks: Default::default(),
         files: Transfers::default(),
         pages: page.clone(),
         push: None,
@@ -288,6 +390,8 @@ pub fn run() {
         app: None,
         #[cfg(test)]
         responses: Default::default(),
+        #[cfg(test)]
+        http_gate: None,
         #[cfg(test)]
         requests: Default::default(),
         #[cfg(test)]
@@ -317,14 +421,7 @@ pub fn run() {
         }
     }));
     builder
-        .manage(Host {
-            tx,
-            clock,
-            page,
-            files: actor.files.clone(),
-            link_epoch,
-            links_verified,
-        })
+        .manage(actor.ingress())
         .invoke_handler(tauri::generate_handler![
             native_attach,
             native_post,
@@ -362,6 +459,18 @@ pub fn run() {
         .expect("desktop runtime");
 }
 impl Actor {
+    fn ingress(&self) -> Host {
+        Host {
+            tx: self.tx.clone(),
+            clock: self.clock.clone(),
+            page: self.pages.clone(),
+            socket_acks: self.socket_acks.clone(),
+            files: self.files.clone(),
+            link_epoch: self.link_epoch.clone(),
+            links_verified: self.links_verified.clone(),
+        }
+    }
+
     fn attach(&mut self, channel: Channel<String>, page: u64) -> Result<u64> {
         let startup = if !self.attached {
             self.startup_link.take()
@@ -406,17 +515,26 @@ impl Actor {
                 }
                 Work::Notification(event) => self.notification_event(event),
                 Work::NotificationCleaned(registration) => self.notification_cleaned(&registration),
-                Work::Ended(gen, cid) => {
-                    if gen == self.gen {
-                        self.sockets.remove(&cid);
+                Work::Ended(gen, cid, flag) => {
+                    if gen == self.gen
+                        && self
+                            .sockets
+                            .get(&cid)
+                            .is_some_and(|s| Arc::ptr_eq(&s.is_open, &flag))
+                    {
+                        self.remove_socket(cid);
                     }
                 }
                 Work::FileReply(context, rid, result) => self.file_reply(context, rid, result),
-                Work::Post(raw, page) => {
+                Work::Post {
+                    message,
+                    page,
+                    parsed,
+                } => {
                     if self.page != page || self.clock.load(Ordering::SeqCst) != self.gen {
                         continue;
                     }
-                    let parsed = protocol::parse(&raw);
+                    let parsed = parsed.unwrap_or_else(|| protocol::parse(&message));
                     let rid = parsed
                         .as_ref()
                         .ok()
@@ -428,16 +546,22 @@ impl Actor {
                             .and_then(Value::as_str)
                             .is_some_and(protocol::file_operation)
                         {
-                            let result = self.file_post(v, raw.len(), rid);
+                            let result = self.file_post(v, message.len(), rid);
                             if let Err(code) = result {
                                 self.emit(json!({"t":"reply","rid":rid,"ok":false,"code":code}));
                             }
                             continue;
                         }
                     }
+                    if parsed
+                        .as_ref()
+                        .is_ok_and(|v| v.get("op").and_then(Value::as_str) == Some("ws.ack"))
+                    {
+                        continue;
+                    }
                     let cid = parsed.as_ref().ok().and_then(|v| v.get("cid")).cloned();
                     let outcome = match parsed {
-                        Ok(v) => self.post(&v, raw.len()).await,
+                        Ok(v) => self.post(&v, message.len()).await,
                         Err(e) => Err(e),
                     };
                     let mut reply = match outcome {
@@ -465,11 +589,13 @@ impl Actor {
         self.gen = self.clock.fetch_add(1, Ordering::SeqCst) + 1;
     }
     async fn drain_gracefully(&mut self) {
+        self.socket_acks.lock().unwrap().clear();
         let sockets: Vec<_> = self.sockets.drain().map(|(_, socket)| socket).collect();
         futures_util::future::join_all(sockets.into_iter().map(retire_socket)).await;
         self.drain();
     }
     fn drain(&mut self) {
+        self.socket_acks.lock().unwrap().clear();
         self.clear_task_links();
         self.stop_notifications();
         self.verified = false;
@@ -487,6 +613,7 @@ impl Actor {
         self.zero = None;
     }
     fn drop_memory(&mut self) {
+        self.socket_acks.lock().unwrap().clear();
         self.clear_task_links();
         self.stop_notifications();
         self.verified = false;
@@ -1213,6 +1340,10 @@ impl Actor {
                 path.into(),
                 token.map(str::to_owned),
             ));
+            if let Some((entered, release)) = self.http_gate.take() {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
             if let Some((status, body, retire)) = self.responses.pop_front() {
                 if retire {
                     self.clock.fetch_add(1, Ordering::SeqCst);
@@ -1601,6 +1732,7 @@ impl Actor {
                 if !(code == 1000 || (3000..=4999).contains(&code)) || reason.len() > 123 {
                     return Err("invalid-close");
                 }
+                self.socket_acks.lock().unwrap().remove(&cid);
                 let socket = self.sockets.get(&cid).ok_or("invalid-socket")?;
                 if !socket.is_open.load(Ordering::SeqCst) {
                     let socket = self.sockets.remove(&cid).ok_or("invalid-socket")?;
@@ -2029,11 +2161,30 @@ impl Actor {
         Ok(json!({"ok":true,"remoteRevoked":revoked,"alreadyUnusable":unusable}))
     }
     fn close_socket(&mut self, cid: u64) {
-        if let Some(s) = self.sockets.remove(&cid) {
+        if let Some(s) = self.remove_socket(cid) {
             s.task.abort();
             self.emit(json!({"t":"ws","gen":self.gen,"cid":cid,"e":"close","code":1006,"reason":"","clean":false}));
         }
     }
+    fn remove_socket(&mut self, cid: u64) -> Option<Socket> {
+        self.socket_acks.lock().unwrap().remove(&cid);
+        self.sockets.remove(&cid)
+    }
+
+    fn register_socket_delivery(&self, cid: u64) -> Arc<SocketDelivery> {
+        let delivery = Arc::new(SocketDelivery::default());
+        self.socket_acks.lock().unwrap().insert(
+            cid,
+            SocketAck {
+                gen: self.gen,
+                handle: self.handle.clone(),
+                page: self.page,
+                delivery: delivery.clone(),
+            },
+        );
+        delivery
+    }
+
     async fn socket_open(&mut self, v: &Value) -> Result<Value> {
         let cid = v
             .get("cid")
@@ -2081,29 +2232,29 @@ impl Actor {
             self.clock.clone(),
             self.tx.clone(),
         );
-        let (tx, mut rx) = mpsc::channel::<Message>(16);
+        let (tx, rx) = mpsc::channel::<Message>(16);
         let is_open = Arc::new(AtomicBool::new(false));
         let open_flag = is_open.clone();
-        let guard = self
-            .fences
-            .begin(self.session.as_ref().ok_or("no-session")?)?;
+        let session = self.session.as_ref().ok_or("no-session")?;
+        let guard = self.fences.begin(session)?;
+        let credit = (v.pointer("/body/ack").and_then(Value::as_bool) == Some(true))
+            .then(|| self.register_socket_delivery(cid));
         let (handshake_done, handshake) = oneshot::channel();
         let task = tauri::async_runtime::spawn(async move {
             let emit = |kind: &str, fields: Value| {
-                if clock.load(Ordering::SeqCst) == gen {
-                    let mut event = json!({"t":"ws","gen":gen,"cid":cid,"e":kind});
-                    for (k, v) in fields.as_object().unwrap() {
-                        event[k] = v.clone();
-                    }
-                    let _ = channel.send(event.to_string());
+                if clock.load(Ordering::SeqCst) != gen {
+                    return false;
                 }
+                let mut event = fields;
+                event["t"] = json!("ws");
+                event["gen"] = json!(gen);
+                event["cid"] = json!(cid);
+                event["e"] = json!(kind);
+                channel.send(event.to_string()).is_ok()
             };
-            let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-                .max_message_size(Some(MAX_SEND))
-                .max_frame_size(Some(MAX_SEND));
             let opened = tokio::time::timeout(
                 Duration::from_secs(20),
-                tokio_tungstenite::connect_async_with_config(request, Some(config), false),
+                tokio_tungstenite::connect_async_with_config(request, Some(socket_config()), false),
             )
             .await;
             let safe = match &opened {
@@ -2119,43 +2270,24 @@ impl Actor {
             if completed.is_err() {
                 emit("error", json!({"kind":"storage-failed"}));
                 emit("close", json!({"code":1006,"reason":"","clean":false}));
-                let _ = owner.send(Work::Ended(gen, cid)).await;
+                let _ = owner.send(Work::Ended(gen, cid, open_flag)).await;
                 return;
             }
-            let mut clean = false;
-            let mut code = 1006;
-            if let Ok(Ok((mut socket, _))) = opened {
+            let (code, reason, clean) = if let Ok(Ok((socket, _))) = opened {
                 open_flag.store(true, Ordering::SeqCst);
-                emit("open", json!({}));
-                loop {
-                    tokio::select! {
-                     outbound=rx.recv()=>{match outbound{Some(message)=>{
-                        let closing = matches!(message, Message::Close(_));
-                        if bounded_write(socket.send(message), Duration::from_secs(5)).await.is_err(){break;}
-                        if closing {
-                            let terminal = tokio::time::timeout(Duration::from_secs(5), async {
-                                while let Some(frame) = socket.next().await {
-                                    match frame {
-                                        Ok(Message::Close(frame)) => return Some(frame.map(|f| u16::from(f.code)).unwrap_or(1000)),
-                                        Err(_) => return None,
-                                        _ => {},
-                                    }
-                                }
-                                None
-                            }).await;
-                            if let Ok(Some(close_code)) = terminal { clean = true; code = close_code; }
-                            break;
-                        }
-                    },None=>break}},
-                     inbound=socket.next()=>{match inbound{Some(Ok(Message::Close(frame)))=>{if bounded_write(socket.close(None), Duration::from_secs(5)).await.is_ok(){clean=true;code=frame.map(|f|u16::from(f.code)).unwrap_or(1000);}break;},Some(Ok(message))=>{if let Some(fields)=message_fields(&message){emit("message",fields)}},_=>break}}
-                    }
+                if emit("open", json!({})) {
+                    relay_socket(socket, rx, credit.as_deref(), PAGE_DELIVERY_TIMEOUT, &emit).await
+                } else {
+                    (1006, "", false)
                 }
-            }
+            } else {
+                (1006, "", false)
+            };
             if !clean {
                 emit("error", json!({"kind":"network"}));
             }
-            emit("close", json!({"code":code,"reason":"","clean":clean}));
-            let _ = owner.send(Work::Ended(gen, cid)).await;
+            emit("close", json!({"code":code,"reason":reason,"clean":clean}));
+            let _ = owner.send(Work::Ended(gen, cid, open_flag)).await;
         });
         self.sockets.insert(
             cid,
@@ -2169,6 +2301,101 @@ impl Actor {
         Ok(json!({"ok":true}))
     }
 }
+fn socket_config() -> WebSocketConfig {
+    WebSocketConfig::default()
+        .max_message_size(Some(MAX_SEND))
+        .max_frame_size(Some(MAX_SEND))
+}
+
+async fn relay_socket<S: AsyncRead + AsyncWrite + Unpin>(
+    mut socket: tokio_tungstenite::WebSocketStream<S>,
+    mut outbound: mpsc::Receiver<Message>,
+    delivery: Option<&SocketDelivery>,
+    page_delivery_timeout: Duration,
+    emit: &impl Fn(&str, Value) -> bool,
+) -> (u16, &'static str, bool) {
+    let write_budget = Duration::from_secs(5);
+    let mut pending = None;
+    let mut deadline = Instant::now();
+    loop {
+        if delivery.is_none_or(SocketDelivery::available) {
+            if let Some(message) = pending.take() {
+                if !emit_message(&message, delivery, emit) {
+                    break;
+                }
+            }
+        }
+        tokio::select! {
+            outbound = outbound.recv() => {
+                let Some(message) = outbound else { break };
+                let closing = matches!(message, Message::Close(_));
+                if bounded_write(socket.send(message), write_budget).await.is_err() { break }
+                if closing {
+                    if let Ok(Some(code)) = tokio::time::timeout(write_budget, async {
+                        while let Some(Ok(frame)) = socket.next().await {
+                            if let Message::Close(frame) = frame {
+                                return Some(frame.map_or(1000, |f| u16::from(f.code)));
+                            }
+                        }
+                        None
+                    }).await {
+                        return (code, "", true);
+                    }
+                    break;
+                }
+            }
+            inbound = socket.next(), if pending.is_none() => {
+                match inbound {
+                    Some(Ok(Message::Close(frame))) => {
+                        if bounded_write(socket.flush(), write_budget).await.is_ok() {
+                            return (frame.map_or(1000, |f| u16::from(f.code)), "", true);
+                        }
+                        break;
+                    }
+                    Some(Ok(Message::Ping(_))) => {
+                        if bounded_write(socket.flush(), write_budget).await.is_err() { break }
+                    }
+                    Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => {
+                        if delivery.is_some_and(|d| !d.available()) {
+                            // Look ahead at most one data message. Control frames before it
+                            // can still pass, and writes stay live while the page catches up.
+                            pending = Some(message);
+                            deadline = Instant::now() + page_delivery_timeout;
+                        } else if !emit_message(&message, delivery, emit) {
+                            break;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    // A page-facing 1009 tells Zero the server refused a client write.
+                    Some(Err(SocketError::Capacity(_))) => return (1006, "sync message too large", false),
+                    _ => break,
+                }
+            }
+            _ = async { delivery.unwrap().resumed.notified().await }, if pending.is_some() => {}
+            _ = tokio::time::sleep_until(deadline), if pending.is_some() => {
+                if delivery.is_some_and(|d| !d.available()) {
+                    return (1013, "page delivery stalled", false);
+                }
+            }
+        }
+    }
+    (1006, "", false)
+}
+
+fn emit_message(
+    message: &Message,
+    delivery: Option<&SocketDelivery>,
+    emit: &impl Fn(&str, Value) -> bool,
+) -> bool {
+    let Some(mut fields) = message_fields(message) else {
+        return true;
+    };
+    if let Some(delivery) = delivery {
+        fields["seq"] = json!(delivery.sent());
+    }
+    emit("message", fields)
+}
+
 /// Zero sends poke chunks as binary frames; the page rebuilds them as ArrayBuffers.
 fn message_fields(message: &Message) -> Option<Value> {
     match message {
@@ -2248,6 +2475,8 @@ async fn launch_browser(command: &mut tokio::process::Command, budget: Duration)
 mod tests {
     use super::*;
     use std::sync::Mutex;
+    use tokio::io::{AsyncWriteExt, DuplexStream};
+    use tokio_tungstenite::{tungstenite::protocol::Role, WebSocketStream};
 
     #[cfg(unix)]
     #[tokio::test]
@@ -2348,6 +2577,7 @@ mod tests {
             zero: None,
             pending: None,
             sockets: HashMap::new(),
+            socket_acks: Default::default(),
             files: Transfers::default(),
             pages: Arc::new(AtomicU64::new(1)),
             push: None,
@@ -2365,6 +2595,7 @@ mod tests {
             app: None,
             #[cfg(test)]
             responses: Default::default(),
+            http_gate: None,
             #[cfg(test)]
             requests: Default::default(),
             #[cfg(test)]
@@ -2481,6 +2712,281 @@ mod tests {
             Some(json!({"binary":"AP9bXQ=="}))
         );
         assert_eq!(message_fields(&Message::Ping(vec![1].into())), None);
+    }
+
+    struct RelayTest {
+        peer: DuplexStream,
+        outbound: mpsc::Sender<Message>,
+        events: mpsc::UnboundedReceiver<Value>,
+        delivery: Arc<SocketDelivery>,
+        task: tokio::task::JoinHandle<(u16, &'static str, bool)>,
+    }
+
+    impl RelayTest {
+        async fn start(acknowledged: bool) -> Self {
+            Self::with_delivery(
+                acknowledged.then(|| Arc::new(SocketDelivery::default())),
+                PAGE_DELIVERY_TIMEOUT,
+            )
+            .await
+        }
+
+        async fn with_delivery(credit: Option<Arc<SocketDelivery>>, deadline: Duration) -> Self {
+            let (peer, client) = tokio::io::duplex(16 * 1024);
+            let socket =
+                WebSocketStream::from_raw_socket(client, Role::Client, Some(socket_config())).await;
+            let (outbound, rx) = mpsc::channel(16);
+            let (tx, events) = mpsc::unbounded_channel();
+            let delivery = credit.clone().unwrap_or_default();
+            let task = tokio::spawn(async move {
+                relay_socket(socket, rx, credit.as_deref(), deadline, &|_, fields| {
+                    tx.send(fields).is_ok()
+                })
+                .await
+            });
+            Self {
+                peer,
+                outbound,
+                events,
+                delivery,
+                task,
+            }
+        }
+
+        async fn next(&mut self) -> Value {
+            tokio::time::timeout(Duration::from_secs(2), self.events.recv())
+                .await
+                .expect("timed out waiting for a delivery")
+                .unwrap()
+        }
+
+        async fn none(&mut self) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(100), self.events.recv())
+                    .await
+                    .is_err()
+            );
+        }
+
+        async fn end(self) -> (u16, &'static str, bool) {
+            // Keep the peer and outbound sender alive while checking what closed the reader.
+            tokio::time::timeout(Duration::from_secs(2), self.task)
+                .await
+                .unwrap()
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_rejects_an_oversized_frame_from_its_header() {
+        for opcode in [0x81, 0x82] {
+            let mut relay = RelayTest::start(true).await;
+            relay.peer.write_all(&[opcode, 127]).await.unwrap();
+            relay
+                .peer
+                .write_all(&((MAX_SEND as u64) + 1).to_be_bytes())
+                .await
+                .unwrap();
+            assert_eq!(relay.end().await, (1006, "sync message too large", false));
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_rejects_an_oversized_fragmented_message() {
+        let mut relay = RelayTest::start(true).await;
+        relay.peer.write_all(&[0x02, 127]).await.unwrap();
+        relay
+            .peer
+            .write_all(&(MAX_SEND as u64).to_be_bytes())
+            .await
+            .unwrap();
+        relay.peer.write_all(&vec![0; MAX_SEND]).await.unwrap();
+        relay.peer.write_all(&[0x80, 1, 0]).await.unwrap();
+        assert_eq!(relay.end().await, (1006, "sync message too large", false));
+    }
+
+    #[tokio::test]
+    async fn relay_waits_for_matching_ack_before_posting_next_message_in_order() {
+        let mut relay = RelayTest::start(true).await;
+        relay
+            .peer
+            .write_all(&[0x81, 1, b'a', 0x89, 1, 42, 0x82, 1, 2, 0x81, 1, b'c'])
+            .await
+            .unwrap();
+        let first = relay.next().await;
+        assert_eq!(first["data"], "a");
+        let first = first["seq"].as_u64().unwrap();
+        // The socket answers the ping even though the page still owns the first data message.
+        use tokio::io::AsyncReadExt;
+        let mut pong = [0; 7];
+        tokio::time::timeout(Duration::from_secs(2), relay.peer.read_exact(&mut pong))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(pong[..2], [0x8a, 0x81]);
+        assert_eq!(pong[6] ^ pong[2], 42);
+        relay.delivery.acknowledge(first + 1);
+        relay.none().await;
+        relay.delivery.acknowledge(first);
+        let second = relay.next().await;
+        assert_eq!(second["binary"], "Ag==");
+        relay.delivery.acknowledge(first);
+        relay.none().await;
+        relay.delivery.acknowledge(second["seq"].as_u64().unwrap());
+        assert_eq!(relay.next().await["data"], "c");
+    }
+
+    #[tokio::test]
+    async fn relay_can_close_while_a_data_message_is_waiting_for_credit() {
+        use tokio::io::AsyncReadExt;
+        let mut relay = RelayTest::start(true).await;
+        relay
+            .peer
+            .write_all(&[0x81, 1, b'a', 0x81, 1, b'b'])
+            .await
+            .unwrap();
+        assert_eq!(relay.next().await["data"], "a");
+        relay.none().await;
+        relay.outbound.send(Message::Close(None)).await.unwrap();
+        let mut close = [0; 6];
+        tokio::time::timeout(Duration::from_secs(2), relay.peer.read_exact(&mut close))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(close[..2], [0x88, 0x80]);
+        relay.peer.write_all(&[0x88, 2, 0x03, 0xe8]).await.unwrap();
+        assert_eq!(relay.end().await, (1000, "", true));
+    }
+
+    #[tokio::test]
+    async fn relay_closes_with_1013_when_page_delivery_stalls() {
+        let mut relay = RelayTest::with_delivery(
+            Some(Arc::new(SocketDelivery::default())),
+            Duration::from_millis(50),
+        )
+        .await;
+        relay
+            .peer
+            .write_all(&[0x81, 1, b'a', 0x81, 1, b'b'])
+            .await
+            .unwrap();
+        assert_eq!(relay.next().await["data"], "a");
+        assert_eq!(relay.end().await, (1013, "page delivery stalled", false));
+    }
+
+    #[tokio::test]
+    async fn legacy_socket_relays_messages_without_acknowledgements() {
+        let mut relay = RelayTest::start(false).await;
+        relay
+            .peer
+            .write_all(&[0x81, 1, b'a', 0x82, 1, 2])
+            .await
+            .unwrap();
+        assert_eq!(relay.next().await, json!({"data":"a"}));
+        assert_eq!(relay.next().await, json!({"binary":"Ag=="}));
+    }
+
+    #[tokio::test]
+    async fn socket_ack_requires_the_captured_account_session_and_page() {
+        let mut actor = cached_host();
+        let host = actor.ingress();
+        let delivery = actor.register_socket_delivery(1);
+        let sequence = delivery.sent();
+        let page = actor.page;
+        let valid = json!({"op":"ws.ack","rid":1,"gen":actor.gen,"cid":1,"id":actor.handle,"body":sequence});
+        for (key, value) in [
+            ("gen", json!(actor.gen + 1)),
+            ("id", json!("old-handle")),
+            ("cid", json!(2)),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = value;
+            host.post(invalid.to_string(), page).unwrap();
+            assert!(!delivery.available());
+        }
+        host.page.store(page + 1, Ordering::SeqCst);
+        assert_eq!(host.post(valid.to_string(), page), Err("stale-page"));
+        host.post(valid.to_string(), page + 1).unwrap();
+        assert!(!delivery.available());
+        host.page.store(page, Ordering::SeqCst);
+        host.clock.store(actor.gen + 1, Ordering::SeqCst);
+        host.post(valid.to_string(), page).unwrap();
+        assert!(!delivery.available());
+        host.clock.store(actor.gen, Ordering::SeqCst);
+        host.post(valid.to_string(), page).unwrap();
+        assert!(delivery.available());
+
+        let session = actor.session.clone().unwrap();
+        for changed in [
+            Session {
+                user_id: "other".into(),
+                ..session.clone()
+            },
+            Session {
+                session_id: "other".into(),
+                ..session.clone()
+            },
+            Session {
+                origin: "https://other.example".into(),
+                ..session.clone()
+            },
+        ] {
+            let delivery = actor.register_socket_delivery(1);
+            let old = json!({"op":"ws.ack","rid":1,"gen":actor.gen,"cid":1,"id":actor.handle,"body":delivery.sent()});
+            actor.install(Some(changed));
+            host.post(old.to_string(), page).unwrap();
+            assert!(!delivery.available());
+            actor.install(Some(session.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn socket_ack_releases_the_next_frame_during_blocked_http_with_full_mailbox() {
+        let mut actor = cached_host();
+        let (tx, rx) = mpsc::channel(32);
+        actor.tx = tx;
+        let (entered, waiting) = oneshot::channel();
+        let (release, blocked) = oneshot::channel();
+        actor.http_gate = Some((entered, blocked));
+        actor.responses.push_back((0, String::new(), false));
+        let host = actor.ingress();
+        let page = actor.page;
+        let gen = actor.gen;
+        let handle = actor.handle.clone();
+        let credit = actor.register_socket_delivery(1);
+        let mut relay = RelayTest::with_delivery(Some(credit), PAGE_DELIVERY_TIMEOUT).await;
+        let task = tokio::spawn(actor.run(rx));
+        host.post(
+            json!({"op":"config.read","rid":1,"gen":gen}).to_string(),
+            page,
+        )
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap()
+            .unwrap();
+        let read = json!({"op":"state.read","rid":2,"gen":gen}).to_string();
+        for _ in 0..32 {
+            host.post(read.clone(), page).unwrap();
+        }
+        assert_eq!(host.post(read, page), Err("busy"));
+        relay
+            .peer
+            .write_all(&[0x81, 1, b'a', 0x81, 1, b'b'])
+            .await
+            .unwrap();
+        let first = relay.next().await;
+        assert_eq!(first["data"], "a");
+        relay.none().await;
+        host.post(
+            json!({"op":"ws.ack","rid":3,"gen":gen,"cid":1,"id":handle,"body":first["seq"]})
+                .to_string(),
+            page,
+        )
+        .unwrap();
+        assert_eq!(relay.next().await["data"], "b");
+        release.send(()).unwrap();
+        task.abort();
     }
     #[tokio::test]
     async fn socket_retry_refreshes_native_jwt_after_cached_start_without_retargeting() {

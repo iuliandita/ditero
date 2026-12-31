@@ -100,10 +100,23 @@ it.each([
 	).toBe("NO_STATUS_TRANSITION");
 });
 
+it("keeps reconnecting when the cache times out sending to a slow socket", () => {
+	expect(
+		getErrorConnectionTransition(
+			new ProtocolError({
+				kind: "Internal",
+				origin: "zeroCache",
+				message: "WebSocket send timed out after 10000 ms",
+			}),
+		).status,
+	).toBe("NO_STATUS_TRANSITION");
+});
+
 it.each([
 	{ origin: "zeroCache", message: "permission denied for schema" },
 	{ origin: "zeroCache", message: "unexpected internal error" },
 	{ origin: "server", message: "getaddrinfo ENOTFOUND database" },
+	{ origin: "server", message: "WebSocket send timed out after 10000 ms" },
 ] as const)("does not retry unrelated internal failure %j", (body) => {
 	expect(
 		getErrorConnectionTransition(

@@ -313,7 +313,11 @@ final class NativeZeroTransport {
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .build();
-        this.wsHttp = http.newBuilder().readTimeout(0, TimeUnit.MILLISECONDS).build();
+        this.wsHttp = http.newBuilder()
+                .readTimeout(0, TimeUnit.MILLISECONDS)
+                .webSocketCloseTimeout(5, TimeUnit.SECONDS)
+                .addInterceptor(NativeSocketSource::intercept)
+                .build();
         this.attachments = new NativeAttachmentTransfers(activity, http);
     }
 
@@ -505,6 +509,9 @@ final class NativeZeroTransport {
                 case "ws.close":
                     requireReady(m);
                     wsClose(proxy, rid, cid, m);
+                    return;
+                case "ws.ack":
+                    wsAck(proxy, cid, m);
                     return;
                 default:
                     if (fileOp) {
@@ -784,11 +791,12 @@ final class NativeZeroTransport {
         if (!ready || smallInt(m.get("gen"), 0, 0x7fffffff, -1) != generation) throw new Reject("stale-generation");
     }
 
-    private void sendToPage(JavaScriptReplyProxy proxy, JSONObject json) {
+    private boolean sendToPage(JavaScriptReplyProxy proxy, JSONObject json) {
         try {
             proxy.postMessage(json.toString());
+            return true;
         } catch (RuntimeException e) {
-            // The page that owned this proxy is gone.
+            return false; // The page that owned this proxy is gone.
         }
     }
 
@@ -1681,6 +1689,7 @@ final class NativeZeroTransport {
 
     private void wsOpen(final JavaScriptReplyProxy proxy, final int rid, final Integer cid,
                         final Map<String, Object> m) throws Reject {
+        if (page != proxy) throw new Reject("stale-generation");
         if (cid == null || socks.containsKey(cid) || socks.size() >= MAX_SOCKETS) throw new Reject("invalid-socket");
         if (context == null || zero == null) throw new Reject("no-config");
         if (session == null || handle == null || !unexpired(session.expiresAt)) throw new Reject("no-session");
@@ -1690,7 +1699,9 @@ final class NativeZeroTransport {
         final Session owner = session;
         final ServerContext ctx = context;
         final int g = generation;
-        final Sock sock = new Sock(cid, g, proxy);
+        Object body = m.get("body");
+        boolean acknowledged = body instanceof Map && Boolean.TRUE.equals(((Map<?, ?>) body).get("ack"));
+        final Sock sock = new Sock(cid, g, proxy, ctx, owner, handle, acknowledged);
         socks.put(cid, sock);
         if (jwt != null && jwtExp > System.currentTimeMillis() / 1000) {
             try {
@@ -1772,7 +1783,8 @@ final class NativeZeroTransport {
         boolean[] embedded = new boolean[1];
         String outProtocol = spliceProtocol(protocol, embedded);
         Request request = new Request.Builder().url(target)
-                .header("Sec-WebSocket-Protocol", outProtocol).build();
+                .header("Sec-WebSocket-Protocol", outProtocol)
+                .tag(NativeSocketFlow.class, sock.flow).build();
         sendToPage(proxy, obj("t", "reply", "rid", rid, "cid", sock.cid, "ok", true,
                 "initPath", embedded[0] ? "embedded" : "late"));
         WebSocket created = wsHttp.newWebSocket(request, sock);
@@ -1817,20 +1829,52 @@ final class NativeZeroTransport {
         sock.requestClose(code, reason);
     }
 
+    private void wsAck(JavaScriptReplyProxy proxy, Integer cid, Map<String, Object> fields) {
+        Sock sock = cid == null ? null : socks.get(cid);
+        if (!ready || sock == null || sock.delivery == null || page != proxy) return;
+        sock.delivery.acknowledge(sock.flow, proxy, context, session, handle, generation, fields);
+    }
+
+    record SocketDeliveryOwner(Object page, Object server, Object session, String handle, int generation) {
+        void acknowledge(NativeSocketFlow flow, Object currentPage, Object currentServer, Object currentSession,
+                         String currentHandle, int currentGeneration, Map<String, Object> fields) {
+            if (page != currentPage || server != currentServer || session != currentSession
+                    || generation != currentGeneration
+                    || smallInt(fields.get("gen"), 0, Integer.MAX_VALUE, -1) != generation
+                    || !handle.equals(currentHandle) || !handle.equals(fields.get("id"))) return;
+            if (fields.get("body") instanceof Double sequence
+                    && sequence >= 1 && sequence <= 9007199254740991L && sequence == Math.rint(sequence))
+                flow.acknowledge(sequence.longValue());
+        }
+    }
+
+    record SocketFailure(int code, String reason) {}
+
+    static SocketFailure socketFailure(Throwable error) {
+        if (error instanceof NativeSocketFlow.Stalled) return new SocketFailure(1013, error.getMessage());
+        // Zero treats 1009 as a server refusal of a client write and disables its client group.
+        return new SocketFailure(1006, error instanceof NativeSocketSource.TooLarge ? error.getMessage() : "");
+    }
+
     private final class Sock extends WebSocketListener {
         final int cid;
         final int gen;
         final JavaScriptReplyProxy reply;
+        final SocketDeliveryOwner delivery;
+        final NativeSocketFlow flow;
         WebSocket ws;
         boolean opened;
         boolean terminal;
         boolean detached;
         boolean closeRequested;
 
-        Sock(int cid, int gen, JavaScriptReplyProxy reply) {
+        Sock(int cid, int gen, JavaScriptReplyProxy reply, ServerContext server,
+             Session owner, String authHandle, boolean acknowledged) {
             this.cid = cid;
             this.gen = gen;
             this.reply = reply;
+            this.delivery = acknowledged ? new SocketDeliveryOwner(reply, server, owner, authHandle, gen) : null;
+            this.flow = acknowledged ? new NativeSocketFlow() : null;
         }
 
         // Caller holds the lock, so posts reach the main queue in event order.
@@ -1843,7 +1887,10 @@ final class NativeZeroTransport {
                         if (detached) return;
                     }
                     if (closed || gen != generation) return;
-                    sendToPage(reply, event);
+                    if (!sendToPage(reply, event) && !last) {
+                        if (socks.get(cid) == Sock.this) socks.remove(cid);
+                        detach();
+                    }
                 }
             });
         }
@@ -1862,10 +1909,11 @@ final class NativeZeroTransport {
          * or a synthetic abnormal close queued here, ahead of nothing else.
          */
         synchronized void detach(boolean notifyPage) {
+            stopFlow();
             if (notifyPage) {
                 if (!terminal) {
                     terminal = true;
-                    queue(put(put(put(event("close"), "code", 1006), "reason", ""), "clean", false), true);
+                    closeEvent(1006, "", false);
                 }
             } else {
                 detached = true;
@@ -1881,6 +1929,7 @@ final class NativeZeroTransport {
             synchronized (this) {
                 if (terminal) return;
                 closeRequested = true;
+                stopFlow();
                 target = ws;
                 connecting = !opened;
             }
@@ -1894,6 +1943,7 @@ final class NativeZeroTransport {
             synchronized (this) {
                 if (terminal) return;
                 closeRequested = true;
+                stopFlow();
                 target = ws;
             }
             if (target != null) target.close(1008, "policy");
@@ -1911,27 +1961,38 @@ final class NativeZeroTransport {
 
         @Override
         public void onMessage(@NonNull WebSocket webSocket, @NonNull String text) {
-            synchronized (this) {
-                if (terminal) return;
-                queue(put(event("message"), "data", text), false);
-            }
+            message("data", text);
         }
 
         @Override
         public void onMessage(@NonNull WebSocket webSocket, @NonNull ByteString bytes) {
             String encoded = binaryFrame(bytes);
+            if (encoded != null) {
+                message("binary", encoded);
+                return;
+            }
             synchronized (this) {
                 if (terminal) return;
-                if (encoded != null) {
-                    queue(put(event("message"), "binary", encoded), false);
-                    return;
-                }
-                // End the page's socket now: frames still in flight after this one would
-                // otherwise reach Zero with a poke chunk missing.
                 terminal = true;
-                queue(put(put(put(event("close"), "code", 1006), "reason", ""), "clean", false), true);
+                stopFlow();
+                closeEvent(1006, "sync message too large", false);
             }
-            webSocket.close(1009, "too large");
+            webSocket.close(1009, "sync message too large");
+        }
+
+        private synchronized void message(String field, String data) {
+            if (terminal || closeRequested) return;
+            JSONObject message = put(event("message"), field, data);
+            if (flow != null) put(message, "seq", flow.sent());
+            queue(message, false);
+        }
+
+        private void stopFlow() {
+            if (flow != null) flow.stop();
+        }
+
+        private void closeEvent(int code, String reason, boolean clean) {
+            queue(put(put(put(event("close"), "code", code), "reason", reason), "clean", clean), true);
         }
 
         @Override
@@ -1948,7 +2009,8 @@ final class NativeZeroTransport {
             synchronized (this) {
                 if (terminal) return;
                 terminal = true;
-                queue(put(put(put(event("close"), "code", code), "reason", reason), "clean", true), true);
+                stopFlow();
+                closeEvent(code, reason, true);
             }
         }
 
@@ -1957,9 +2019,11 @@ final class NativeZeroTransport {
             synchronized (this) {
                 if (terminal) return;
                 terminal = true;
+                stopFlow();
                 queue(put(put(event("error"), "status", response == null ? 0 : response.code()),
                         "kind", t.getClass().getSimpleName()), false);
-                queue(put(put(put(event("close"), "code", 1006), "reason", ""), "clean", false), true);
+                SocketFailure failure = socketFailure(t);
+                closeEvent(failure.code(), failure.reason(), false);
             }
         }
     }
