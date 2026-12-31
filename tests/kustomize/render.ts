@@ -154,6 +154,7 @@ function bindings(manifests: Manifest[], namespace: string) {
 	assert.match(config.metadata.name, /ditero-app-config-[a-z0-9]+$/);
 	assert.deepEqual(Object.keys(config.data).sort(), [
 		"BETTER_AUTH_URL",
+		"DITERO_DISCOVERY",
 		"DITERO_REGISTRATION_MODE",
 		"PUBLIC_ZERO_URL",
 	]);
@@ -488,6 +489,7 @@ configMapGenerator:
   - BETTER_AUTH_URL=https://tasks.example.com
   - PUBLIC_ZERO_URL=https://sync.example.com
   - DITERO_REGISTRATION_MODE=closed
+  - DITERO_DISCOVERY=private
 `,
 	);
 	const configured = render(overlay);
@@ -511,6 +513,7 @@ configMapGenerator:
 		BETTER_AUTH_URL: "https://tasks.example.com",
 		PUBLIC_ZERO_URL: "https://sync.example.com",
 		DITERO_REGISTRATION_MODE: "closed",
+		DITERO_DISCOVERY: "private",
 	});
 } finally {
 	await rm(temporary, { recursive: true, force: true });
