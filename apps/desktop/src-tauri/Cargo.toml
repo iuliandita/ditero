@@ -12,7 +12,7 @@ tauri-build = { version = "=2.7.1", features = [] }
 tauri = { version = "=2.12.1", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls", "json", "stream"] }
+reqwest = { version = "=0.13.6", default-features = false, features = ["native-tls", "json", "stream"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "fs", "io-util", "process"] }
 tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "native-tls"] }
 futures-util = { version = "0.3", features = ["sink"] }
