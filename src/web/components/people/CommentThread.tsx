@@ -20,6 +20,7 @@ import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
 import { queries } from "../../../zero/queries.ts";
 import type { schema, Task } from "../../../zero/schema.gen.ts";
+import { isolated } from "../../lib/bidi.tsx";
 import { copyText } from "../../lib/clipboard.ts";
 import {
 	useKeyring,
@@ -629,10 +630,11 @@ function CommentComposer({
 										{imported ? (
 											c.historicalAuthorKind === "source_claim" &&
 											c.historicalAuthorName ? (
-												m.comment_imported_author({
-													// Keep source text from reordering the translated label.
-													name: `\u2068${c.historicalAuthorName}\u2069`,
-												})
+												// Keep source text from reordering the translated label.
+												isolated(
+													(name) => m.comment_imported_author({ name }),
+													c.historicalAuthorName,
+												)
 											) : (
 												m.comment_imported_unknown()
 											)

@@ -21,6 +21,7 @@ import type { List, schema, Task } from "../../../zero/schema.gen.ts";
 import { useHabitLogs } from "../../hooks/useHabitLogs.ts";
 import { useTaskImportActivation } from "../../hooks/useTaskImportActivation.ts";
 import { useUserPref } from "../../hooks/useUserPref.ts";
+import { isolated } from "../../lib/bidi.tsx";
 import { ReminderChip } from "../task/ReminderChip.tsx";
 import { HabitTracker } from "./HabitTracker.tsx";
 
@@ -199,7 +200,7 @@ export function HabitCard({
 							data-testid="completed-by"
 							className="wrap-anywhere"
 						>
-							{m.task_completed_by({ name: `\u2068${completer}\u2069` })}
+							{isolated((name) => m.task_completed_by({ name }), completer)}
 						</span>
 					)}
 					{task.reminderTime && (

@@ -5,7 +5,14 @@ import {
 	Paperclip,
 	SlidersHorizontal,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
 	DropdownMenu,
@@ -44,6 +51,7 @@ import { BulkSelection } from "../components/list/BulkSelection.tsx";
 import { IconPicker } from "../components/list/IconPicker.tsx";
 import {
 	type ComposerDraft,
+	type ComposerFocus,
 	EMPTY_DRAFT,
 	ListComposer,
 } from "../components/list/ListComposer.tsx";
@@ -115,6 +123,12 @@ export function ListView({
 	const [scheduleTaskId, setScheduleTaskId] = useState<string | null>(null);
 	const [draft, setDraft] = useState<ComposerDraft>(EMPTY_DRAFT);
 	const titleInput = useRef<HTMLInputElement>(null);
+	const composerFocus = useRef<ComposerFocus | null>(null);
+	// Runs after the composer's own layout effects. A handoff nobody took in this
+	// commit is dropped, so a later mount cannot steal focus with it.
+	useLayoutEffect(() => {
+		composerFocus.current = null;
+	});
 	const attachmentsRef = useRef<AttachmentListHandle>(null);
 	const listHeaderRef = useRef<HTMLDivElement>(null);
 	const arrivedAt = useRef<string | null>(null);
@@ -428,6 +442,7 @@ export function ListView({
 			run={run}
 			draft={draft}
 			onDraft={setDraft}
+			focusHandoff={composerFocus}
 		/>
 	);
 	const mobileAdd = isDesktop ? undefined : addForm;

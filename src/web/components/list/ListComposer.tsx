@@ -1,5 +1,5 @@
 import { useZero } from "@rocicorp/zero/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { addCopyFor } from "@/lib/kind-copy";
 import type { ListKind } from "../../../domain/icon-map.ts";
@@ -25,9 +25,15 @@ const READ_ONLY_ID = "list-read-only";
 const REASON_ID = "list-composer-reason";
 
 // Owned by ListView: the phone layout mounts this component in a different
-// place when the list empties, fills or regroups, and the draft must outlive it.
+// place when the list empties, fills or regroups. The draft and the focus must
+// outlive that move.
 export type ComposerDraft = { text: string; kept: KeptSpan[] };
 export const EMPTY_DRAFT: ComposerDraft = { text: "", kept: [] };
+export type ComposerFocus = {
+	listId: string;
+	testId: string | undefined;
+	selection: [number, number, "forward" | "backward" | "none"] | null;
+};
 
 // The in-list add field. Tasks, projects and checklists read the quick-add
 // grammar; shopping reads only a leading amount; habits stay literal. A chip
@@ -46,6 +52,7 @@ export function ListComposer({
 	run,
 	draft,
 	onDraft,
+	focusHandoff,
 }: {
 	list: List;
 	kind: ListKind;
@@ -59,8 +66,11 @@ export function ListComposer({
 	run: (mutation: { client: Promise<unknown> }) => Promise<boolean>;
 	draft: ComposerDraft;
 	onDraft: (draft: ComposerDraft) => void;
+	/** Written by the unmounting composer, read by its replacement. */
+	focusHandoff: React.RefObject<ComposerFocus | null>;
 }) {
 	const zero = useZero<typeof schema>();
+	const rootRef = useRef<HTMLDivElement>(null);
 	const addCopy = addCopyFor(kind);
 	const { text, kept } = draft;
 	const [added, setAdded] = useState<{ list: string; id: string } | null>(null);
@@ -136,6 +146,39 @@ export function ListComposer({
 		: amount
 			? [amount.token]
 			: [];
+
+	// A move is an unmount and a mount in one commit, so the cleanup still sees
+	// the old element focused and the setup runs before anything is painted.
+	useLayoutEffect(() => {
+		const root = rootRef.current;
+		const carried = focusHandoff.current;
+		focusHandoff.current = null;
+		if (carried?.listId === list.id) {
+			const field = inputRef.current;
+			const target =
+				root?.querySelector<HTMLElement>(`[data-testid="${carried.testId}"]`) ??
+				field;
+			target?.focus();
+			if (target === field && carried.selection)
+				field?.setSelectionRange(...carried.selection);
+		}
+		return () => {
+			const active = document.activeElement;
+			if (!(active instanceof HTMLElement) || !root?.contains(active)) return;
+			focusHandoff.current = {
+				listId: list.id,
+				testId: active.dataset.testid,
+				selection:
+					active instanceof HTMLInputElement
+						? [
+								active.selectionStart ?? 0,
+								active.selectionEnd ?? 0,
+								active.selectionDirection ?? "none",
+							]
+						: null,
+			};
+		};
+	}, [list.id, inputRef, focusHandoff]);
 
 	useEffect(() => {
 		if (!added) return;
@@ -235,6 +278,7 @@ export function ListComposer({
 
 	return (
 		<div
+			ref={rootRef}
 			className={
 				isDesktop ? "mb-5 flex flex-col gap-1" : "mt-2 flex flex-col gap-1"
 			}

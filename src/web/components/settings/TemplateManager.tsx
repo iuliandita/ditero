@@ -10,6 +10,7 @@ import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
 import { queries } from "../../../zero/queries.ts";
 import type { schema, Template } from "../../../zero/schema.gen.ts";
+import { isolated } from "../../lib/bidi.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
 import { RowActions } from "../ui/row-actions.tsx";
 import { templateActions } from "./templateActions.ts";
@@ -122,9 +123,10 @@ export function TemplateManager({
 										<p>
 											{template.historicalCreatorKind === "source_claim" &&
 											template.historicalCreatorName
-												? m.template_imported_creator({
-														name: `\u2068${template.historicalCreatorName}\u2069`,
-													})
+												? isolated(
+														(name) => m.template_imported_creator({ name }),
+														template.historicalCreatorName,
+													)
 												: m.template_imported_creator_unknown()}
 										</p>
 										<p>
