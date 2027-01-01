@@ -55,7 +55,10 @@ import {
 } from "../domain/mention.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { parseMutatorInput } from "../domain/mutator-input.ts";
-import { rejectPrivateMutationId } from "../domain/private-id.ts";
+import {
+	PRIVATE_ID_PATTERN,
+	rejectPrivateMutationId,
+} from "../domain/private-id.ts";
 import { randomId } from "../domain/random-id.ts";
 import {
 	initialRRule,
@@ -167,7 +170,10 @@ async function resolveMentions(
 	const emails = parseMentionEmails(body);
 	if (handles.length === 0 && emails.length === 0) return [];
 	const members = await tx.run(
-		zql.membership.where("workspaceId", workspaceId).related("user"),
+		zql.membership
+			.where("workspaceId", workspaceId)
+			.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+			.related("user"),
 	);
 	const people: { id: string; name: string }[] = [];
 	for (const m of members) {
@@ -184,8 +190,9 @@ async function resolveMentions(
 	if (tx.location === "server" && emails.length > 0) {
 		const rows = await tx.dbTransaction.query(
 			`select u.id from "user" u join membership m on m.user_id = u.id
-			 where m.workspace_id = $1 and u.id <> $2 and lower(u.email) = any($3::text[])`,
-			[workspaceId, authorId, emails],
+			 where m.workspace_id = $1 and u.id <> $2 and lower(u.email) = any($3::text[])
+			   and m.id not like $4`,
+			[workspaceId, authorId, emails, PRIVATE_ID_PATTERN],
 		);
 		for (const row of rows) {
 			if (typeof row.id !== "string")

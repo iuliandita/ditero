@@ -5,6 +5,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import type { db } from "../db/client.ts";
 import { invite, workspace } from "../db/schema.ts";
 import { canRedeem } from "../domain/invite.ts";
+import { standardInvite } from "./invite-task-activation.ts";
 
 type InviteQueryDb = Pick<typeof db, "select">;
 
@@ -31,6 +32,7 @@ export async function emailHasRedeemableInvite(
 			and(
 				sql`lower(${invite.email}) = ${email.toLowerCase()}`,
 				eq(invite.status, "pending"),
+				standardInvite,
 				isNull(invite.claimedBy),
 				...(token === undefined ? [] : [eq(invite.token, token)]),
 				eq(workspace.kind, "shared"),

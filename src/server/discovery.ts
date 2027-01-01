@@ -3,10 +3,11 @@
 // exact-email match plus a name/email prefix search restricted to users who share
 // a workspace with the caller — never the whole instance. "private" mode:
 // exact-email matches only among co-workspace users.
-import { and, eq, ilike, inArray, ne, or } from "drizzle-orm";
+import { and, eq, ilike, inArray, ne, notLike, or } from "drizzle-orm";
 import type { AppEnv } from "../auth/membership-role.ts";
 import { db as defaultDb } from "../db/client.ts";
 import { membership, user } from "../db/schema.ts";
+import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 
 export type DiscoveryMode = "email" | "directory" | "private";
 
@@ -42,13 +43,24 @@ export async function lookupUsers(
 		const callerWorkspaces = database
 			.select({ workspaceId: membership.workspaceId })
 			.from(membership)
-			.where(eq(membership.userId, callerId));
+			.where(
+				and(
+					eq(membership.userId, callerId),
+					notLike(membership.workspaceId, PRIVATE_ID_PATTERN),
+					notLike(membership.id, PRIVATE_ID_PATTERN),
+				),
+			);
 		// Keep the database work independent of whether the address exists.
 		const members = await database
 			.selectDistinct({ ...cols, email: user.email })
 			.from(user)
 			.innerJoin(membership, eq(membership.userId, user.id))
-			.where(inArray(membership.workspaceId, callerWorkspaces));
+			.where(
+				and(
+					inArray(membership.workspaceId, callerWorkspaces),
+					notLike(membership.id, PRIVATE_ID_PATTERN),
+				),
+			);
 		return members
 			.filter((member) => member.email === q)
 			.map(({ id, name, image }) => ({ id, name, image }));
@@ -67,7 +79,13 @@ export async function lookupUsers(
 	const callerWorkspaces = await database
 		.select({ workspaceId: membership.workspaceId })
 		.from(membership)
-		.where(eq(membership.userId, callerId));
+		.where(
+			and(
+				eq(membership.userId, callerId),
+				notLike(membership.workspaceId, PRIVATE_ID_PATTERN),
+				notLike(membership.id, PRIVATE_ID_PATTERN),
+			),
+		);
 	const workspaceIds = callerWorkspaces.map((r) => r.workspaceId);
 	if (workspaceIds.length === 0) return exact;
 
@@ -78,6 +96,7 @@ export async function lookupUsers(
 		.where(
 			and(
 				inArray(membership.workspaceId, workspaceIds),
+				notLike(membership.id, PRIVATE_ID_PATTERN),
 				ne(user.id, callerId),
 				or(ilike(user.name, likePrefix(q)), ilike(user.email, likePrefix(q))),
 			),

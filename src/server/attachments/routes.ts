@@ -3,11 +3,13 @@ import { Elysia } from "elysia";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { e2eEnabled } from "../../config/e2e.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import { withLiveUserContext, withUserContext } from "../../db/user-context.ts";
 import {
 	ATTACHMENT_MIGRATION_ID_PREFIX,
 	storageKeyFor,
 } from "../../domain/attachment.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { e2eBlobSchema } from "../e2e/input.ts";
 import type { BodyResult } from "../native-auth/contracts.ts";
 import { type BlobStore, storageErrorCode } from "../storage/blob-store.ts";
@@ -220,7 +222,7 @@ async function readAttachment(
 		 thumbnail_declared_bytes, thumbnail_observed_bytes,
 		 thumbnail_ciphertext_sha256, storage_key, thumbnail_storage_key,
 		 uploaded_by, reservation_expires_at, upload_token
-		 from attachment where id = $1 ${lockingClause}`,
+		 from attachment where id = $1 and ${standardIds("id", "workspace_id", "parent_id")} ${lockingClause}`,
 		expiredOnly ? [id, lock.expiredBy] : [id],
 	);
 	const row = result.rows[0];
@@ -656,8 +658,8 @@ async function downloadResponse(
 			 ${ATTACHMENT_PARENT_PRESENT_SQL} as has_parent,
 			 exists(select 1 from membership m
 			        where m.workspace_id = a.workspace_id
-			          and m.user_id = $2) as is_member
-			 from attachment a where a.id = $1`,
+			          and m.user_id = $2 and ${standardIds("m.id")}) as is_member
+			 from attachment a where a.id = $1 and ${standardIds("a.id", "a.workspace_id", "a.parent_id")}`,
 			[id, userId],
 		);
 		return result.rows[0] ?? null;
@@ -732,6 +734,8 @@ export function attachmentRoutes(
 				);
 				if (body instanceof Response) return body;
 				if (!body) return new Response("Bad Request", { status: 400 });
+				if (isPrivateId(body.id))
+					return new Response("Not Found", { status: 404 });
 				return await withUserContext(pool, session.user.id, async (client) => {
 					const uploader = await client.query(
 						'select id from "user" where id = $1 and deleted_at is null for key share',

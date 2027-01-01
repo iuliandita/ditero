@@ -101,3 +101,37 @@ test("account deletion requires the last-key-holder acknowledgement", async ({
 		),
 	).toEqual([]);
 });
+
+for (const privateWorkspacePresent of [true, false]) {
+	test(`account deletion shows the update required by private workspaces ${privateWorkspacePresent ? "in the preview" : "at confirmation"}`, async ({
+		page,
+	}) => {
+		await signUp(page, uniqueEmail("account-delete-private-workspace"));
+		await waitWorkspaceReady(page);
+		await goToSettings(page);
+		await page.route("**/api/account/deletion-preview", (route) =>
+			route.fulfill({
+				json: {
+					lastHolderWorkspaces: [],
+					soleOwnerWorkspaces: [],
+					...(privateWorkspacePresent ? { privateWorkspacePresent } : {}),
+				},
+			}),
+		);
+		await page.route("**/api/account/delete", (route) =>
+			route.fulfill({
+				status: 409,
+				json: { code: "private-workspace-present" },
+			}),
+		);
+
+		await page.getByTestId("delete-account-open").click();
+		const dialog = page.getByTestId("delete-account-dialog");
+		const confirm = page.getByTestId("delete-account-confirm");
+		if (!privateWorkspacePresent) await confirm.click();
+		await expect(dialog.getByRole("alert")).toHaveText(
+			"Your account has a private workspace created by a newer version. Update Ditero to delete your account.",
+		);
+		await expect(confirm).toBeDisabled();
+	});
+}

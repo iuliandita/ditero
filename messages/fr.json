@@ -403,6 +403,7 @@
 	"e2e_last_holder_body": "Si tu supprimes ton compte, les fichiers chiffrés de {workspace} ne pourront plus jamais être ouverts. Si quelqu'un doit les conserver, nomme d'abord une autre personne Propriétaire.",
 	"e2e_last_holder_ack": "Je comprends que ces fichiers seront perdus.",
 	"account_delete_confirm": "Supprimer définitivement mon compte",
+	"account_delete_private_workspace": "Ton compte a un espace de travail privé créé avec une version plus récente. Mets Ditero à jour pour supprimer ton compte.",
 	"account_delete_failed": "Le compte n'a pas pu être supprimé.",
 	"account_delete_confirm_password": "Saisis ton mot de passe actuel pour supprimer définitivement ton compte.",
 	"priority_none": "Sans priorité",

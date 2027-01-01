@@ -30,6 +30,7 @@ import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 const previewSchema = z.object({
 	lastHolderWorkspaces: z.array(z.object({ id: z.string(), name: z.string() })),
 	soleOwnerWorkspaces: z.array(z.object({ id: z.string(), name: z.string() })),
+	privateWorkspacePresent: z.boolean().optional(),
 });
 
 type DeletionPreview = z.infer<typeof previewSchema>;
@@ -80,7 +81,12 @@ export function AccountDeletionPanel() {
 	}
 
 	async function deleteAccount() {
-		if (!preview || preview.soleOwnerWorkspaces.length > 0) return;
+		if (
+			!preview ||
+			preview.privateWorkspacePresent ||
+			preview.soleOwnerWorkspaces.length > 0
+		)
+			return;
 		if (preview.lastHolderWorkspaces.length > 0 && !acknowledged) return;
 		setDeleting(true);
 		setError(null);
@@ -107,6 +113,11 @@ export function AccountDeletionPanel() {
 				return;
 			}
 			if (response.status === 409) {
+				const conflict = await response.json().catch(() => undefined);
+				if (conflict?.code === "private-workspace-present") {
+					setPreview({ ...preview, privateWorkspacePresent: true });
+					return;
+				}
 				await loadPreview();
 				return;
 			}
@@ -176,6 +187,12 @@ export function AccountDeletionPanel() {
 						</p>
 					) : null}
 
+					{preview?.privateWorkspacePresent ? (
+						<p role="alert" className="text-sm text-destructive">
+							{m.account_delete_private_workspace()}
+						</p>
+					) : null}
+
 					{ownerNames.length > 0 ? (
 						<div className="rounded-lg border border-destructive/30 bg-destructive/5 p-3">
 							<p className="font-medium">{m.account_delete_owner_title()}</p>
@@ -227,6 +244,7 @@ export function AccountDeletionPanel() {
 								loading ||
 								deleting ||
 								!preview ||
+								preview.privateWorkspacePresent ||
 								ownerNames.length > 0 ||
 								(lastHolderNames.length > 0 && !acknowledged)
 							}

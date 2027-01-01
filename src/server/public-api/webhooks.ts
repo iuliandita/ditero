@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	bindWebhookTask,
@@ -53,15 +54,15 @@ async function lockScope(
 	workspaceId: string,
 ): Promise<string> {
 	const workspace = await client.query(
-		"select id from workspace where id=$1 for share",
+		`select id from workspace where id=$1 and ${standardIds("id")} for share`,
 		[workspaceId],
 	);
 	const membership = await client.query<{ role: string }>(
-		"select role from membership where user_id=$1 and workspace_id=$2 for share",
+		`select role from membership where user_id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 		[userId, workspaceId],
 	);
 	const list = await client.query(
-		"select id from list where id=$1 and workspace_id=$2 for share",
+		`select id from list where id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id", "folder_id")} for share`,
 		[listId, workspaceId],
 	);
 	if (
@@ -85,7 +86,7 @@ export async function createWebhook(
 		"write",
 		async (client, actor) => {
 			const list = await client.query<{ workspaceId: string }>(
-				`select l.workspace_id as "workspaceId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2`,
+				`select l.workspace_id as "workspaceId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[parsed.listId, actor.userId],
 			);
 			if (list.rowCount !== 1) throw notFound();
@@ -104,7 +105,7 @@ export async function createWebhook(
 				);
 			// The actor row is already locked FOR UPDATE, which serializes this count.
 			const count = await client.query<{ count: number }>(
-				"select count(*)::integer count from inbound_webhook where user_id=$1 and revoked_at is null and expires_at>statement_timestamp()",
+				`select count(*)::integer count from inbound_webhook where user_id=$1 and ${standardIds("list_id", "workspace_id")} and revoked_at is null and expires_at>statement_timestamp()`,
 				[actor.userId],
 			);
 			if (count.rows[0].count >= WEBHOOK_ACTIVE_LIMIT)
@@ -140,7 +141,7 @@ export async function listWebhooks(
 		apiResult(
 			(
 				await client.query<WebhookMetadata>(
-					`select ${fields} from inbound_webhook where user_id=$1 order by (revoked_at is null and expires_at>statement_timestamp()) desc,created_at desc,id limit 100`,
+					`select ${fields} from inbound_webhook where user_id=$1 and ${standardIds("list_id", "workspace_id")} order by (revoked_at is null and expires_at>statement_timestamp()) desc,created_at desc,id limit 100`,
 					[actor.userId],
 				)
 			).rows,
@@ -159,7 +160,7 @@ export async function revokeWebhook(
 		"write",
 		async (client, actor) => {
 			const row = await client.query(
-				"update inbound_webhook set revoked_at=coalesce(revoked_at,statement_timestamp()) where id=$1 and user_id=$2 returning id",
+				`update inbound_webhook set revoked_at=coalesce(revoked_at,statement_timestamp()) where id=$1 and user_id=$2 and ${standardIds("list_id", "workspace_id")} returning id`,
 				[id, actor.userId],
 			);
 			if (row.rowCount !== 1) throw notFound();
@@ -194,7 +195,7 @@ export async function deliverWebhook(
 			listId: string;
 			workspaceId: string;
 		}>(
-			`select id,user_id as "userId",list_id as "listId",workspace_id as "workspaceId" from inbound_webhook where secret_hash=$1 and ${activeHook}statement_timestamp()`,
+			`select id,user_id as "userId",list_id as "listId",workspace_id as "workspaceId" from inbound_webhook where secret_hash=$1 and ${standardIds("list_id", "workspace_id")} and ${activeHook}statement_timestamp()`,
 			[hash],
 		);
 		const hook = initial.rows[0];
@@ -205,7 +206,7 @@ export async function deliverWebhook(
 			[hook.userId],
 		);
 		const observed = await client.query<{ ownerId: string }>(
-			`select l.owner_id as "ownerId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and l.workspace_id=$2 and m.user_id=$3`,
+			`select l.owner_id as "ownerId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and l.workspace_id=$2 and m.user_id=$3 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 			[hook.listId, hook.workspaceId, hook.userId],
 		);
 		const ownerId = observed.rows[0]?.ownerId;
@@ -225,7 +226,7 @@ export async function deliverWebhook(
 			hook.workspaceId,
 		);
 		const locked = await client.query<{ ownerId: string }>(
-			`select owner_id as "ownerId" from list where id=$1 and workspace_id=$2`,
+			`select owner_id as "ownerId" from list where id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id", "folder_id")}`,
 			[hook.listId, hook.workspaceId],
 		);
 		if (locked.rows[0]?.ownerId !== ownerId) throw unavailable();

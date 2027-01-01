@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskRelationships,
@@ -19,6 +20,7 @@ import {
 	type CollectedEvent,
 	withEventCollector,
 } from "../notifications/events.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import {
 	taskRelationshipStateToken,
 	visibleTaskRelationships,
@@ -108,7 +110,7 @@ export async function writeApiTaskRelationships(
 		"write",
 		async (client, actor) => {
 			const authority = await client.query<{ role: string }>(
-				"select role from membership where workspace_id=$1 and user_id=$2 for share",
+				`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 				[input.workspaceId, actor.userId],
 			);
 			if (!authority.rowCount) throw notFound();
@@ -127,6 +129,7 @@ export async function writeApiTaskRelationships(
 				[actor.userId, requestId],
 			);
 			if (receipt.rowCount) {
+				rejectPrivateApiIds(receipt.rows[0]);
 				const stored = receipt.rows[0];
 				if (
 					stored.resource_kind !== "task" ||
@@ -162,7 +165,7 @@ export async function writeApiTaskRelationships(
 				if (
 					!(
 						await client.query(
-							"select id from membership where workspace_id=$1 and user_id=$2 for share",
+							`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 							[input.workspaceId, userId],
 						)
 					).rowCount
@@ -173,12 +176,23 @@ export async function writeApiTaskRelationships(
 				...new Set([...current.labelIds, ...input.labelIds]),
 			].sort()) {
 				const label = await client.query<{ workspace_id: string }>(
-					"select workspace_id from label where id=$1 for share",
+					`select workspace_id from label where id=$1 and ${standardIds("id", "workspace_id")} for share`,
 					[labelId],
 				);
 				if (!label.rowCount || label.rows[0].workspace_id !== input.workspaceId)
 					throw invalid();
 			}
+			// The native replacement can remove rows outside the filtered observation.
+			if (
+				(
+					await client.query(
+						`select 1 from task_label e join label l on l.id=e.label_id
+						 where e.task_id=$1 and not (${standardIds("e.id", "e.label_id", "l.workspace_id")}) limit 1`,
+						[taskId],
+					)
+				).rowCount
+			)
+				throw notFound();
 			await withEventCollector(events, () =>
 				relationshipDatabase(client).transaction((tx) =>
 					withZeroUserContext(tx, actor.userId, async () => {
@@ -240,11 +254,12 @@ export async function writeApiTaskRelationships(
 					'select id from "user" where id=$1 and deleted_at is null for update',
 					[userId],
 				);
-				await client.query("select id from workspace where id=$1 for share", [
-					input.workspaceId,
-				]);
 				await client.query(
-					"select id from membership where workspace_id=$1 and user_id=$2 for share",
+					`select id from workspace where id=$1 and ${standardIds("id")} for share`,
+					[input.workspaceId],
+				);
+				await client.query(
+					`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 					[input.workspaceId, userId],
 				);
 				return;
@@ -254,7 +269,7 @@ export async function writeApiTaskRelationships(
 				list_id: string;
 				workspace_id: string;
 			}>(
-				"select m.role,t.list_id,l.workspace_id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2",
+				`select m.role,t.list_id,l.workspace_id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[taskId, userId],
 			);
 			if (!visible.rowCount) return;
@@ -303,5 +318,6 @@ export async function writeApiTaskRelationships(
 				}
 			}
 		},
+		{ taskId, ...input },
 	);
 }

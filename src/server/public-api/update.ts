@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskUpdate,
@@ -13,6 +14,7 @@ import {
 	lockZeroTaskWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { readApiResource } from "./read.ts";
 import { taskStateToken, visibleTaskSnapshot } from "./task-observation.ts";
 import { type ApiActor, withPersonalAccessToken } from "./tokens.ts";
@@ -65,6 +67,7 @@ async function updateTask(
 	);
 	const current = await visibleTaskSnapshot(client, actor.userId, taskId);
 	if (receipt.rowCount) {
+		rejectPrivateApiIds(receipt.rows[0]);
 		if (
 			receipt.rows[0].resource_kind !== "task" ||
 			receipt.rows[0].task_id === null ||
@@ -80,7 +83,7 @@ async function updateTask(
 			return readApiResource(client, actor, "tasks", query, taskId);
 		}
 		const origin = await client.query<{ role: string }>(
-			"select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+			`select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 			[input.listId, actor.userId],
 		);
 		if (!origin.rowCount) throw notFound();
@@ -216,5 +219,6 @@ export async function updateApiTask(
 			}
 			authorityHeld = true;
 		},
+		{ taskId, ...input },
 	);
 }

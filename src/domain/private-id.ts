@@ -22,8 +22,11 @@ export function isPrivateId(value: unknown): boolean {
 	return typeof value === "string" && value.startsWith(PRIVATE_ID_PREFIX);
 }
 
-function isPrivateViewRef(value: string) {
-	return isPrivateId(value) || isPrivateId(value.replace(/^dashboard:/, ""));
+export function isPrivateViewRef(value: unknown) {
+	return (
+		typeof value === "string" &&
+		(isPrivateId(value) || isPrivateId(value.replace(/^dashboard:/, "")))
+	);
 }
 
 // Inspect the raw JSON so a malformed argument cannot hide an ID from the

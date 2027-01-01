@@ -10,6 +10,7 @@ import {
 	type ImportSourceSelection,
 	importTransaction,
 } from "./import-plan-store.ts";
+import { standardImportSource } from "./import-target.ts";
 
 function withoutAnchor(binding: ProviderInputBinding) {
 	if (binding.adapter !== CONTENT_ADAPTER) return binding;
@@ -40,7 +41,7 @@ export async function prepareAnchoredProviderImport(
 			const result = await client.query<{
 				input_binding: ProviderInputBinding | null;
 			}>(
-				"select input_binding from import_source where id = $1 and owner_user_id = $2",
+				`select input_binding from import_source where id = $1 and owner_user_id = $2 and ${standardImportSource("import_source.id")}`,
 				[source.id, ownerId],
 			);
 			return result.rows[0]?.input_binding ?? null;

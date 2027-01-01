@@ -403,6 +403,7 @@
 	"e2e_last_holder_body": "Dacă îți ștergi contul, fișierele criptate din {workspace} nu vor mai putea fi deschise niciodată. Dacă trebuie păstrate, setează mai întâi o altă persoană ca Proprietar.",
 	"e2e_last_holder_ack": "Înțeleg că aceste fișiere se vor pierde.",
 	"account_delete_confirm": "Șterge-mi definitiv contul",
+	"account_delete_private_workspace": "Contul tău are un spațiu de lucru privat creat cu o versiune mai nouă. Actualizează Ditero ca să îți ștergi contul.",
 	"account_delete_failed": "Contul nu a putut fi șters.",
 	"account_delete_confirm_password": "Introdu parola actuală ca să îți ștergi definitiv contul.",
 	"priority_none": "Fără prioritate",

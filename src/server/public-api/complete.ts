@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskComplete,
@@ -13,6 +14,7 @@ import {
 	lockZeroTaskWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { readApiResource } from "./read.ts";
 import { type ApiActor, withPersonalAccessToken } from "./tokens.ts";
 
@@ -55,6 +57,7 @@ async function completeTask(
 		[actor.userId, requestId],
 	);
 	if (receipt.rowCount) {
+		rejectPrivateApiIds(receipt.rows[0]);
 		if (
 			receipt.rows[0].resource_kind !== "task" ||
 			receipt.rows[0].task_id === null ||
@@ -71,7 +74,7 @@ async function completeTask(
 			if (!(error instanceof PublicApiError) || error.status !== 404)
 				throw error;
 			const visible = await client.query(
-				"select l.id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+				`select l.id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[input.listId, actor.userId],
 			);
 			if (!visible.rowCount) throw error;
@@ -94,7 +97,7 @@ async function completeTask(
 		kind: string;
 		role: string;
 	}>(
-		"select t.list_id,t.due_at,l.kind,m.role from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2",
+		`select t.list_id,t.due_at,l.kind,m.role from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[taskId, actor.userId],
 	);
 	const task = current.rows[0];
@@ -160,7 +163,7 @@ export async function completeApiTask(
 			);
 			if (receipt.rowCount) return;
 			const visible = await client.query(
-				"select t.id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2",
+				`select t.id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[taskId, userId],
 			);
 			if (!visible.rowCount) return;
@@ -201,5 +204,6 @@ export async function completeApiTask(
 			}
 			authorityHeld = true;
 		},
+		{ taskId, ...input },
 	);
 }

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { mutatorErrorCode } from "../../domain/mutator-error.ts";
 import { PublicApiError } from "../../domain/public-api.ts";
 import {
@@ -20,6 +21,7 @@ import {
 	queueEvents,
 	withEventCollector,
 } from "../notifications/events.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { readApiResource } from "./read.ts";
 import { type ApiActor, withPersonalAccessToken } from "./tokens.ts";
 
@@ -52,7 +54,7 @@ async function prelockCreateAuthority(
 		workspace_id: string;
 		owner_id: string;
 	}>(
-		"select l.id,l.workspace_id,l.owner_id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+		`select l.id,l.workspace_id,l.owner_id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[input.listId, userId],
 	);
 	const list = observed.rows[0];
@@ -74,15 +76,16 @@ async function prelockCreateAuthority(
 					: "Assignees must be active workspace members",
 			);
 	}
-	await client.query("select id from workspace where id=$1 for share", [
-		list.workspace_id,
-	]);
 	await client.query(
-		"select id from membership where workspace_id=$1 and user_id=$2 for share",
+		`select id from workspace where id=$1 and ${standardIds("id")} for share`,
+		[list.workspace_id],
+	);
+	await client.query(
+		`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 		[list.workspace_id, userId],
 	);
 	const locked = await client.query<{ workspace_id: string; owner_id: string }>(
-		"select workspace_id,owner_id from list where id=$1 for share",
+		`select workspace_id,owner_id from list where id=$1 and ${standardIds("id", "workspace_id", "folder_id")} for share`,
 		[list.id],
 	);
 	if (
@@ -107,6 +110,7 @@ export async function createApiTaskTx(
 	requestHash: string,
 	creationLocksHeld: boolean,
 ): Promise<{ taskId: string; replayed: boolean }> {
+	rejectPrivateApiIds(input);
 	await client.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [
 		JSON.stringify(["public-api-task-create", userId, requestId]),
 	]);
@@ -119,6 +123,7 @@ export async function createApiTaskTx(
 		[userId, requestId],
 	);
 	if (receipt.rowCount) {
+		rejectPrivateApiIds(receipt.rows[0]);
 		const existing = receipt.rows[0];
 		if (
 			existing.resource_kind !== "task" ||
@@ -135,7 +140,7 @@ export async function createApiTaskTx(
 	if (!creationLocksHeld)
 		throw new PublicApiError(404, "not-found", "Resource not found");
 	const visible = await client.query<{ role: string }>(
-		"select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+		`select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[input.listId, userId],
 	);
 	if (!visible.rowCount)
@@ -167,7 +172,7 @@ export async function createApiTaskTx(
 					input.listId,
 				]);
 				const last = await client.query<{ sort_key: string }>(
-					'select sort_key from task where list_id=$1 and parent_id is null order by sort_key collate "C" desc limit 1',
+					`select sort_key from task where list_id=$1 and parent_id is null and ${standardIds("id")} order by sort_key collate "C" desc limit 1`,
 					[input.listId],
 				);
 				await mutators.task.create.fn({
@@ -260,7 +265,7 @@ async function createTask(
 		if (!(error instanceof PublicApiError) || error.status !== 404) throw error;
 		// A retained receipt cannot distinguish deletion from inaccessible content.
 		const visible = await client.query(
-			"select l.id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+			`select l.id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 			[input.listId, actor.userId],
 		);
 		if (!visible.rowCount) throw error;
@@ -314,5 +319,6 @@ export async function writeApiTask(
 				requestId,
 			);
 		},
+		input,
 	);
 }

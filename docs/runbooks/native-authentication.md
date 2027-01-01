@@ -19,6 +19,9 @@ Email addresses are matched without regard to case. Invite creation accepts a
 positive integer use cap up to 32767 and a future timestamp within the supported
 date range; invalid fields return 400. Email invites default to one use. Existing
 server-side callers can explicitly pass a null cap for unlimited uses.
+Workspace invitations and managed accounts require a workspace in the standard
+namespace. A token linked to the reserved private workspace namespace is
+unavailable in preview, redemption and invitation email.
 These are browser links. The Android and desktop `ditero://task` handlers accept
 task navigation only; invitation changes do not add native scheme destinations.
 

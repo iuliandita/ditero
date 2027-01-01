@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { isPrivateId } from "../../domain/private-id.ts";
 
 // Identity readers and writers serialize independently of user_key UPDATE RLS.
 // Acquire in a separate statement before identity reads, under READ COMMITTED.
@@ -72,6 +73,7 @@ export type RotationFailure =
 	| "not-enrolled"
 	| "stale-previous-key"
 	| "unchanged-key"
+	| "private-workspace-present"
 	| "incomplete-rewraps";
 
 export type RotationResult =
@@ -115,13 +117,23 @@ export async function rotateIdentity(
 		return { ok: false, reason: "unchanged-key" };
 	}
 
-	const held = await client.query<{ id: string }>(
+	const held = await client.query<{
+		id: string;
+		workspace_id: string;
+		membership_id: string;
+	}>(
 		// user_id explicitly, not left to RLS: the policy is defence in depth and
 		// a role with BYPASSRLS -- which every test database connection is --
 		// would turn this into a read of every user's wraps.
-		"select id from membership_key where user_id = $1",
+		"select id, workspace_id, membership_id from membership_key where user_id = $1",
 		[userId],
 	);
+	if (
+		held.rows.some((row) =>
+			[row.id, row.workspace_id, row.membership_id].some(isPrivateId),
+		)
+	)
+		return { ok: false, reason: "private-workspace-present" };
 	const heldIds = new Set(held.rows.map((row) => row.id));
 	const submitted = new Set(input.rewraps.map((r) => r.membershipKeyId));
 	// Set equality both ways. Missing ids are the silent-loss case above;

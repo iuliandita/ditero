@@ -25,7 +25,9 @@ import {
 	classifyRetry,
 	MAX_ATTEMPTS,
 } from "../../domain/notification-retry.ts";
+import { hasPrivateMutationId, isPrivateId } from "../../domain/private-id.ts";
 import { pruneAckCapabilities, pruneRateBuckets } from "./capability.ts";
+import { standardOutboxScope } from "./delivery-authority.ts";
 
 type Database = NodePgDatabase<typeof tables>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -140,13 +142,43 @@ function interval(ms: number) {
  * passes on the days the planner is kind.
  */
 export function claimBatchSql(limit: number, replicaId: string) {
+	// "is true" keeps the lookup on the primary key. With statistics from an idle
+	// queue the planner prefers the status index, which reads every queued row
+	// for each candidate.
+	const lockCandidate = sql`
+		cross join lateral (
+			select o.id from notification_outbox o
+			where o.id = candidate.id and (o.status = 'queued') is true
+				and o.next_attempt_at <= now() and ${standardOutboxScope}
+			for update skip locked
+		) eligible`;
+	// Sort the first candidates with the due index before checking their scope.
+	// A tied timestamp can require a sort, but never a lookup for the whole tie.
+	// Continue past that first group only when locks or the scope left room.
 	return sql`
-		with claimed as materialized (
-			select id from notification_outbox
+		with candidates as materialized (
+			select id, next_attempt_at from notification_outbox
 			where status = 'queued' and next_attempt_at <= now()
 			order by next_attempt_at, id
-			for update skip locked
 			limit ${limit}
+		), first_claims as materialized (
+			select eligible.id from candidates candidate ${lockCandidate}
+		), claimed as materialized (
+			select id from first_claims
+			union all
+			(
+			select eligible.id from (
+				select id, next_attempt_at from notification_outbox
+				where status = 'queued' and next_attempt_at <= now()
+					and (next_attempt_at, id) > (
+						select next_attempt_at, id from candidates
+						order by next_attempt_at desc, id desc limit 1
+					)
+				order by next_attempt_at, id
+			) candidate ${lockCandidate}
+			order by candidate.next_attempt_at, candidate.id
+			limit greatest(${limit} - (select count(*) from first_claims), 0)
+			)
 		)
 		update notification_outbox o
 		set status = 'sending', claimed_at = now(), claimed_by = ${replicaId}
@@ -201,8 +233,8 @@ export async function reclaimExpired(
 ): Promise<{ reclaimed: number; abandoned: number }> {
 	const { rows } = await database.execute<{ status: string }>(sql`
 		with expired as (
-			select id from notification_outbox
-			where status = 'sending' and claimed_at < now() - ${interval(leaseMs)}
+			select o.id from notification_outbox o
+			where status = 'sending' and claimed_at < now() - ${interval(leaseMs)} and ${standardOutboxScope}
 			for update skip locked
 			limit ${batchSize}
 		),
@@ -259,9 +291,10 @@ export async function pruneTerminal(
 	const { rowCount } = await database.execute(sql`
 		delete from notification_outbox
 		where ctid in (
-			select ctid from notification_outbox
+			select o.ctid from notification_outbox o
 			where status in ('sent', 'abandoned', 'failed')
 				and created_at < now() - ${interval(retentionMs)}
+				and ${standardOutboxScope}
 			limit ${batchSize}
 		)
 	`);
@@ -316,6 +349,12 @@ export async function completeDelivery(
 ): Promise<{ applied: boolean; decision: RetryDecision }> {
 	const attemptNo = row.attempts + 1;
 	const decision = classifyRetry(result, attemptNo, Math.random());
+	if (
+		isPrivateId(row.id) ||
+		isPrivateId(row.reminderStateId) ||
+		hasPrivateMutationId(row.payload)
+	)
+		return { applied: false, decision };
 	const status =
 		decision.kind === "done"
 			? "sent"
@@ -329,13 +368,14 @@ export async function completeDelivery(
 
 	return await database.transaction(async (tx) => {
 		const { rowCount } = await tx.execute(sql`
-			update notification_outbox
+			update notification_outbox o
 			set status = ${status}::outbox_status,
 				attempts = ${decision.kind === "defer" ? row.attempts : attemptNo},
 				next_attempt_at = ${nextAttemptAt},
 				claimed_at = null,
 				claimed_by = null
 			where id = ${row.id} and claimed_by = ${replicaId} and status = 'sending'
+				and ${standardOutboxScope}
 		`);
 		if (!rowCount) {
 			console.warn(

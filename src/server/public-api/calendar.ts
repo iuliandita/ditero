@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { PublicApiError } from "../../domain/public-api.ts";
 import {
 	CALENDAR_MAX_TASK_TEXT_BYTES,
@@ -22,7 +23,7 @@ async function assertScope(
 		query.workspaceId !== null &&
 		!(
 			await client.query(
-				"select workspace_id from membership where user_id=$1 and workspace_id=$2",
+				`select workspace_id from membership where user_id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id")}`,
 				[userId, query.workspaceId],
 			)
 		).rowCount
@@ -32,7 +33,7 @@ async function assertScope(
 		query.listId !== null &&
 		!(
 			await client.query(
-				"select l.id from list l join membership m on m.workspace_id=l.workspace_id where m.user_id=$1 and l.id=$2 and ($3::text is null or l.workspace_id=$3)",
+				`select l.id from list l join membership m on m.workspace_id=l.workspace_id where m.user_id=$1 and l.id=$2 and ($3::text is null or l.workspace_id=$3) and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[userId, query.listId, query.workspaceId],
 			)
 		).rowCount
@@ -59,7 +60,7 @@ export async function readCalendarSnapshot(
   l.workspace_id as "workspaceId",coalesce(p.timezone,'UTC') timezone,statement_timestamp() stamp
   from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id and m.user_id=$1
   left join user_pref p on p.id=$1
-  where ($2::text is null or l.workspace_id=$2) and ($3::text is null or l.id=$3)
+  where ($2::text is null or l.workspace_id=$2) and ($3::text is null or l.id=$3) and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}
   order by t.id collate "C" limit $5`,
 		[
 			userId,

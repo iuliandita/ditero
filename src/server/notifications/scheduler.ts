@@ -14,6 +14,7 @@ import {
 	isNotNull,
 	isNull,
 	lte,
+	notLike,
 	or,
 	sql,
 } from "drizzle-orm";
@@ -30,11 +31,13 @@ import {
 } from "../../domain/escalation.ts";
 import { resolveEscalationPolicy } from "../../domain/escalation-policy.ts";
 import type { Locale } from "../../domain/locale.ts";
+import { PRIVATE_ID_PATTERN } from "../../domain/private-id.ts";
 import { reminderWindow } from "../../domain/reminder-window.ts";
 import { type EnqueueOptions, enqueueOutbox } from "./outbox.ts";
 import {
 	type ProducerAuthority,
 	retryProducerCandidate,
+	standardProducerTask,
 	withProducerAuthority,
 } from "./producer-authority.ts";
 import {
@@ -354,6 +357,7 @@ async function loadTasks(
 		.where(
 			and(
 				producerVisible,
+				standardProducerTask,
 				after === undefined ? undefined : gt(tables.task.id, after),
 				isNotNull(tables.task.reminderTime),
 				or(
@@ -419,9 +423,12 @@ async function createDueReminderBatch(
 		})
 		.from(tables.taskAssignee)
 		.where(
-			inArray(
-				tables.taskAssignee.taskId,
-				taskRows.map((t) => t.id),
+			and(
+				inArray(
+					tables.taskAssignee.taskId,
+					taskRows.map((t) => t.id),
+				),
+				notLike(tables.taskAssignee.id, PRIVATE_ID_PATTERN),
 			),
 		);
 	const byTask = new Map<string, string[]>();
@@ -687,6 +694,8 @@ async function loadSweepRows(
 	const waking = await base().where(
 		and(
 			producerVisible,
+			standardProducerTask,
+			notLike(tables.reminderState.id, PRIVATE_ID_PATTERN),
 			or(
 				and(
 					eq(tables.reminderState.status, "deferred"),
@@ -711,6 +720,8 @@ async function loadSweepRows(
 	const escalating = await base().where(
 		and(
 			producerVisible,
+			standardProducerTask,
+			notLike(tables.reminderState.id, PRIVATE_ID_PATTERN),
 			eq(tables.reminderState.status, "pending"),
 			isNotNull(tables.reminderState.nextAttemptAt),
 			lte(tables.reminderState.nextAttemptAt, now),

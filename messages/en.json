@@ -402,6 +402,7 @@
 	"e2e_last_holder_body": "If you delete your account, the encrypted files in {workspace} can never be opened again. Make someone else an Owner first if anyone should keep them.",
 	"e2e_last_holder_ack": "I understand these files will be lost.",
 	"account_delete_confirm": "Permanently delete my account",
+	"account_delete_private_workspace": "Your account has a private workspace created by a newer version. Update Ditero to delete your account.",
 	"account_delete_failed": "The account could not be deleted.",
 	"account_delete_confirm_password": "Enter your current password to delete your account permanently.",
 	"priority_none": "No priority",

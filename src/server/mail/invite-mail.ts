@@ -17,6 +17,7 @@ import type { InviteMailStatus } from "../../domain/invite.ts";
 import type { Locale } from "../../domain/locale.ts";
 import { mailableAddress } from "../../domain/mail-address.ts";
 import { encodeHeaderValue, headerSafe } from "../../domain/mime-header.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { invite_mail_body } from "../../paraglide/messages/invite_mail_body.js";
 import { invite_mail_subject } from "../../paraglide/messages/invite_mail_subject.js";
 import { ackBaseUrl } from "../notifications/capability.ts";
@@ -59,7 +60,8 @@ export async function sendInviteMail(
 	input: InviteMailInput,
 	deps: InviteMailDeps,
 ): Promise<InviteMailStatus> {
-	if (input.email == null) return { status: "skipped" };
+	if (isPrivateId(input.workspaceId) || input.email == null)
+		return { status: "skipped" };
 	const to = mailableAddress(input.email);
 	if (to === null) return { status: "invalid_address" };
 

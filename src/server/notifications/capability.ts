@@ -19,7 +19,9 @@ import {
 } from "../../domain/ack-complete.ts";
 import type { CompletionEventInput } from "../../domain/completion-history.ts";
 import { karmaWrite } from "../../domain/karma.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { completionEventValues } from "../../zero/task-completion-history.ts";
+import { standardProducerTask } from "./producer-authority.ts";
 import { withAckTaskActivation } from "./task-activation.ts";
 import { taskActivationClientFromDrizzle } from "./task-activation-drizzle.ts";
 
@@ -385,11 +387,12 @@ async function lockAckTask(
 	userId: string,
 	reminder: typeof tables.reminderState.$inferSelect,
 ): Promise<boolean> {
+	if (isPrivateId(reminder.id)) return false;
 	const [observed] = await tx
 		.select({ listId: tables.list.id, workspaceId: tables.list.workspaceId })
 		.from(tables.task)
 		.innerJoin(tables.list, eq(tables.task.listId, tables.list.id))
-		.where(eq(tables.task.id, reminder.taskId));
+		.where(and(eq(tables.task.id, reminder.taskId), standardProducerTask));
 	if (!observed) return false;
 	await tx.execute(sql`select id from workspace
 		where id = ${observed.workspaceId} for share`);

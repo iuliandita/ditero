@@ -765,23 +765,30 @@ if (import.meta.main) {
 	if (process.env.DITERO_BACKGROUND_JOBS !== "0") {
 		// Every replica starts one; the advisory lock elects the leader per tick.
 		// Timing is validated here so a bad interval fails at boot, not at 03:00.
+		// The scheduler filters task ancestry and reminder IDs in both scans.
 		jobs.push(startScheduler(db, pool));
 		// Reuses the scheduler's advisory-lock mechanism under a distinct key:
 		// remote object-store latency must never hold the reminder leader hostage.
+		// The attachment scan and locked row lookup both filter the stored scope.
 		jobs.push(startAttachmentSweep(pool, attachmentStore));
 		// Leader-elected like the scan: a periodic table sweep, not a
 		// request-driven event.
+		// Overdue candidates are filtered before the scan limit.
 		jobs.push(startOverdueSweep(db, pool));
+		// Prunes the refusal ledger by age. Its recorder excludes private edits.
 		jobs.push(startRefusedEditSweep(pool));
+		// Filters grant notices by membership and workspace before the retry limit.
 		jobs.push(startGrantNoticeRetry(db));
 		// Leader-elected too, under its own key: Telegram hands an update to
 		// whichever poller asks first, so a second one consumes acks away. In
 		// webhook mode it registers the listener with each bot instead of polling.
+		// Both routes redeem acknowledgements through the task scope check.
 		const telegram = startTelegramPoller(db, pool);
 		stopBackground.push(() => telegram.stop());
 		// The drain runs on every replica (claims are mediated by SKIP LOCKED).
 		// ackBaseUrl is null when no public origin is configured, which disables
 		// the ack action rather than minting a link no push client can follow.
+		// The worker filters the scope when claiming, completing and pruning rows.
 		const timing = workerTiming(process.env);
 		jobs.push(
 			startWorker(
@@ -801,6 +808,7 @@ if (import.meta.main) {
 	}
 	const relay = pushConfiguration()["fcm-relay"],
 		relayRing = channelKeyRing();
+	// Relay recovery uses only native session and registration authority.
 	if (relay && relayRing)
 		stopBackground.push(
 			startRelayRecovery(

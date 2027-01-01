@@ -1,4 +1,6 @@
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { lockIdentityShared } from "./identity-rotation.ts";
 
 const MINT_ROLES = new Set(["owner", "admin"]);
@@ -116,7 +118,7 @@ export async function workspaceRotationPlan(
 		`select w.rotation_required, m.role
 		 from workspace w
 		 join membership m on m.workspace_id = w.id and m.user_id = $2
-		 where w.id = $1`,
+		 where w.id = $1 and ${standardIds("w.id", "m.id")}`,
 		[workspaceId, userId],
 	);
 	const seat = seats.rows[0];
@@ -171,6 +173,7 @@ export async function rotateWorkspace(
 	workspaceId: string,
 	input: WorkspaceRotationInput,
 ): Promise<WorkspaceRotationResult> {
+	if (isPrivateId(workspaceId)) return { ok: false, reason: "not-found" };
 	const observed = await client.query<{ user_id: string; role: string }>(
 		"select user_id, role from membership where workspace_id = $1",
 		[workspaceId],

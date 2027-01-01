@@ -402,6 +402,7 @@
 	"e2e_last_holder_body": "Wenn du dein Konto löschst, können die verschlüsselten Dateien in {workspace} nie wieder geöffnet werden. Mache zuerst eine andere Person zum Eigentümer, wenn jemand sie behalten soll.",
 	"e2e_last_holder_ack": "Ich verstehe, dass diese Dateien verloren gehen.",
 	"account_delete_confirm": "Mein Konto dauerhaft löschen",
+	"account_delete_private_workspace": "Dein Konto hat einen privaten Arbeitsbereich, der mit einer neueren Version erstellt wurde. Aktualisiere Ditero, um dein Konto zu löschen.",
 	"account_delete_failed": "Das Konto konnte nicht gelöscht werden.",
 	"account_delete_confirm_password": "Gib dein aktuelles Passwort ein, um dein Konto endgültig zu löschen.",
 	"priority_none": "Keine Priorität",

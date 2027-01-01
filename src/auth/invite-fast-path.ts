@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../db/standard-ids.ts";
 import { withLiveUserContext, withUserContext } from "../db/user-context.ts";
 import { inviteState } from "../domain/invite.ts";
 import { queueGrantNotice } from "../server/e2e/grants.ts";
@@ -115,7 +116,7 @@ async function lockedInvite(
 	const found = await client.query<StoredInvite>(
 		`select id, workspace_id, role, email, status, expires_at, max_uses,
 		        uses, attach_task_id, attach_kind, created_at, claimed_by, created_by
-		 from invite where token = $1
+		 from invite where token = $1 and ${standardIds("id", "workspace_id", "attach_task_id")}
 		 and exists (select 1 from workspace w where w.id = invite.workspace_id and w.kind = 'shared')
 		 for update`,
 		[token],
@@ -132,7 +133,7 @@ async function discoveredInvite(
 	const found = await client.query<StoredInvite>(
 		`select id, workspace_id, role, email, status, expires_at, max_uses,
 		 uses, attach_task_id, attach_kind, created_at, claimed_by, created_by
-		 from invite where token = $1`,
+		 from invite where token = $1 and ${standardIds("id", "workspace_id", "attach_task_id")}`,
 		[token],
 	);
 	if (found.rows.length !== 1) throw new FastInviteError("not_found");
@@ -361,7 +362,7 @@ export async function grantFastInvite(
 			  and wk.version = r.requested_version and wk.active
 			 join user_key uk
 			   on uk.user_id = $3 and uk.retired_at is null and uk.state = 'ready'
-			 where i.token = $1 and i.claimed_by = $3 and i.status = 'pending'
+			 where i.token = $1 and i.claimed_by = $3 and i.status = 'pending' and ${standardIds("i.id", "i.workspace_id", "i.attach_task_id", "r.membership_id")}
 			`,
 			[input.token, input.requestId, userId],
 		);

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiFolderCreate,
@@ -18,6 +19,7 @@ import {
 	lockZeroContainerWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { visibleFolderSnapshot } from "./folder-observation.ts";
 import { type ApiActor, withPersonalAccessToken } from "./tokens.ts";
 export const folderDatabase = (client: PoolClient) =>
@@ -102,6 +104,7 @@ export function withFolderWrite(
 			);
 			if (receipt.rowCount) {
 				const stored = receipt.rows[0];
+				rejectPrivateApiIds(stored);
 				if (stored.resource_kind !== "folder" || stored.request_hash !== hash)
 					throw new PublicApiError(
 						409,
@@ -152,7 +155,7 @@ export function withFolderWrite(
 				[options.workspaceId],
 			);
 			const membership = await client.query<{ role: string }>(
-				"select role from membership where workspace_id=$1 and user_id=$2 for share",
+				`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 				[options.workspaceId, userId],
 			);
 			if (!workspace.rowCount || !membership.rowCount) return;
@@ -203,6 +206,10 @@ export function withFolderWrite(
 				}
 			}
 		},
+		{
+			workspaceId: options.workspaceId,
+			folderId: options.folderId,
+		},
 	);
 }
 export function writeApiFolder(
@@ -223,7 +230,7 @@ export function writeApiFolder(
 		async (client, actor) => {
 			const id = randomUUID();
 			const last = await client.query<{ sort_key: string }>(
-				'select sort_key from folder where workspace_id=$1 order by sort_key collate "C" desc limit 1',
+				`select sort_key from folder where workspace_id=$1 and ${standardIds("id")} order by sort_key collate "C" desc limit 1`,
 				[input.workspaceId],
 			);
 			await folderDatabase(client).transaction((tx) =>

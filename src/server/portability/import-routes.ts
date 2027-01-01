@@ -15,6 +15,7 @@ import {
 	ProviderInputError,
 } from "../../domain/portability/providers/input.ts";
 import { PortableExportValidationError } from "../../domain/portability/validate.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { AttachmentQuotaError } from "../attachments/quota.ts";
 import type { Guards } from "../guards.ts";
 import { serverErrorResponse } from "../server-error.ts";
@@ -672,6 +673,13 @@ export function importPlanRoutes(
 						)
 							throw new ImportRequestError("invalid-source", 400);
 						const mapping = mappings(raw.mappings);
+						if (
+							Object.entries(mapping.workspaces).some(
+								([source, target]) =>
+									isPrivateId(source) || isPrivateId(target),
+							)
+						)
+							throw new ImportRequestError("invalid-workspace-mapping", 403);
 						if (
 							Object.hasOwn(raw, "input") &&
 							receivedBytes > PROVIDER_REQUEST_MAX_BYTES

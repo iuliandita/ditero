@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiListDelete,
@@ -18,6 +19,8 @@ import {
 	lockZeroContainerWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
+import { assertStandardDeletionScope } from "./deletion-observation.ts";
 import { observeDeletionTasks } from "./list-deletion-observation.ts";
 import { listStateToken, visibleListSnapshot } from "./list-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
@@ -74,6 +77,7 @@ export function deleteApiList(
 		.update(canonicalApiListDelete(listId, input))
 		.digest("hex");
 	const storedSnapshot = (receipt: Receipt): ApiList => {
+		rejectPrivateApiIds(receipt);
 		if (receipt.resource_kind !== "list" || receipt.request_hash !== hash)
 			throw new PublicApiError(
 				409,
@@ -121,6 +125,7 @@ export function deleteApiList(
 				listStateToken(current.snapshot) !== input.expectedState
 			)
 				throw changed();
+			await assertStandardDeletionScope(client, "list", listId);
 			const tasks = await observeDeletionTasks(client, listId);
 			if (
 				tasks.count !== input.expectedTasksState.count ||
@@ -165,11 +170,11 @@ export function deleteApiList(
 			);
 			if (!live.rowCount) return;
 			const workspace = await client.query(
-				"select id from workspace where id=$1 for share",
+				`select id from workspace where id=$1 and ${standardIds("id")} for share`,
 				[input.workspaceId],
 			);
 			const membership = await client.query<{ role: string }>(
-				"select role from membership where workspace_id=$1 and user_id=$2 for share",
+				`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 				[input.workspaceId, userId],
 			);
 			if (!workspace.rowCount || !membership.rowCount) return;
@@ -213,5 +218,6 @@ export function deleteApiList(
 				else throw error;
 			}
 		},
+		{ listId, ...input },
 	);
 }

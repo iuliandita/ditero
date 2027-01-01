@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import { canonicalApiFolderSnapshot } from "../../domain/public-api-folder.ts";
 import { publicApiResourceSchemas } from "../../domain/public-api-resources.ts";
@@ -16,7 +17,7 @@ export async function visibleFolderSnapshot(
 	folderId: string,
 ) {
 	const result = await client.query(
-		'select f.id,f.workspace_id as "workspaceId",f.name,f.sort_key as "sortKey",m.role from folder f join membership m on m.workspace_id=f.workspace_id where f.id=$1 and m.user_id=$2',
+		`select f.id,f.workspace_id as "workspaceId",f.name,f.sort_key as "sortKey",m.role from folder f join membership m on m.workspace_id=f.workspace_id where f.id=$1 and m.user_id=$2 and ${standardIds("f.id", "f.workspace_id", "m.id")}`,
 		[folderId, userId],
 	);
 	if (!result.rowCount) return null;

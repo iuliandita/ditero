@@ -9,6 +9,7 @@ import {
 	takeRateToken,
 } from "../server/notifications/capability.ts";
 import type { InviteQuery } from "./invite-task-activation.ts";
+import { standardInvite } from "./invite-task-activation.ts";
 import { sendAuthMail } from "./mail.ts";
 
 export const INVITE_MAILBOX_TTL_MS = 15 * 60_000;
@@ -76,7 +77,13 @@ export async function sendInviteMailboxProof(
 		.from(invite)
 		.innerJoin(workspace, eq(workspace.id, invite.workspaceId))
 		.innerJoin(user, and(eq(user.id, userId), sql`${user.deletedAt} is null`))
-		.where(and(eq(invite.token, token), eq(workspace.kind, "shared")))
+		.where(
+			and(
+				eq(invite.token, token),
+				eq(workspace.kind, "shared"),
+				standardInvite,
+			),
+		)
 		.limit(1);
 	if (
 		!row?.email ||

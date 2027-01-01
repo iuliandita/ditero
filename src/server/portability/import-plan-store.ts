@@ -33,6 +33,7 @@ import {
 } from "../../domain/portability/providers/input.ts";
 import type { PortableExportV1 } from "../../domain/portability/v1.ts";
 import type { PortableExportV2 } from "../../domain/portability/v2.ts";
+import { hasPrivateMutationId, isPrivateId } from "../../domain/private-id.ts";
 import { type Role, WRITE_ROLES } from "../../domain/role.ts";
 import { acquirePortabilityConnection } from "./admission.ts";
 import {
@@ -49,6 +50,13 @@ import {
 	freezeHistoricalTargets,
 	HistoricalTargetError,
 } from "./import-history-target.ts";
+import {
+	isStandardImportJobVersion,
+	standardImportJob,
+	standardImportSource,
+	standardImportSourceMappings,
+	visibleImportJobVersion,
+} from "./import-target.ts";
 
 export type ImportSourceSelection =
 	| { mode: "new"; id: string; label: string }
@@ -253,10 +261,17 @@ const status = (row: StatusRow): ImportPlanStatus => ({
 	...row,
 	createdAt: row.createdAt.toISOString(),
 });
-async function findStatus(client: PoolClient, ownerId: string, id: string) {
+async function findStatus(
+	pool: Pool,
+	client: PoolClient,
+	ownerId: string,
+	id: string,
+) {
+	const createdTxid = await visibleImportJobVersion(pool, client, ownerId, id);
+	if (createdTxid === null) return null;
 	const rows = await client.query<StatusRow>(
-		`select ${statusProjection} from import_job j join import_source s on s.id = j.source_id where j.id = $1 and j.owner_user_id = $2`,
-		[id, ownerId],
+		`select ${statusProjection} from import_job j join import_source s on s.id = j.source_id where j.id = $1 and j.owner_user_id = $2 and j.created_txid = $3`,
+		[id, ownerId, createdTxid],
 	);
 	return rows.rows[0] ? status(rows.rows[0]) : null;
 }
@@ -363,6 +378,24 @@ export async function saveImportPlan(
 		inputBinding?: ProviderInputBinding;
 	} = {},
 ): Promise<ImportPlanStatus> {
+	if (
+		Object.entries(mappings.workspaces).some(
+			([source, target]) => isPrivateId(source) || isPrivateId(target),
+		)
+	)
+		fail("invalid-workspace-mapping", 403);
+	if (
+		Object.entries(mappings.principals).some(
+			([source, target]) => isPrivateId(source) || isPrivateId(target),
+		)
+	)
+		fail("invalid-principal-mapping", 403);
+	if (
+		isPrivateId(sourceSelection.id) ||
+		isPrivateId(input.sourceUserId) ||
+		hasPrivateMutationId(input.data)
+	)
+		fail("invalid-source", 400);
 	const binding = options.inputBinding
 		? parseProviderBinding(options.inputBinding, options)
 		: null;
@@ -466,7 +499,7 @@ export async function saveImportPlan(
 				source_user_id: string;
 				input_binding: ProviderInputBinding | null;
 			}>(
-				"select label, format, schema_version, source_user_id, input_binding from import_source where id = $1 and owner_user_id = $2",
+				`select label, format, schema_version, source_user_id, input_binding from import_source where id = $1 and owner_user_id = $2 and ${standardImportSource("import_source.id")}`,
 				[selection.id, ownerId],
 			);
 			const source = sources.rows[0];
@@ -606,7 +639,12 @@ export async function saveImportPlan(
 					);
 				}
 			}
-			const duplicate = await findStatus(client, ownerId, plan.planDigest);
+			const duplicate = await findStatus(
+				pool,
+				client,
+				ownerId,
+				plan.planDigest,
+			);
 			if (duplicate) return duplicate;
 			const serialized = JSON.stringify(plan.items);
 			const payloadBytes =
@@ -617,7 +655,7 @@ export async function saveImportPlan(
 				jobs: number;
 				bytes: string;
 			}>(
-				`select (select count(*)::int from import_source where owner_user_id = $1) as sources, count(*)::int as jobs, coalesce(sum(payload_bytes), 0)::text as bytes from import_job where owner_user_id = $1`,
+				`select (select count(*)::int from import_source where owner_user_id = $1 and ${standardImportSource("import_source.id")}) as sources, count(*)::int as jobs, coalesce(sum(payload_bytes), 0)::text as bytes from import_job where owner_user_id = $1 and ${standardImportJob("import_job")}`,
 				[ownerId],
 			);
 			const usage = quota.rows[0];
@@ -662,7 +700,7 @@ export async function saveImportPlan(
 				`insert into import_item (job_id, ordinal, collection, source_id, source_key, item_digest, target_id, disposition, payload, codes, phase, content_digest, target_precondition, dependency_proof) select $1, ordinal, collection, "sourceId", "sourceKey", "itemDigest", "targetId", disposition, payload, codes, phase, "contentDigest", "targetPrecondition", "dependencyProof" from jsonb_to_recordset($2::jsonb) as i(ordinal integer, collection text, "sourceId" text, "sourceKey" text, "itemDigest" text, "targetId" text, disposition text, payload jsonb, codes jsonb, phase text, "contentDigest" text, "targetPrecondition" jsonb, "dependencyProof" jsonb)`,
 				[plan.planDigest, serialized],
 			);
-			const saved = await findStatus(client, ownerId, plan.planDigest);
+			const saved = await findStatus(pool, client, ownerId, plan.planDigest);
 			if (!saved) throw new Error("Saved import job is missing");
 			return saved;
 		},
@@ -750,7 +788,7 @@ export async function listCompletedAttachmentImportJobs(
 				planDigest: string;
 				label: string;
 			}>(
-				`select j.owner_user_id as "ownerId",j.id as "jobId",j.source_id as "sourceId",j.document_digest as "documentDigest",j.mapping_digest as "mappingDigest",j.plan_digest as "planDigest",s.label from import_job j join import_source s on s.id=j.source_id and s.owner_user_id=j.owner_user_id join import_run r on r.job_id=j.id and r.owner_user_id=j.owner_user_id where j.owner_user_id=$1 and r.state='completed' and j.apply_supported and j.planner_version in (2,3,4,5) and j.id=j.plan_digest and ($2::text is null or j.id>$2) order by j.id limit $3`,
+				`select j.owner_user_id as "ownerId",j.id as "jobId",j.source_id as "sourceId",j.document_digest as "documentDigest",j.mapping_digest as "mappingDigest",j.plan_digest as "planDigest",s.label from import_job j join import_source s on s.id=j.source_id and s.owner_user_id=j.owner_user_id join import_run r on r.job_id=j.id and r.owner_user_id=j.owner_user_id where j.owner_user_id=$1 and r.state='completed' and j.apply_supported and j.planner_version in (2,3,4,5) and j.id=j.plan_digest and ($2::text is null or j.id>$2) and ${standardImportJob("j")} order by j.id limit $3`,
 				[ownerId, parsed.data.afterJobId ?? null, parsed.data.limit + 1],
 			);
 			const items = found.rows.slice(0, parsed.data.limit);
@@ -793,14 +831,39 @@ export async function listImportSources(
 		const sources = await client.query<
 			Omit<ImportSourceStatus, "createdAt" | "jobs"> & { createdAt: Date }
 		>(
-			`select id, label, format, schema_version as "schemaVersion", source_user_id as "sourceUserId", input_binding as "inputBinding", created_at as "createdAt" from import_source where owner_user_id = $1 order by created_at, id`,
+			`select id, label, format, schema_version as "schemaVersion", source_user_id as "sourceUserId", input_binding as "inputBinding", created_at as "createdAt" from import_source where owner_user_id = $1 and ${standardImportSourceMappings("import_source.id")} order by created_at, id`,
 			[ownerId],
 		);
+		if (!sources.rows.length) return [];
+		const candidates = await client.query<{
+			id: string;
+			source_id: string;
+			created_txid: string;
+		}>(
+			"select id, source_id, created_txid from import_job where owner_user_id=$1 and source_id=any($2::text[])",
+			[ownerId, sources.rows.map((source) => source.id)],
+		);
+		const hidden = new Set<string>();
+		for (const job of candidates.rows) {
+			if (hidden.has(job.source_id)) continue;
+			if (
+				!(await isStandardImportJobVersion(
+					pool,
+					client,
+					ownerId,
+					job.id,
+					job.created_txid,
+				))
+			)
+				hidden.add(job.source_id);
+		}
+		const visible = sources.rows.filter((source) => !hidden.has(source.id));
+		if (!visible.length) return [];
 		const jobs = await client.query<StatusRow>(
-			`select ${statusProjection} from import_job j join import_source s on s.id = j.source_id where j.owner_user_id = $1 order by j.created_at, j.id`,
-			[ownerId],
+			`select ${statusProjection} from import_job j join import_source s on s.id = j.source_id where j.owner_user_id = $1 and j.source_id=any($2::text[]) order by j.created_at, j.id`,
+			[ownerId, visible.map((source) => source.id)],
 		);
-		return sources.rows.map((source) => ({
+		return visible.map((source) => ({
 			...source,
 			createdAt: source.createdAt.toISOString(),
 			jobs: jobs.rows.filter((job) => job.sourceId === source.id).map(status),
@@ -813,7 +876,7 @@ export async function getImportPlanStatus(
 	jobId: string,
 ): Promise<ImportPlanStatus | null> {
 	return importTransaction(pool, ownerId, (client) =>
-		findStatus(client, ownerId, jobId),
+		findStatus(pool, client, ownerId, jobId),
 	);
 }
 export async function discardImportSource(
@@ -823,7 +886,7 @@ export async function discardImportSource(
 ): Promise<boolean> {
 	return importTransaction(pool, ownerId, async (client) => {
 		const source = await client.query(
-			"select id from import_source where id = $1 and owner_user_id = $2",
+			`select id from import_source where id = $1 and owner_user_id = $2 and ${standardImportSource("import_source.id")}`,
 			[sourceId, ownerId],
 		);
 		if (source.rowCount !== 1) return false;
@@ -851,7 +914,7 @@ export async function discardImportPlan(
 ): Promise<boolean> {
 	return importTransaction(pool, ownerId, async (client) => {
 		const job = await client.query<{ source_id: string }>(
-			"select source_id from import_job where id = $1 and owner_user_id = $2",
+			`select source_id from import_job where id = $1 and owner_user_id = $2 and ${standardImportJob("import_job")}`,
 			[jobId, ownerId],
 		);
 		if (!job.rows[0]) return false;

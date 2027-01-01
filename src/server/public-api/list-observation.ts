@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import { canonicalApiListSnapshot } from "../../domain/public-api-list-update.ts";
 import {
@@ -21,7 +22,7 @@ export async function visibleListSnapshot(
 	const result = await client.query(
 		`select l.id,l.workspace_id as "workspaceId",l.owner_id as "ownerId",l.title,l.kind,l.icon,
  l.folder_id as "folderId",l.sort_key as "sortKey",l.completed_display as "completedDisplay",m.role
- from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2`,
+ from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[listId, userId],
 	);
 	const row = result.rows[0];

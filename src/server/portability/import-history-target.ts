@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	freezeHistoricalImportItem,
 	type HistoricalFrozenTarget,
@@ -11,6 +12,7 @@ import type {
 	HistoricalCollection,
 	HistoricalImportItem,
 } from "../../domain/portability/import-plan-v2.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 
 export class HistoricalTargetError extends Error {
 	constructor(
@@ -81,6 +83,8 @@ export async function freezeHistoricalTargets(
 	const workspaces = new Set<string>();
 	for (const item of items) {
 		checkpoint();
+		if ([item.ledger.targetParentId, item.ledger.sourceId].some(isPrivateId))
+			throw new HistoricalTargetError("historical-parent-unavailable");
 		const key = historicalItemKey(item);
 		if (
 			keys.has(key) ||
@@ -111,7 +115,7 @@ export async function freezeHistoricalTargets(
 	for (let offset = 0; offset < taskIds.length; offset += 256) {
 		checkpoint();
 		const rows = await client.query<TaskParent>(
-			"select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) order by t.id",
+			`select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")} order by t.id`,
 			[taskIds.slice(offset, offset + 256)],
 		);
 		for (const row of rows.rows) discovered.set(row.id, row);
@@ -138,7 +142,7 @@ export async function freezeHistoricalTargets(
 			id: string;
 			workspace_id: string;
 		}>(
-			`select id, workspace_id from membership where user_id = $1 and workspace_id = any($2::text[]) and role in ('owner','admin','member') order by id collate "C" for share`,
+			`select id, workspace_id from membership where user_id = $1 and workspace_id = any($2::text[]) and ${standardIds("id", "workspace_id")} and role in ('owner','admin','member') order by id collate "C" for share`,
 			[ownerId, ids],
 		);
 		if (memberships.rowCount !== ids.length)
@@ -169,7 +173,7 @@ export async function freezeHistoricalTargets(
 		checkpoint();
 		const ids = taskIds.slice(offset, offset + 256);
 		const locked = await client.query<TaskParent>(
-			'select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) order by t.id collate "C" for share of t',
+			`select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")} order by t.id collate "C" for share of t`,
 			[ids],
 		);
 		const byId = new Map(locked.rows.map((row) => [row.id, row]));
@@ -249,6 +253,8 @@ export async function freezeHistoricalTargets(
 						item.ledger.sourceIdHash,
 					),
 				);
+				if (ledger && isPrivateId(ledger.target_id))
+					throw new HistoricalTargetError("historical-parent-unavailable");
 				const targetId =
 					ledger?.target_id ??
 					(await hashImportValue(

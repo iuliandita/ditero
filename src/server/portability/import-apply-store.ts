@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import type {
 	FrozenImportItem,
 	ImportApplyReport,
@@ -8,6 +9,7 @@ import { hashImportValue } from "../../domain/portability/import-digest.ts";
 import { CONTENT_ADAPTER } from "../../domain/portability/providers/content-common.ts";
 import { parseProviderBinding } from "../../domain/portability/providers/input.ts";
 import type { PortableJson } from "../../domain/portability/v1.ts";
+import { hasPrivateMutationId } from "../../domain/private-id.ts";
 import { type Role, WRITE_ROLES } from "../../domain/role.ts";
 import {
 	assertV4LockedDomain,
@@ -34,6 +36,7 @@ import {
 	type ImportTargetCollection,
 	taskCreatedAtPresent,
 	taskRecurrencePresent,
+	visibleImportJobVersion,
 } from "./import-target.ts";
 
 export type ImportRunStatus = {
@@ -119,9 +122,15 @@ export async function getImportRunStatus(
 	ownerId: string,
 	jobId: string,
 ): Promise<ImportRunStatus | null> {
-	return importTransaction(pool, ownerId, (client) =>
-		readRun(client, ownerId, jobId),
-	);
+	return importTransaction(pool, ownerId, async (client) => {
+		const createdTxid = await visibleImportJobVersion(
+			pool,
+			client,
+			ownerId,
+			jobId,
+		);
+		return createdTxid !== null ? readRun(client, ownerId, jobId) : null;
+	});
 }
 
 export async function applyImportBatch(
@@ -144,6 +153,7 @@ export async function applyImportBatch(
 	};
 	let authority: V4ApplyAuthority | undefined;
 	let discoveredVersion: number | undefined;
+	let createdTxid: string | null;
 	const legacyAssigneeScope = new Set([ownerId]);
 	return importTransaction(
 		pool,
@@ -160,8 +170,8 @@ export async function applyImportBatch(
 					plan_digest: string;
 					report: ImportApplyReport;
 				}>(
-					`select j.source_id, s.schema_version as source_schema_version, s.input_binding as source_binding, j.input_binding, j.planner_version, j.apply_supported, j.plan_digest, j.report from import_source s join import_job j on j.source_id = s.id where j.id = $1 and j.owner_user_id = $2 and s.owner_user_id = $2`,
-					[jobId, ownerId],
+					`select j.source_id, s.schema_version as source_schema_version, s.input_binding as source_binding, j.input_binding, j.planner_version, j.apply_supported, j.plan_digest, j.report from import_source s join import_job j on j.source_id = s.id where j.id = $1 and j.owner_user_id = $2 and s.owner_user_id = $2 and j.created_txid = $3`,
+					[jobId, ownerId, createdTxid],
 				)
 			).rows[0];
 			if (!job) fail("plan-not-found", 404);
@@ -220,6 +230,8 @@ export async function applyImportBatch(
 					[jobId, start],
 				)
 			).rows;
+			if (storedItems.some((item) => hasPrivateMutationId(item)))
+				fail("plan-not-found", 404);
 			const historical = storedItems.filter(isHistoricalItem);
 			if (historical.length && job.planner_version !== 5)
 				fail("invalid-plan-evidence");
@@ -869,7 +881,7 @@ export async function applyImportBatch(
 				);
 				const quota = (
 					await client.query<{ maps: number; pins: number; bytes: string }>(
-						`select (select count(*)::int from import_source_map where owner_user_id = $1) as maps, (select count(*)::int from import_workspace_map where owner_user_id = $1) as pins, ((select coalesce(sum(octet_length(m::text)),0) from import_source_map m where owner_user_id = $1) + (select coalesce(sum(octet_length(w::text)),0) from import_workspace_map w where owner_user_id = $1))::text as bytes`,
+						`select (select count(*)::int from import_source_map where owner_user_id = $1 and ${standardIds("source_row_id", "target_id", "target_workspace_id")}) as maps, (select count(*)::int from import_workspace_map where owner_user_id = $1 and ${standardIds("source_workspace_id", "target_workspace_id")}) as pins, ((select coalesce(sum(octet_length(m::text)),0) from import_source_map m where owner_user_id = $1 and ${standardIds("m.source_row_id", "m.target_id", "m.target_workspace_id")}) + (select coalesce(sum(octet_length(w::text)),0) from import_workspace_map w where owner_user_id = $1 and ${standardIds("w.source_workspace_id", "w.target_workspace_id")}))::text as bytes`,
 						[ownerId],
 					)
 				).rows[0];
@@ -949,11 +961,13 @@ export async function applyImportBatch(
 		deadline,
 		async (client) => {
 			// V4 must discover every authority user before the first user lock.
+			createdTxid = await visibleImportJobVersion(pool, client, ownerId, jobId);
+			if (createdTxid === null) return [];
 			discoveredVersion = (
 				await client.query<{ planner_version: number }>(
 					`select j.planner_version from import_source s join import_job j on j.source_id = s.id
-					where j.id = $1 and j.owner_user_id = $2 and s.owner_user_id = $2`,
-					[jobId, ownerId],
+					where j.id = $1 and j.owner_user_id = $2 and s.owner_user_id = $2 and j.created_txid = $3`,
+					[jobId, ownerId, createdTxid],
 				)
 			).rows[0]?.planner_version;
 			if (discoveredVersion === 3) {

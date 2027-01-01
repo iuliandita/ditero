@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	CONTENT_LIMITS,
 	exceedsContentLength,
@@ -33,6 +34,7 @@ import {
 	compactCommentSnapshot,
 	visibleCommentSnapshot,
 } from "./comment-observation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { taskStateToken, visibleTaskSnapshot } from "./task-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
 import { type QueueApiEvents, queueApiEvents } from "./write.ts";
@@ -75,7 +77,7 @@ async function mentions(
 		name: string;
 		email_match: boolean;
 	}>(
-		`select u.id,u.name,lower(u.email)=any($3::text[]) as email_match from membership m join "user" u on u.id=m.user_id where m.workspace_id=$1 and u.id<>$2 order by u.id`,
+		`select u.id,u.name,lower(u.email)=any($3::text[]) as email_match from membership m join "user" u on u.id=m.user_id where m.workspace_id=$1 and u.id<>$2 and ${standardIds("m.id", "m.workspace_id")} order by u.id`,
 		[workspaceId, authorId, emails],
 	);
 	return rows.rows
@@ -149,6 +151,7 @@ export async function writeApiComment(
 					.rows[0];
 				let replay: ReturnType<typeof apiCommentAckSchema.parse> | null = null;
 				if (receipt) {
+					rejectPrivateApiIds(receipt);
 					if (
 						receipt.resource_kind !== "comment" ||
 						receipt.request_hash !== hash ||
@@ -175,7 +178,7 @@ export async function writeApiComment(
 					);
 				const workspaceId = replay?.originalWorkspaceId ?? input.workspaceId;
 				const member = await client.query<{ role: string }>(
-					"select role from membership where workspace_id=$1 and user_id=$2 for share",
+					`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 					[workspaceId, actor.userId],
 				);
 				if (!member.rowCount) throw missing();
@@ -240,6 +243,17 @@ export async function writeApiComment(
 						throw changed();
 				}
 				const id = commentId ?? randomUUID();
+				if (
+					operation === "delete" &&
+					(
+						await client.query(
+							`select 1 from attachment where parent_kind='comment' and parent_id=$1
+							and not (${standardIds("id", "workspace_id")}) limit 1`,
+							[id],
+						)
+					).rowCount
+				)
+					throw missing();
 				await database(client).transaction((tx) =>
 					withZeroUserContext(tx, actor.userId, async () => {
 						if (operation === "create" && "body" in input)
@@ -323,11 +337,12 @@ export async function writeApiComment(
 					'select id from "user" where id=$1 and deleted_at is null for update',
 					[userId],
 				);
-				await client.query("select id from workspace where id=$1 for share", [
-					input.workspaceId,
-				]);
 				await client.query(
-					"select id from membership where workspace_id=$1 and user_id=$2 for share",
+					`select id from workspace where id=$1 and ${standardIds("id")} for share`,
+					[input.workspaceId],
+				);
+				await client.query(
+					`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 					[input.workspaceId, userId],
 				);
 			};
@@ -393,5 +408,6 @@ export async function writeApiComment(
 				throw error;
 			}
 		},
+		{ taskId, commentId, ...input },
 	);
 }

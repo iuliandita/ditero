@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskDelete,
@@ -14,7 +15,11 @@ import {
 	lockZeroTaskDeletion,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
-import { observeDeletionChildren } from "./deletion-observation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
+import {
+	assertStandardDeletionScope,
+	observeDeletionChildren,
+} from "./deletion-observation.ts";
 import { taskStateToken, visibleTaskSnapshot } from "./task-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
 
@@ -47,7 +52,7 @@ async function lockOrigin(
 	listId: string,
 ): Promise<boolean> {
 	const initial = await client.query<{ workspace_id: string }>(
-		"select l.workspace_id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and m.role <> 'viewer'",
+		`select l.workspace_id from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and m.role <> 'viewer' and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[listId, userId],
 	);
 	if (!initial.rowCount) return false;
@@ -64,15 +69,16 @@ async function lockOrigin(
 			);
 		throw error;
 	}
-	await client.query("select id from workspace where id=$1 for share", [
-		initial.rows[0].workspace_id,
-	]);
+	await client.query(
+		`select id from workspace where id=$1 and ${standardIds("id")} for share`,
+		[initial.rows[0].workspace_id],
+	);
 	const membership = await client.query<{ role: string }>(
-		"select role from membership where workspace_id=$1 and user_id=$2 for share",
+		`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 		[initial.rows[0].workspace_id, userId],
 	);
 	const list = await client.query(
-		"select id from list where id=$1 and workspace_id=$2 for share",
+		`select id from list where id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id", "folder_id")} for share`,
 		[listId, initial.rows[0].workspace_id],
 	);
 	return Boolean(
@@ -105,7 +111,7 @@ export async function deleteApiTask(
 		"write",
 		async (client, actor) => {
 			const origin = await client.query<{ role: string }>(
-				"select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2",
+				`select m.role from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 				[input.listId, actor.userId],
 			);
 			if (!origin.rowCount) throw notFound();
@@ -120,6 +126,7 @@ export async function deleteApiTask(
 			);
 			const receipt = await receiptQuery(client, actor.userId);
 			if (receipt.rowCount) {
+				rejectPrivateApiIds(receipt.rows[0]);
 				if (
 					receipt.rows[0].resource_kind !== "task" ||
 					receipt.rows[0].task_id === null ||
@@ -139,6 +146,7 @@ export async function deleteApiTask(
 					taskStateToken(current.snapshot) !== input.expectedState
 				)
 					throw changed();
+				await assertStandardDeletionScope(client, "task", taskId);
 				const children = await observeDeletionChildren(
 					client,
 					taskId,
@@ -231,5 +239,6 @@ export async function deleteApiTask(
 			}
 			authorityHeld = true;
 		},
+		{ taskId, ...input },
 	);
 }

@@ -1,3 +1,4 @@
+import { hasPrivateMutationId } from "../../domain/private-id.ts";
 import {
 	PUBLIC_API_ID,
 	PUBLIC_API_MAX_PAGE_SIZE,
@@ -21,6 +22,11 @@ export type PageQuery = {
 
 function invalid(): never {
 	throw new PublicApiError(400, "invalid-query", "Invalid query parameters");
+}
+
+export function rejectPrivateApiIds(references: unknown) {
+	if (hasPrivateMutationId(references))
+		throw new PublicApiError(404, "not-found", "Resource not found");
 }
 
 export function bearerToken(headers: Headers): string | null {

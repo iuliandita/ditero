@@ -100,14 +100,11 @@ const rotateBody = z.object({
 		.max(1000),
 });
 
-// Two failures mean "you changed nothing and may retry after re-reading", and
-// two mean "this request is wrong". Splitting them here rather than in the
-// module keeps the HTTP vocabulary out of code that has no other reason to
-// know it.
 const ROTATION_STATUS: Record<RotationFailure, number> = {
 	"not-enrolled": 409,
 	"stale-previous-key": 409,
 	"unchanged-key": 400,
+	"private-workspace-present": 409,
 	"incomplete-rewraps": 400,
 };
 
@@ -564,6 +561,8 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 					const result = await rotateIdentity(client, userId, parsed);
 					if (!result.ok) {
 						const status = ROTATION_STATUS[result.reason];
+						if (result.reason === "private-workspace-present")
+							return Response.json({ code: result.reason }, { status });
 						return new Response(status === 409 ? "Conflict" : "Bad Request", {
 							status,
 						});

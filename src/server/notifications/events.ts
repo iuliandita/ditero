@@ -25,7 +25,9 @@ import type { Pool } from "pg";
 import { overdueSweepMs } from "../../config/scheduler.ts";
 import { maxQueuedPerUser } from "../../config/worker.ts";
 import * as tables from "../../db/schema.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import type { Locale } from "../../domain/locale.ts";
+import { hasPrivateMutationId } from "../../domain/private-id.ts";
 import { instantToWallClock } from "../../domain/zoned.ts";
 import {
 	type NotificationEvent,
@@ -40,6 +42,7 @@ import {
 } from "./outbox.ts";
 import {
 	retryProducerCandidate,
+	standardProducerTask,
 	withProducerAuthority,
 } from "./producer-authority.ts";
 import {
@@ -74,6 +77,7 @@ const collector = new AsyncLocalStorage<CollectedEvent[]>();
 // ships to the client and cannot import node:async_hooks), but the store it
 // writes to is request-scoped, so concurrent requests never share a buffer.
 setEventSink((pending) => {
+	if (hasPrivateMutationId(pending.event)) return;
 	collector.getStore()?.push({ ...pending, stamp: randomUUID() });
 });
 
@@ -177,6 +181,7 @@ export async function enqueueEvents(
 	collected: CollectedEvent[],
 	options: EnqueueEventOptions = {},
 ): Promise<number> {
+	collected = collected.filter(({ event }) => !hasPrivateMutationId(event));
 	if (collected.length === 0) return 0;
 	const now = options.now ?? new Date();
 	const recipients = [...new Set(collected.map((c) => c.recipientUserId))];
@@ -246,11 +251,11 @@ export type OverdueSummary = { scanned: number; enqueued: number };
 // newer eligible work behind a 5,000-task backlog.
 const overdueBaseEligible = sql`exists (
 	select 1 from membership m
-	where m.workspace_id = ${tables.list.workspaceId}
+	where m.workspace_id = ${tables.list.workspaceId} and ${sql.raw(standardIds("m.id"))}
 		and (
-			exists (select 1 from task_assignee a where a.task_id = ${tables.task.id} and a.user_id = m.user_id)
+			exists (select 1 from task_assignee a where a.task_id = ${tables.task.id} and a.user_id = m.user_id and ${sql.raw(standardIds("a.id"))})
 			or (m.user_id = ${tables.list.ownerId} and not exists
-				(select 1 from task_assignee a where a.task_id = ${tables.task.id}))
+				(select 1 from task_assignee a where a.task_id = ${tables.task.id} and ${sql.raw(standardIds("a.id"))}))
 		)
 		and (
 			not exists (select 1 from task_notification_activation g where g.task_id = ${tables.task.id})
@@ -284,6 +289,7 @@ export async function overdueSweep(
 				.where(
 					and(
 						overdueBaseEligible,
+						standardProducerTask,
 						eq(tables.task.done, false),
 						lt(tables.task.dueAt, now),
 						gte(

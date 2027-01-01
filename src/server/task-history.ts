@@ -1,5 +1,6 @@
 import { Elysia } from "elysia";
 import type { Pool } from "pg";
+import { standardIds } from "../db/standard-ids.ts";
 import { UserContextError, withLiveUserContext } from "../db/user-context.ts";
 import { COMPLETION_HISTORY_PAGE_SIZE } from "../domain/completion-history.ts";
 import {
@@ -39,7 +40,7 @@ export async function readTaskHistory(
 		await client.query("set local statement_timeout = '5s'");
 		const scope = (
 			await client.query<{ list_id: string; workspace_id: string }>(
-				"select t.list_id,l.workspace_id from task t join list l on l.id=t.list_id where t.id=$1",
+				`select t.list_id,l.workspace_id from task t join list l on l.id=t.list_id where t.id=$1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 				[taskId],
 			)
 		).rows[0];
@@ -50,7 +51,7 @@ export async function readTaskHistory(
 			[workspaceId],
 		);
 		const member = await client.query(
-			"select id from membership where workspace_id=$1 and user_id=$2 for share",
+			`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 			[workspaceId, userId],
 		);
 		if (workspace.rowCount !== 1 || member.rowCount !== 1)
@@ -72,11 +73,11 @@ export async function readTaskHistory(
       e.action,e.origin as mechanism,null::text as origin_label,'native'::text as origin_kind,
       case when u.name is null then 'unknown' else 'native_user' end as actor_kind,left(u.name,512) as actor_name,
       e.before_due_at,e.before_due_all_day,e.habit_date,e.after_habit_status,null::timestamptz as redacted_at
-    from task_completion_event e left join "user" u on u.id=e.actor_user_id and u.deleted_at is null where e.task_id=$1
+    from task_completion_event e left join "user" u on u.id=e.actor_user_id and u.deleted_at is null where e.task_id=$1 and ${standardIds("e.id")}
     union all
     select e.id,e.occurred_at,'imported',e.action,e.origin_mechanism,e.origin_label,e.origin_kind,
       e.actor_kind,e.actor_name,e.before_due_at,e.before_due_all_day,e.habit_date,e.after_habit_status,e.provenance_redacted_at
-    from imported_completion_event e where e.task_id=$1
+    from imported_completion_event e where e.task_id=$1 and ${standardIds("e.id", "e.source_row_id", "e.actor_principal_id")}
    ) history where ($2::timestamptz is null or
      (at,source_kind collate "C",id collate "C") < ($2::timestamptz,$3::text collate "C",$4::text collate "C"))
    order by at desc,source_kind collate "C" desc,id collate "C" desc limit $5`,

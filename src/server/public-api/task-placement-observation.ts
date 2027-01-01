@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	apiTaskPlacementSnapshotSchema,
@@ -22,8 +23,8 @@ export async function visibleTaskPlacement(
 		sortKey: string;
 		parentId: string | null;
 	}>(
-		`select sort_key as "sortKey",parent_id as "parentId" from task where id=$1`,
-		[taskId],
+		`select sort_key as "sortKey",parent_id as "parentId" from task where id=$1 and list_id=$2 and ${standardIds("parent_id")}`,
+		[taskId, task.snapshot.listId],
 	);
 	if (!list || !placement.rowCount) return null;
 	return {
