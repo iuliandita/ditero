@@ -29,6 +29,7 @@ function start(provider: StoreProvider) {
 			failures.push(failure);
 			tracker.setStorageFailed();
 		},
+		onLocalDamage: () => {},
 		kvStore: provider,
 	});
 	clients.push(zero);

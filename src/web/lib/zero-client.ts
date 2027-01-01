@@ -1,3 +1,4 @@
+import { consoleLogSink, type LogSink } from "@rocicorp/logger";
 import {
 	type StorageFailureError,
 	Zero,
@@ -6,6 +7,36 @@ import {
 import { mutators } from "../../zero/mutators.ts";
 import { schema } from "../../zero/schema.gen.ts";
 import { OFFLINE_EDIT_WINDOW_MS } from "./sync-status.ts";
+
+// Zero's interval processes that only read this client's own database, as named
+// in its log context. CollectIDBDatabases also opens those of other accounts.
+const OWN_DATABASE_PROCESSES: unknown[] = [
+	"Heartbeat",
+	"ClientGC",
+	"ClientGroupGC",
+];
+// A refresh has no name in the context, only this fixed label.
+const REFRESH_FAILED = "Error during refresh from storage";
+
+// Zero reports damage through onStorageFailure only when a save finds it. Its
+// background work just logs the error, so this watches the log for it.
+function watchLocalDamage(onLocalDamage: () => void): LogSink {
+	return {
+		log(level, context, ...args) {
+			consoleLogSink.log(level, context, ...args);
+			const process = context?.bgIntervalProcess;
+			if (
+				(process === undefined
+					? args[0] === REFRESH_FAILED
+					: OWN_DATABASE_PROCESSES.includes(process)) &&
+				args.some(
+					(arg) => arg instanceof Error && arg.name === "ChunkNotFoundError",
+				)
+			)
+				onLocalDamage();
+		},
+	};
+}
 
 // Client-side context ({ id }) is passed for optimistic synced-query evaluation;
 // the server re-derives the authoritative ctx from the JWT. Let TS infer the full
@@ -18,6 +49,7 @@ export function createZeroClient({
 	cacheURL,
 	storageKey,
 	onStorageFailure,
+	onLocalDamage,
 	kvStore,
 }: {
 	userID: string;
@@ -25,6 +57,8 @@ export function createZeroClient({
 	cacheURL: string;
 	storageKey?: string;
 	onStorageFailure: (failure: StorageFailureError, inMemory: boolean) => void;
+	// Can be called again for the same damage.
+	onLocalDamage: () => void;
 	kvStore?: ZeroOptions["kvStore"];
 }) {
 	return new Zero({
@@ -37,6 +71,7 @@ export function createZeroClient({
 		context: { id: userID },
 		disconnectTimeoutMs: OFFLINE_EDIT_WINDOW_MS,
 		onStorageFailure,
+		logSink: watchLocalDamage(onLocalDamage),
 		kvStore,
 	});
 }
