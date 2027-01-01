@@ -54,6 +54,7 @@ function push({
 		provider as never,
 		"user",
 		(candidate) => candidate === "task.update" || candidate === "task.move",
+		() => false,
 	);
 	const response = handleMutateRequest({
 		dbProvider: retryMutations(refusals.provider, [0, 0, 0]),

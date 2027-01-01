@@ -3,7 +3,9 @@ import type { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { Cron } from "croner";
 import { Elysia } from "elysia";
 import type { Pool, PoolClient } from "pg";
+import { privateWorkspacePolicy } from "../config/private-workspaces.ts";
 import { UserContextError, withLiveUserContext } from "../db/user-context.ts";
+import { E2E_ACCOUNT_HEADER } from "../domain/e2e/wire.ts";
 import {
 	type ContentLimitUnit,
 	mutatorContentLimit,
@@ -11,18 +13,28 @@ import {
 } from "../domain/mutator-error.ts";
 import { hasPrivateMutationId } from "../domain/private-id.ts";
 import {
+	isPrivateTextMutator,
+	PRIVATE_TEXT_MUTATORS,
+} from "../domain/private-mutation-input.ts";
+import {
 	authoredText,
 	isKeptMutator,
 	keptArgs,
+	type PrivateRefusedEditList,
+	privateRefusal,
+	privateRefusedEditListSchema,
 	REFUSED_EDIT_LIMITS,
 	type RefusalReason,
+	type RefusedEdit,
 	type RefusedEditList,
 } from "../domain/refused-edit.ts";
 import type { schema } from "../zero/schema.gen.ts";
-import type { Guards } from "./guards.ts";
+import { lockBrowserSession } from "./e2e/private-workspaces.ts";
+import type { Guards, Session } from "./guards.ts";
 import { readJsonObject } from "./native-auth/contracts.ts";
 import { withLeaderLock } from "./notifications/scheduler.ts";
 import { isTransientDatabaseError } from "./retry-mutations.ts";
+import { apiNotFoundResponse } from "./server-error.ts";
 
 type Provider = Pick<
 	ReturnType<typeof zeroNodePg<typeof schema>>,
@@ -119,6 +131,7 @@ export function refusalRecorder(
 	provider: Provider,
 	userId: string,
 	isMutator: (name: string) => boolean,
+	canKeepPrivate: () => boolean,
 ): {
 	provider: Provider;
 	note(mutation: {
@@ -161,6 +174,18 @@ export function refusalRecorder(
 
 	return {
 		note({ clientID, id, name, args }) {
+			if (name.startsWith("private")) {
+				if (
+					!isPrivateTextMutator(name) ||
+					args.length !== 1 ||
+					!isMutator(name) ||
+					!canKeepPrivate()
+				)
+					return;
+				const kept = privateRefusal(name, args[0]);
+				if (kept) edits.set(key({ clientID, id }), { name, args: kept });
+				return;
+			}
 			const known = isMutator(name);
 			if (known && !isKeptMutator(name)) return;
 			if (hasPrivateMutationId(args, !known)) return;
@@ -201,11 +226,47 @@ type Row = {
 	created_at: Date;
 };
 
-const MINE = `from refused_edit where user_id = $1
-	and created_at > now() - interval '${REFUSED_EDIT_LIMITS.days} days'`;
+const ACTIVE_REFUSAL = `created_at > now() - interval '${REFUSED_EDIT_LIMITS.days} days'`;
+const MINE = `from refused_edit where user_id = $1 and ${ACTIVE_REFUSAL}`;
+const LEGACY = "mutator <> all($2::text[])";
+const PRIVATE = "mutator = any($2::text[])";
 
-// Rows never change, so their ids identify the whole list. `known` spares a page
-// that already has this list the text.
+async function readRefusedRows(
+	client: PoolClient,
+	userId: string,
+	known: string | null,
+	privateOnly: boolean,
+): Promise<{ etag: string; rows: Row[] | null }> {
+	const filter = privateOnly ? PRIVATE : LEGACY;
+	const values = [userId, PRIVATE_TEXT_MUTATORS];
+	// Rows never change, so their ids identify the whole list.
+	const version = await client.query<{ hash: string }>(
+		`select md5($1 || coalesce(string_agg(id, ',' order by id), '')) as hash
+		 ${MINE} and ${filter}`,
+		values,
+	);
+	const etag = `"${privateOnly ? "private-1-" : ""}${version.rows[0].hash}"`;
+	if (known === etag) return { etag, rows: null };
+	const { rows } = await client.query<Row>(
+		`select id, mutator, args, reason, limit_unit, limit_count, created_at
+		 ${MINE} and ${filter} order by created_at desc, mutation_id desc, id`,
+		values,
+	);
+	return { etag, rows };
+}
+
+function refusalDetails(row: Row): Omit<RefusedEdit, "fields" | "mutator"> {
+	return {
+		id: row.id,
+		reason: row.reason,
+		limit:
+			row.limit_unit && row.limit_count !== null
+				? { unit: row.limit_unit, count: row.limit_count }
+				: null,
+		createdAt: row.created_at.getTime(),
+	};
+}
+
 export async function listRefusedEdits(
 	pool: Pool,
 	userId: string,
@@ -213,34 +274,44 @@ export async function listRefusedEdits(
 ): Promise<{ etag: string; list: RefusedEditList | null }> {
 	return withLiveUserContext(pool, userId, async (client) => {
 		await client.query("set local statement_timeout = '5s'");
-		const version = await client.query<{ hash: string }>(
-			`select md5($1 || coalesce(string_agg(id, ',' order by id), '')) as hash ${MINE}`,
-			[userId],
-		);
-		const etag = `"${version.rows[0].hash}"`;
-		if (known === etag) return { etag, list: null };
-		const { rows } = await client.query<Row>(
-			`select id, mutator, args, reason, limit_unit, limit_count, created_at
-			 ${MINE} order by created_at desc, mutation_id desc, id`,
-			[userId],
-		);
+		const { etag, rows } = await readRefusedRows(client, userId, known, false);
 		return {
 			etag,
-			list: {
+			list: rows && {
 				owner: userId,
 				edits: rows.map((row) => ({
-					id: row.id,
+					...refusalDetails(row),
 					mutator: row.mutator,
-					reason: row.reason,
-					limit:
-						row.limit_unit && row.limit_count !== null
-							? { unit: row.limit_unit, count: row.limit_count }
-							: null,
 					fields:
 						row.args === null ? null : authoredText(row.mutator, row.args),
-					createdAt: row.created_at.getTime(),
 				})),
 			},
+		};
+	});
+}
+
+async function listPrivateRefusals(
+	pool: Pool,
+	session: Session["session"],
+	known: string | null,
+): Promise<{ etag: string; list: PrivateRefusedEditList | null }> {
+	const { userId } = session;
+	return withLiveUserContext(pool, userId, async (client) => {
+		await client.query("set local statement_timeout = '5s'");
+		await lockBrowserSession(client, session);
+		const { etag, rows } = await readRefusedRows(client, userId, known, true);
+		return {
+			etag,
+			list:
+				rows &&
+				privateRefusedEditListSchema.parse({
+					owner: userId,
+					edits: rows.map((row) => ({
+						...refusalDetails(row),
+						mutator: row.mutator,
+						recovery: row.args,
+					})),
+				}),
 		};
 	});
 }
@@ -252,8 +323,25 @@ export async function dismissRefusedEdit(
 ): Promise<boolean> {
 	return withLiveUserContext(pool, userId, async (client) => {
 		const { rowCount } = await client.query(
-			"delete from refused_edit where id = $1 and user_id = $2",
-			[id, userId],
+			`delete from refused_edit where user_id = $1 and ${LEGACY} and id = $3`,
+			[userId, PRIVATE_TEXT_MUTATORS, id],
+		);
+		return rowCount === 1;
+	});
+}
+
+async function dismissPrivateRefusal(
+	pool: Pool,
+	session: Session["session"],
+	id: string,
+): Promise<boolean> {
+	const { userId } = session;
+	return withLiveUserContext(pool, userId, async (client) => {
+		await lockBrowserSession(client, session);
+		const { rowCount } = await client.query(
+			`delete from refused_edit where user_id = $1 and ${PRIVATE}
+			 and id = $3 and ${ACTIVE_REFUSAL}`,
+			[userId, PRIVATE_TEXT_MUTATORS, id],
 		);
 		return rowCount === 1;
 	});
@@ -288,47 +376,125 @@ export function refusedEditRoutes(
 	}
 	const limited = () => refuse("rate-limited", 429, { "retry-after": "5" });
 
-	return new Elysia()
-		.get(
-			"/api/refused-edits",
-			guards.guardedGet((request, session) =>
-				respond(async () => {
-					if (!(await rateLimit(`read:${session.user.id}`, 60, 1)))
-						return limited();
-					if (new URL(request.url).search)
-						return refuse("invalid-request", 400);
-					const { etag, list } = await listRefusedEdits(
-						pool,
-						session.user.id,
-						request.headers.get("if-none-match"),
-					);
-					const headers = { ...HEADERS, etag };
-					return list
-						? Response.json(list, { headers })
-						: new Response(null, { status: 304, headers });
-				}),
-			),
+	const listResponse = ({
+		etag,
+		list,
+	}: {
+		etag: string;
+		list: RefusedEditList | PrivateRefusedEditList | null;
+	}) => {
+		const headers = { ...HEADERS, etag };
+		return list
+			? Response.json(list, { headers })
+			: new Response(null, { status: 304, headers });
+	};
+	const dismiss = async (
+		request: Request,
+		userId: string,
+		remove: (id: string) => Promise<boolean>,
+	) => {
+		// Enough to work through a full list without waiting.
+		if (!(await rateLimit(`dismiss:${userId}`, 200, 5))) return limited();
+		const body = await readJsonObject(request);
+		if (!body.ok) return refuse("invalid-request", body.status);
+		const { id } = body.value;
+		if (typeof id !== "string" || !id || id.length > 64)
+			return refuse("invalid-request", 400);
+		return Response.json({ dismissed: await remove(id) }, { headers: HEADERS });
+	};
+
+	const guardPrivate = (
+		guard: Guards["guardedGet"],
+		handler: (
+			request: Request,
+			session: Session["session"],
+		) => Promise<Response>,
+	) => {
+		const guarded = guard(async (request, { session, user }) => {
+			if (!session?.id || session.userId !== user.id)
+				return refuse("unauthorized", 401);
+			if (request.headers.get(E2E_ACCOUNT_HEADER) !== user.id)
+				return refuse("forbidden", 403);
+			return handler(request, session);
+		});
+		return (context: { request: Request }) =>
+			respond(async () => {
+				const { request } = context;
+				if (
+					request.headers.has("authorization") ||
+					!request.headers.has("cookie")
+				)
+					return refuse("unauthorized", 401);
+				const result = await guarded(context);
+				if (!(result instanceof Response))
+					throw new Error("Expected guarded response");
+				if (result.status === 401) return refuse("unauthorized", 401);
+				if (result.status === 403) return refuse("forbidden", 403);
+				return result;
+			});
+	};
+
+	const legacyList = guards.guardedGet((request, session) =>
+		respond(async () => {
+			if (!(await rateLimit(`read:${session.user.id}`, 60, 1)))
+				return limited();
+			if (new URL(request.url).search) return refuse("invalid-request", 400);
+			return listResponse(
+				await listRefusedEdits(
+					pool,
+					session.user.id,
+					request.headers.get("if-none-match"),
+				),
+			);
+		}),
+	);
+	const privateList = guardPrivate(
+		guards.guardedGet,
+		async (request, session) => {
+			if (!(await rateLimit(`read:${session.userId}`, 60, 1))) return limited();
+			return listResponse(
+				await listPrivateRefusals(
+					pool,
+					session,
+					request.headers.get("if-none-match"),
+				),
+			);
+		},
+	);
+	const privateDismiss = guardPrivate(guards.guardedPost, (request, session) =>
+		dismiss(request, session.userId, (id) =>
+			dismissPrivateRefusal(pool, session, id),
+		),
+	);
+
+	const routes = new Elysia()
+		.get("/api/refused-edits", (context) =>
+			new URL(context.request.url).search === "?private=1" &&
+			privateWorkspacePolicy().open
+				? privateList(context)
+				: legacyList(context),
 		)
 		.post(
 			"/api/refused-edits/dismiss",
 			guards.guardedPost((request, session) =>
-				respond(async () => {
-					// Enough to work through a full list without waiting.
-					if (!(await rateLimit(`dismiss:${session.user.id}`, 200, 5)))
-						return limited();
-					const body = await readJsonObject(request);
-					if (!body.ok) return refuse("invalid-request", body.status);
-					const { id } = body.value;
-					if (typeof id !== "string" || !id || id.length > 64)
-						return refuse("invalid-request", 400);
-					return Response.json(
-						{ dismissed: await dismissRefusedEdit(pool, session.user.id, id) },
-						{ headers: HEADERS },
-					);
-				}),
+				respond(() =>
+					dismiss(request, session.user.id, (id) =>
+						dismissRefusedEdit(pool, session.user.id, id),
+					),
+				),
 			),
 			{ parse: "none" },
 		);
+	if (privateWorkspacePolicy().open)
+		routes.post(
+			"/api/refused-edits/private/dismiss",
+			(context) =>
+				privateWorkspacePolicy().open
+					? privateDismiss(context)
+					: apiNotFoundResponse(),
+			{ parse: "none" },
+		);
+	return routes;
 }
 
 export async function sweepRefusedEdits(client: PoolClient): Promise<number> {

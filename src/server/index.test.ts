@@ -221,7 +221,8 @@ POST /api/personal-access-tokens
 	.split("\n");
 
 // These routes use receipt IDs in the refusal ledger. The Zero refusal recorder
-// rejects reserved mutation arguments before it saves any authored text.
+// rejects reserved mutation arguments before saving standard authored text.
+// The list's query variant returns private content only under browser authority.
 const recordedStandardEdits = [
 	"GET /api/refused-edits",
 	"POST /api/refused-edits/dismiss",
@@ -230,6 +231,7 @@ const recordedStandardEdits = [
 const guardedPrivateContentRoutes = [
 	"GET /api/e2e/private-workspaces/keys",
 	"POST /api/e2e/private-workspaces",
+	"POST /api/refused-edits/private/dismiss",
 ];
 
 test("every registered HTTP method and path has a content classification", () => {

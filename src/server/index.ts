@@ -52,11 +52,15 @@ import {
 import { e2eEnabled } from "../config/e2e.ts";
 import { mailConfig } from "../config/mail.ts";
 import { notifyAllowedPrivateCIDRs } from "../config/notify-egress.ts";
-import { verifyPrivateWorkspaceConfig } from "../config/private-workspaces.ts";
+import {
+	privateWorkspacePolicy,
+	verifyPrivateWorkspaceConfig,
+} from "../config/private-workspaces.ts";
 import { workerTiming } from "../config/worker.ts";
 import { db, pool } from "../db/client.ts";
 import { verifyRuntimeDatabaseRole } from "../db/runtime-role.ts";
 import { verifyZeroShardAccess, zeroShardSchema } from "../db/zero-shard.ts";
+import { MutatorError } from "../domain/mutator-error.ts";
 import { rejectPrivateMutationId } from "../domain/private-id.ts";
 import { channelKeyRing } from "../security/channel-config.ts";
 import { createFieldKeyRing } from "../security/field-encryption.ts";
@@ -682,6 +686,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 			zdb,
 			ctx.id,
 			(name) => getMutator(mutators, name) !== undefined,
+			() => caller.kind === "browser" && privateWorkspacePolicy().open,
 		);
 		const result = await handleMutateRequest({
 			dbProvider: retryMutations(refusals.provider),
@@ -690,8 +695,11 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 				return transact(async (tx, name, args) => {
 					const known = getMutator(mutators, name);
 					// The generic missing-mutator error echoes the submitted name.
-					if (!known) rejectPrivateMutationId(mutation.args, true);
-					else
+					if (!known) {
+						if (name.startsWith("private"))
+							throw new MutatorError("denied", "access denied");
+						rejectPrivateMutationId(mutation.args, true);
+					} else
 						assertPrivateCall(
 							PRIVATE_MUTATORS,
 							known.mutatorName,

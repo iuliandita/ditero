@@ -50,7 +50,10 @@ type Policy = () => ReturnType<typeof privateWorkspacePolicy>;
 
 class PrivateWorkspaceConflict extends Error {}
 
-async function lockBrowserSession(client: PoolClient, session: BrowserSession) {
+export async function lockBrowserSession(
+	client: PoolClient,
+	session: BrowserSession,
+) {
 	const live = await client.query(
 		"select id from session where id = $1 and user_id = $2 for update",
 		[session.id, session.userId],
