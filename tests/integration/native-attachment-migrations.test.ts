@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { escapeLiteral, Pool } from "pg";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import type { PortableExportV1 } from "../../src/domain/portability/v1.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { nativePortabilityRoutes } from "../../src/server/native-auth/portability-routes.ts";
@@ -143,7 +143,7 @@ async function actor() {
 	);
 	const adapter = (await auth.$context).internalAdapter;
 	const sessions = {
-		createSession: (userId: string) => adapter.createSession(userId, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token: string) => adapter.deleteSession(token),
 	};
 	const browser = await sessions.createSession(id);

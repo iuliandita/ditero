@@ -9,7 +9,12 @@ import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { APIError } from "better-auth";
 import type { Cron } from "croner";
 import { Elysia } from "elysia";
-import { auth, handleAuthRequest, ssoProviders } from "../auth/auth.ts";
+import {
+	auth,
+	createNativeExchangeSession,
+	handleAuthRequest,
+	ssoProviders,
+} from "../auth/auth.ts";
 import { ensurePersonalWorkspace } from "../auth/bootstrap.ts";
 import {
 	acceptInvite,
@@ -243,15 +248,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 				return result.token;
 			},
 			sessions: {
-				async createSession(userId) {
-					const context = await auth.$context;
-					const session = await context.internalAdapter.createSession(
-						userId,
-						false,
-					);
-					if (!session) throw new Error("Native session creation failed");
-					return session;
-				},
+				createSession: createNativeExchangeSession,
 				async deleteSession(token) {
 					const context = await auth.$context;
 					await context.internalAdapter.deleteSession(token);

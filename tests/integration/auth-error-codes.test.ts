@@ -123,12 +123,12 @@ describe("Better Auth error codes", () => {
 	// Not a BASE_ERROR_CODES entry -- it comes from the HTTP status -- but it is
 	// what an unauthenticated passkey or 2FA call actually returns, so the map
 	// has to carry it.
-	test("an unauthenticated privileged call answers UNAUTHORIZED", async () => {
+	test("an unauthenticated privileged call answers with a session error", async () => {
 		expect((await post("/two-factor/enable", { password: "x" })).code).toBe(
-			"UNAUTHORIZED",
+			"SESSION_REQUIRED",
 		);
 		expect((await post("/passkey/delete-passkey", { id: "x" })).code).toBe(
-			"UNAUTHORIZED",
+			"SESSION_REQUIRED",
 		);
 	});
 });

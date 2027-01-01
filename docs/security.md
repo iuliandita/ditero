@@ -75,6 +75,45 @@ Provider accounts are keyed on the provider's immutable ID (issuer plus subject 
 OpenID Connect). See
 [Sign-in providers](runbooks/sign-in-providers.md).
 
+Adding or removing a passkey, linking a provider, and unlinking a provider
+require a one-use confirmation for that action in the same live session and
+browser. Users with a password confirm it in Settings. Users without a
+password confirm the action with proof from a sign-in completed in that
+browser in the last five minutes, including any required local second factor.
+Only completed browser sign-ins issue this proof. After an upgrade, reload any
+open Settings tab before changing your sign-in methods. Existing passwordless
+sessions need a new sign-in.
+Restart any provider-link or two-factor sign-in already in progress during an
+upgrade. An expired provider link returns to Settings so it can be started again.
+
+Passkey enrollment checks the confirmation before issuing and before accepting
+the WebAuthn challenge. Browser cookies carry the confirmation only to the
+relevant auth routes, and only the hashes of their random secrets are stored.
+Provider linking spends confirmation before leaving Ditero. The callback
+uses the initiating session recorded in the sign-in flow and rechecks it
+under the same user lock used for password changes and resets.
+Under that lock, browser sign-in rechecks the verified password hash, passkey
+or linked provider before creating a session. Two-factor management rechecks the
+session it replaces, and finishing a sign-in challenge requires that the
+challenge still be valid after any concurrent password change or reset.
+
+Without a password, a recent browser sign-in also authorizes two-factor
+management. Authenticated password checks share a burst of three attempts per
+session and five per account across sessions, with one attempt replenished
+every three minutes per session and every minute per account. The confirmation
+endpoint also limits each account at one IPv4 address or IPv6 /64 to a burst of
+five password attempts with one replenished every five minutes. A correct
+password returns the attempt it reserved. These caps can still delay a
+confirmation. Another client using the same session shares its allowance, and
+several sessions can use the account allowance.
+
+The rate-limit message offers **Sign out other sessions**. From an older
+session, sign out and sign in again with your password and complete any second
+factor. Use the button if confirmations are still rate-limited. Browser
+session revocation requires a recent password sign-in in that browser, or a
+recent existing-factor sign-in for an account without a password. It leaves
+the confirmation rate limits in place.
+
 Provider callback account-existence and registration-policy refusals share a neutral
 code and omit the underlying description. Timing can still differ; allowed
 verified-email registration can reveal admission through success versus refusal.
@@ -158,6 +197,15 @@ still needs the enrolled factor or operator recovery. An operator recovers the a
 after verifying the owner out of band, by deleting the account's `two_factor` row
 and setting `two_factor_enabled` to false for the user. After a reset, review
 inbound webhooks and channel settings for anything you did not create.
+
+A routine password change requires the current password. In the same transaction
+as the update, it ends all previous browser and native sessions, revokes personal
+access tokens and calendar feed links, and clears pending account-bound sign-in
+proofs and reset links. A pending SAML link still requires its original session
+and will be refused after a change or reset. The browser making the change
+receives a new session cookie. A native device approval tied to a previous session must be started again.
+Use a password reset to also revoke passkeys and linked providers when recovering
+a potentially compromised account.
 
 Browser sync tokens must name the account that opened the replica. A refresh for
 another account leaves the original replica in the sign-in-required state and

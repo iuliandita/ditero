@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { createLocalJWKSet } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import {
 	type Sessions,
@@ -54,7 +54,7 @@ beforeAll(async () => {
 	expect(privilege.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
 	const adapter = (await auth.$context).internalAdapter;
 	sessions = {
-		createSession: (userId) => adapter.createSession(userId, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	store = new NativeGrantStore(restricted, sessions);

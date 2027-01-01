@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import { withUserContext } from "../../src/db/user-context.ts";
 import {
 	decryptChannelConfig,
@@ -94,7 +94,7 @@ beforeAll(async () => {
 	);
 	const adapter = (await auth.$context).internalAdapter;
 	sessions = {
-		createSession: (id) => adapter.createSession(id, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	grants = new NativeGrantStore(pool, sessions);

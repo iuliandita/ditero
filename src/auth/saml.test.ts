@@ -369,7 +369,7 @@ describe("resolveSamlUser", () => {
 
 	test("links to the user bound to this request only", () => {
 		expect(
-			samlLinkIntent.run({ userId: "u1" }, () =>
+			samlLinkIntent.run({ userId: "u1", sessionId: "s1" }, () =>
 				resolveSamlUser(resolved, input()),
 			),
 		).toEqual({ action: "link", userId: "u1", profile: "preserve" });

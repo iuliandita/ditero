@@ -3,7 +3,7 @@ import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, handleAuthRequest } from "../../src/auth/auth.ts";
 import { createManagedAccount } from "../../src/auth/managed-account.ts";
 import * as tables from "../../src/db/schema.ts";
 import { mutators } from "../../src/zero/mutators.ts";
@@ -161,10 +161,13 @@ test("real managed signup denies setup before the marker and cannot replace its 
 			).rows,
 		).toEqual([]);
 		expect((await counts(actor.id)).workspaces).toBe(1);
-		const signedIn = await auth.api.signInEmail({
-			body: { email: actor.email, password },
-			asResponse: true,
-		});
+		const signedIn = await handleAuthRequest(
+			new Request(`${origin}/api/auth/sign-in/email`, {
+				method: "POST",
+				headers: { origin, "content-type": "application/json" },
+				body: JSON.stringify({ email: actor.email, password }),
+			}),
+		);
 		expect(signedIn.status).toBe(200);
 		const cookie = signedIn.headers
 			.getSetCookie()

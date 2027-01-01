@@ -2,7 +2,7 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "ec9cf168c393b37738226784cf4e73d041a07f5ba070fd491452d7972f64bb5c",
+			"sourceDigest": "bc016bd9404f36ff9af0fcdc8cef63dd92cf122bac05e9107922460945434df3",
 			"docs": ["docs/security.md"],
 			"note": "Documents what sign-out, account switching and account deletion remove from the browser, and what keeping unsynced edits leaves behind."
 		},
@@ -38,8 +38,9 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "674d14631b57db7df5830e1867f3869ff66a324a06c9445b562854840f43b8b3",
-			"noImpact": "Invite creation checks addresses with the rule the client uses, which also refuses a domain label ending in a hyphen. Sign-in, sessions, invitation acceptance and stored credentials are unchanged."
+			"sourceDigest": "5fb6848f8eec2c61de057be76c73ff8745a7398c60d731fcaa3c9f5685fd01b9",
+			"docs": ["docs/runbooks/native-authentication.md"],
+			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
 		},
 		"compatibility": {
 			"sourceDigest": "1a86b607121459d04cce845f970e5477d5202af1f16e8e8fb01c82040f030130",

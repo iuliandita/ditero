@@ -17,6 +17,7 @@ const AUTH_ERROR_MESSAGES: Record<string, () => string> = {
 	INVALID_DISPLAY_NAME: m.account_name_invalid,
 	INVALID_EMAIL_OR_PASSWORD: m.auth_error_invalid_email_or_password,
 	INVALID_PASSWORD: m.auth_error_invalid_password,
+	TOO_MANY_REQUESTS: m.security_confirm_factor_rate_limit,
 	USER_ALREADY_EXISTS: m.auth_error_user_already_exists,
 	USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL:
 		m.auth_error_user_already_exists_use_another_email,
@@ -28,6 +29,7 @@ const AUTH_ERROR_MESSAGES: Record<string, () => string> = {
 	UNAUTHORIZED: m.auth_error_unauthorized,
 	SESSION_EXPIRED: m.auth_error_session_expired,
 	SESSION_NOT_FRESH: m.auth_error_session_not_fresh,
+	SIGN_IN_CONFIRMATION_REQUIRED: m.auth_error_sign_in_confirmation_required,
 	INVALID_CODE: m.auth_error_invalid_code,
 	INVALID_BACKUP_CODE: m.auth_error_invalid_backup_code,
 	INVALID_TWO_FACTOR_COOKIE: m.auth_error_invalid_two_factor_cookie,

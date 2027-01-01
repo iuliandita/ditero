@@ -14,7 +14,9 @@ import {
 	test,
 	vi,
 } from "vitest";
+import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { lookupNativeSession } from "../../src/server/native-auth/session.ts";
+import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is required");
@@ -506,7 +508,7 @@ test("a pending password sign-in cannot finish TOTP after a reset", async () => 
 	).toBe(victim.userId);
 });
 
-test("a reset removes every account-bound verification format without touching a bystander", async () => {
+test("a reset removes account-bound proofs and retains SAML link intent", async () => {
 	const victim = await seedAccount();
 	const bystander = await seedAccount();
 	const records = (userId: string) => {
@@ -534,7 +536,10 @@ test("a reset removes every account-bound verification format without touching a
 				randomUUID(),
 				JSON.stringify({ type: "authentication", userData: { id: userId } }),
 			],
-			[`ditero-saml-link:${randomUUID()}`, JSON.stringify({ userId })],
+			[
+				`ditero-factor-confirmation:${randomUUID()}`,
+				`${userId}:${randomUUID()}`,
+			],
 			[
 				`auth-state:${randomUUID()}`,
 				JSON.stringify({ link: { userId, email } }),
@@ -550,7 +555,13 @@ test("a reset removes every account-bound verification format without touching a
 			JSON.stringify({ type: "authentication", userData: { id: "" } }),
 		],
 	];
-	const inserted = [...own, ...other, ...unrelated];
+	const samlIntent = [
+		[
+			`ditero-saml-link:${randomUUID()}`,
+			JSON.stringify({ userId: victim.userId }),
+		],
+	];
+	const inserted = [...own, ...other, ...unrelated, ...samlIntent];
 	try {
 		for (const [identifier, value] of inserted)
 			await admin.query(
@@ -567,6 +578,7 @@ test("a reset removes every account-bound verification format without touching a
 		expect(await remaining(own)).toBe(own.length);
 		expect((await reset(victim.resetToken)).status).toBe(200);
 		expect(await remaining(own)).toBe(0);
+		expect(await remaining(samlIntent)).toBe(1);
 		expect(await remaining(other)).toBe(other.length);
 		expect(await remaining(unrelated)).toBe(unrelated.length);
 	} finally {
@@ -606,7 +618,7 @@ test.each([
 	undefined,
 	false,
 	true,
-])("password change retains sign-in methods and revokes account access with revokeOtherSessions=%s", async (revokeOtherSessions) => {
+])("password change rotates the initiating session and revokes credentials with revokeOtherSessions=%s", async (revokeOtherSessions) => {
 	const victim = await seedAccount();
 	const bystander = await seedAccount();
 	const deviceId = randomUUID();
@@ -639,6 +651,31 @@ test.each([
 		password: "old-password-123",
 	});
 	expect(signedIn.status).toBe(200);
+	const otherBrowser = await postAuth("/sign-in/email", {
+		email: `${victim.userId}@reset.test`,
+		password: "old-password-123",
+	});
+	expect(otherBrowser.status).toBe(200);
+	const originalSession = await auth.auth.api.getSession({
+		headers: new Headers({ cookie: cookies(signedIn) }),
+	});
+	if (!originalSession) throw new Error("Missing browser session");
+	expect(originalSession.user.id).toBe(victim.userId);
+	const createSession = vi.fn(async () => {
+		throw new Error("An ended grant tried to create a session");
+	});
+	const grants = new NativeGrantStore(runtime, {
+		createSession,
+		deleteSession: vi.fn(),
+	});
+	const verifier = randomBytes(32).toString("base64url");
+	const { grantId } = await grants.create(
+		s256Challenge(verifier),
+		"Pending device",
+	);
+	expect(
+		await grants.approve(grantId, victim.userId, originalSession.session.id),
+	).toBe("approved");
 	const response = await postAuth(
 		"/change-password",
 		{
@@ -666,7 +703,7 @@ test.each([
 			])
 		).rows,
 	).toHaveLength(0);
-	expect(await counts(victim.userId)).toEqual({
+	expect.soft(await counts(victim.userId)).toEqual({
 		sessions: 1,
 		accessTokens: 0,
 		calendarFeeds: 0,
@@ -689,16 +726,40 @@ test.each([
 	).toBe(false);
 	expect(
 		await auth.auth.api.getSession({
-			headers: new Headers({ cookie: cookies(signedIn) }),
+			headers: new Headers({ cookie: cookies(otherBrowser) }),
 		}),
 	).toBeNull();
-	expect(
-		(
+	expect
+		.soft(
 			await auth.auth.api.getSession({
-				headers: new Headers({ cookie: cookies(response) }),
-			})
-		)?.user.id,
-	).toBe(victim.userId);
+				headers: new Headers({ cookie: cookies(signedIn) }),
+			}),
+		)
+		.toBeNull();
+	const replacementCookie = cookies(response);
+	expect.soft(replacementCookie).toContain("session_token=");
+	const replacement = await auth.auth.api.getSession({
+		headers: new Headers({ cookie: replacementCookie }),
+	});
+	expect.soft(replacement?.user.id).toBe(victim.userId);
+	expect.soft(replacement?.session.id).not.toBe(originalSession.session.id);
+	await expect
+		.soft(
+			tokens.withPersonalAccessToken(
+				runtime,
+				victim.token,
+				"read",
+				async () => 1,
+			),
+		)
+		.rejects.toThrow();
+	await expect
+		.soft(feeds.downloadCalendarFeed(runtime, victim.feed))
+		.rejects.toThrow();
+	await expect(grants.exchange(grantId, verifier)).resolves.toEqual({
+		kind: "invalid",
+	});
+	expect(createSession).not.toHaveBeenCalled();
 	expect(await counts(bystander.userId)).toMatchObject({
 		sessions: 1,
 		accessTokens: 1,
@@ -708,7 +769,12 @@ test.each([
 	});
 });
 
-test("password change rolls back if credential revocation fails", async () => {
+test.each([
+	["delete", "session"],
+	["insert", "session"],
+	["update", "personal_access_token"],
+	["update", "calendar_feed"],
+])("password change rolls back when denied %s on %s", async (privilege, table) => {
 	const victim = await seedAccount();
 	const signedIn = await postAuth("/sign-in/email", {
 		email: `${victim.userId}@reset.test`,
@@ -717,7 +783,7 @@ test("password change rolls back if credential revocation fails", async () => {
 	expect(signedIn.status).toBe(200);
 	const before = await counts(victim.userId);
 	vi.spyOn(console, "error").mockImplementation(() => {});
-	await admin.query(`revoke update on calendar_feed from "${role}"`);
+	await admin.query(`revoke ${privilege} on ${table} from "${role}"`);
 	const response = await postAuth(
 		"/change-password",
 		{
@@ -727,6 +793,7 @@ test("password change rolls back if credential revocation fails", async () => {
 		cookies(signedIn),
 	);
 	expect(response.ok).toBe(false);
+	expect(cookies(response)).not.toContain("session_token=");
 	expect(await counts(victim.userId)).toEqual(before);
 	expect(await passwordMatches(victim.userId, "old-password-123")).toBe(true);
 	expect(
@@ -764,4 +831,40 @@ test("a wrong current password preserves credentials, proofs and the original se
 			})
 		)?.user.id,
 	).toBe(victim.userId);
+});
+
+test("a password change rolls back if its initiating session ends during verification", async () => {
+	const victim = await seedAccount();
+	const signedIn = await postAuth("/sign-in/email", {
+		email: `${victim.userId}@reset.test`,
+		password: "old-password-123",
+	});
+	expect(signedIn.status).toBe(200);
+	const current = await auth.auth.api.getSession({
+		headers: new Headers({ cookie: cookies(signedIn) }),
+	});
+	if (!current) throw new Error("Missing session fixture");
+	const { password } = await auth.auth.$context;
+	const verify = password.verify.bind(password);
+	const revokeDuringVerification = vi
+		.spyOn(password, "verify")
+		.mockImplementationOnce(async (input) => {
+			const valid = await verify(input);
+			await admin.query("delete from session where id=$1", [
+				current.session.id,
+			]);
+			return valid;
+		});
+	const response = await postAuth(
+		"/change-password",
+		{
+			currentPassword: "old-password-123",
+			newPassword: "changed-password-456",
+		},
+		cookies(signedIn),
+	);
+	expect(revokeDuringVerification).toHaveBeenCalledOnce();
+	expect(response.status).toBe(401);
+	expect(await counts(victim.userId)).toMatchObject({ sessions: 1 });
+	expect(await passwordMatches(victim.userId, "old-password-123")).toBe(true);
 });

@@ -11,6 +11,7 @@ import {
 	vi,
 } from "vitest";
 import * as tables from "../../src/db/schema.ts";
+import { queriesBlockedBy } from "../support/auth-locks.ts";
 import { type FixtureIdp, generateKeyPair } from "../support/saml-idp.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
@@ -298,6 +299,47 @@ describe("assertion verification", () => {
 		expect(hasSession(again)).toBe(true);
 		expect(await userCount()).toBe(1);
 		expect(await samlAccounts()).toHaveLength(1);
+	});
+
+	test("a SAML sign-in rechecks its provider account after waiting for the user lock", async () => {
+		const app = await boot("open");
+		expect(hasSession(await signedIn(app, await beginFlow(app)))).toBe(true);
+		const [account] = await samlAccounts();
+		const flow = await beginFlow(app, {
+			errorCallbackURL: "/settings/security",
+		});
+		const blocker = await admin.connect();
+		let pending: Promise<Response> | undefined;
+		try {
+			await blocker.query("begin");
+			const {
+				rows: [{ pid }],
+			} = await blocker.query("select pg_backend_pid() as pid");
+			await blocker.query('select id from "user" where id=$1 for update', [
+				account.userId,
+			]);
+			pending = signedIn(app, flow);
+			await expect
+				.poll(() => queriesBlockedBy(admin, pid), { timeout: 5000 })
+				.toEqual([
+					expect.stringMatching(/^select id from "user".*for no key update$/),
+				]);
+			expect(
+				(await blocker.query("delete from account where id=$1", [account.id]))
+					.rowCount,
+			).toBe(1);
+			await blocker.query("commit");
+			const response = await pending;
+			expect(hasSession(response)).toBe(false);
+			const target = new URL(response.headers.get("location") ?? "/", ORIGIN);
+			expect(target.pathname).toBe("/settings/security");
+			expect(target.searchParams.get("error")).toBe("SESSION_REQUIRED");
+			expect(await db.select().from(tables.session)).toHaveLength(1);
+		} finally {
+			await blocker.query("rollback");
+			blocker.release();
+			await pending;
+		}
 	});
 
 	test.each<[string, Parameters<FixtureIdp["respond"]>[1]]>([
@@ -681,19 +723,77 @@ describe("explicit linking", () => {
 			.join("; ");
 	}
 
+	async function confirmLink(app: Booted, cookie: string) {
+		const response = await app.handleAuthRequest(
+			new Request(`${ORIGIN}/api/auth/confirm-sign-in-factor`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin: ORIGIN, cookie },
+				body: JSON.stringify({ action: "link-sso", password: "pw-123456" }),
+			}),
+		);
+		expect(response.status, await response.clone().text()).toBe(200);
+		return `${cookie}; ${response.headers
+			.getSetCookie()
+			.map((line) => line.split(";", 1)[0])
+			.join("; ")}`;
+	}
+
 	test("requires a session to start", async () => {
 		const app = await boot("open");
 		const response = await startSignIn(app, { link: true });
 		expect(response.status).toBe(401);
 	});
 
+	test("requires unexpired proof from the same session to start linking", async () => {
+		const app = await boot("open");
+		const email = "proof@example.test";
+		const cookie = await passwordSession(app, email);
+		const blocked = async () => {
+			const response = await startSignIn(app, { link: true, cookie });
+			expect(response.status).toBe(403);
+			expect(await response.json()).toMatchObject({
+				code: "PASSWORD_CONFIRMATION_REQUIRED",
+			});
+		};
+		await blocked();
+		const confirmed = await confirmLink(app, cookie);
+		await blocked();
+		const other = await app.handleAuthRequest(
+			new Request(`${ORIGIN}/api/auth/sign-in/email`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin: ORIGIN },
+				body: JSON.stringify({ email, password: "pw-123456" }),
+			}),
+		);
+		const unconfirmed = await startSignIn(app, {
+			link: true,
+			cookie: other.headers
+				.getSetCookie()
+				.map((line) => line.split(";", 1)[0])
+				.join("; "),
+		});
+		expect(unconfirmed.status).toBe(403);
+		expect(await unconfirmed.json()).toMatchObject({
+			code: "PASSWORD_CONFIRMATION_REQUIRED",
+		});
+		await admin.query(
+			"update verification set expires_at=now()-interval '1 second' where identifier like 'ditero-factor-confirmation:%'",
+		);
+		const expired = await startSignIn(app, { link: true, cookie: confirmed });
+		expect(expired.status).toBe(403);
+		expect(await expired.json()).toMatchObject({
+			code: "PASSWORD_CONFIRMATION_REQUIRED",
+		});
+	});
+
 	test("links the IdP identity to the signed-in user, even with another email", async () => {
 		const app = await boot("open");
 		const cookie = await passwordSession(app, "linker@example.test");
+		const confirmed = await confirmLink(app, cookie);
 		const [me] = await db.select().from(tables.user);
 		const flow = await beginFlow(app, {
 			link: true,
-			cookie,
+			cookie: confirmed,
 			callbackURL: "/settings/security",
 		});
 		const response = await signedIn(app, flow, { email: "corp@example.test" });
@@ -709,7 +809,8 @@ describe("explicit linking", () => {
 		const app = await boot("open");
 		await signedIn(app, await beginFlow(app));
 		const cookie = await passwordSession(app, "other@example.test");
-		const flow = await beginFlow(app, { link: true, cookie });
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
 		const response = await signedIn(app, flow);
 		expect(response.headers.get("location")).toContain(
 			"account_ownership_conflict",
@@ -721,19 +822,149 @@ describe("explicit linking", () => {
 	test("a link intent works once", async () => {
 		const app = await boot("open");
 		const cookie = await passwordSession(app, "once@example.test");
-		const flow = await beginFlow(app, { link: true, cookie });
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
+		const repeated = await startSignIn(app, { link: true, cookie: confirmed });
+		expect(repeated.status).toBe(403);
+		expect(await repeated.json()).toMatchObject({
+			code: "PASSWORD_CONFIRMATION_REQUIRED",
+		});
 		const first = await signedIn(app, flow);
 		expect(hasSession(first)).toBe(true);
-		const [{ value }] = await db
-			.select({ value: count() })
-			.from(tables.verification)
-			.where(
-				eq(
-					tables.verification.identifier,
-					`ditero-saml-link:${flow.relayState}`,
-				),
+		const replay = await signedIn(app, flow);
+		expect(hasSession(replay)).toBe(false);
+		expect(await userCount()).toBe(1);
+		expect(await samlAccounts()).toHaveLength(1);
+	});
+
+	test("a link callback cannot attach a provider after the initiating session ends", async () => {
+		const app = await boot("open");
+		const cookie = await passwordSession(app, "signed-out@example.test");
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
+		await db.delete(tables.session);
+		const response = await signedIn(app, flow);
+		expect(response.headers.get("location")).toContain("error=SESSION_EXPIRED");
+		expect(hasSession(response)).toBe(false);
+		expect(await samlAccounts()).toHaveLength(0);
+	});
+	test("password change keeps a pending link from becoming a sign-in", async () => {
+		const app = await boot("open");
+		const cookie = await passwordSession(app, "changed@example.test");
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
+		const changed = await app.handleAuthRequest(
+			new Request(`${ORIGIN}/api/auth/change-password`, {
+				method: "POST",
+				headers: { "content-type": "application/json", origin: ORIGIN, cookie },
+				body: JSON.stringify({
+					currentPassword: "pw-123456",
+					newPassword: "new-password-123",
+				}),
+			}),
+		);
+		expect(changed.status, await changed.clone().text()).toBe(200);
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const denied = await signedIn(app, flow);
+			expect(denied.headers.get("location")).toContain("error=SESSION_EXPIRED");
+			expect(hasSession(denied)).toBe(false);
+		}
+		expect(await userCount()).toBe(1);
+		expect(await samlAccounts()).toEqual([]);
+	});
+
+	test("SAML linking takes the user lock before the session lock and holds both through the write", async () => {
+		const app = await boot("open");
+		const cookie = await passwordSession(app, "locked-saml@example.test");
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
+		const [initiating] = await db.select().from(tables.session);
+		const adapter = (await app.auth.$context).internalAdapter;
+		const link = adapter.linkAccount.bind(adapter);
+		const spy = vi
+			.spyOn(adapter, "linkAccount")
+			.mockImplementation(async (account) => {
+				await expect(
+					admin.query('select id from "user" where id=$1 for share nowait', [
+						initiating.userId,
+					]),
+				).rejects.toMatchObject({ code: "55P03" });
+				await expect(
+					admin.query("select id from session where id=$1 for update nowait", [
+						initiating.id,
+					]),
+				).rejects.toMatchObject({ code: "55P03" });
+				return link(account);
+			});
+		const blocker = await admin.connect();
+		let pending: Promise<Response> | undefined;
+		try {
+			await blocker.query("begin");
+			try {
+				const {
+					rows: [{ pid }],
+				} = await blocker.query("select pg_backend_pid() as pid");
+				const owner = await blocker.query(
+					'select id from "user" where id=$1 for update',
+					[initiating.userId],
+				);
+				expect(owner.rowCount).toBe(1);
+				pending = signedIn(app, flow);
+				await expect
+					.poll(() => queriesBlockedBy(admin, pid), { timeout: 5000 })
+					.toEqual([
+						expect.stringMatching(/^select id from "user".*for no key update$/),
+					]);
+				const session = await admin.query(
+					"select id from session where id=$1 for update nowait",
+					[initiating.id],
+				);
+				expect(session.rowCount).toBe(1);
+			} finally {
+				await blocker.query("rollback");
+			}
+			const response = await pending;
+			if (!response) throw new Error("Missing SAML callback");
+			expect(hasSession(response)).toBe(true);
+			expect(spy).toHaveBeenCalledOnce();
+			expect(await samlAccounts()).toHaveLength(1);
+		} finally {
+			await pending?.catch(() => undefined);
+			blocker.release();
+			spy.mockRestore();
+		}
+	});
+
+	test("a link callback checks the live session after validating the assertion", async () => {
+		const app = await boot("open");
+		const cookie = await passwordSession(
+			app,
+			"revoked-during-saml@example.test",
+		);
+		const confirmed = await confirmLink(app, cookie);
+		const flow = await beginFlow(app, { link: true, cookie: confirmed });
+		const adapter = (await app.auth.$context).internalAdapter;
+		const reserve = adapter.reserveVerificationValue.bind(adapter);
+		let revoked = 0;
+		const spy = vi
+			.spyOn(adapter, "reserveVerificationValue")
+			.mockImplementation(async (data) => {
+				const result = await reserve(data);
+				if (data.identifier.startsWith("saml-used-assertion:"))
+					revoked = (await admin.query("delete from session")).rowCount ?? 0;
+				return result;
+			});
+		try {
+			const response = await signedIn(app, flow);
+			expect(revoked).toBe(1);
+			expect(response.headers.get("location")).toContain(
+				"error=SESSION_EXPIRED",
 			);
-		expect(value).toBe(0);
+			expect(hasSession(response)).toBe(false);
+			expect(await samlAccounts()).toHaveLength(0);
+		} finally {
+			spy.mockRestore();
+		}
 	});
 });
 
@@ -773,6 +1004,14 @@ describe("browser binding", () => {
 			sent,
 		);
 		expect(hasSession(response)).toBe(true);
+		const recentSignIn = response.headers
+			.getSetCookie()
+			.find((line) =>
+				line.startsWith("__Secure-better-auth.ditero_factor_sign-in="),
+			);
+		expect(recentSignIn).toMatch(/SameSite=Strict/i);
+		expect(recentSignIn).toMatch(/; Secure(?:;|$)/i);
+		expect(recentSignIn).toMatch(/; HttpOnly(?:;|$)/i);
 	});
 
 	test("a response delivered to a different browser is refused and costs nothing", async () => {
