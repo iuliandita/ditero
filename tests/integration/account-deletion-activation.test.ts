@@ -308,6 +308,36 @@ test("account deletion blocks affected guards and retains recovery evidence", as
 	).toBe(0);
 });
 
+test("account deletion keeps a personal workspace that has another member", async () => {
+	await seed();
+	await admin.query(
+		"insert into membership (id,user_id,workspace_id,role) values ('personal-other',$1,'personal','member')",
+		[owner],
+	);
+
+	const result = await removeAccount();
+
+	expect(result.status, await result.clone().text()).toBe(200);
+	expect(
+		(
+			await admin.query(
+				'select name from "user" where id=$1 and deleted_at is not null',
+				[deletedUser],
+			)
+		).rows,
+	).toEqual([{ name: "Deleted user" }]);
+	expect(
+		(await admin.query("select name from workspace where id='personal'")).rows,
+	).toEqual([{ name: "Deleted workspace" }]);
+	expect(
+		(
+			await admin.query(
+				"select user_id from membership where workspace_id='personal'",
+			)
+		).rows,
+	).toEqual([{ user_id: owner }]);
+});
+
 test("producer authority lock wins first and account deletion waits", async () => {
 	await seed();
 	const producer = await runtime.connect();

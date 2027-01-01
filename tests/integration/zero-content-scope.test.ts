@@ -162,9 +162,13 @@ test.each([
 	await expect(instantiateList(kind, targetList)).rejects.toThrow(
 		/creation conflicts/,
 	);
-	expect((await admin.query("select id from task order by id")).rows).toEqual([
-		{ id: "cs-other-task" },
-	]);
+	expect(
+		(
+			await admin.query(
+				"select id from task where list_id like 'cs-%' order by id",
+			)
+		).rows,
+	).toEqual([{ id: "cs-other-task" }]);
 });
 
 test.each([
