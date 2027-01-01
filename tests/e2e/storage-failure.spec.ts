@@ -602,6 +602,45 @@ test("desktop: sign-out removes synced data and asks before dropping unsynced ed
 	expect(await serverHasTask(unsynced)).toBe(false);
 });
 
+test("desktop: sign-out after a reload waits for the previous page's edits to sync", async ({
+	page,
+}) => {
+	let holding = false;
+	let held: (() => void)[] = [];
+	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => {
+			const data: unknown = JSON.parse(message.toString());
+			if (holding && Array.isArray(data) && data[0] === "push")
+				held.push(() => server.send(message));
+			else server.send(message);
+		});
+	});
+	await signUp(page, uniqueEmail("sign-out-reload"));
+	await openStorageList(page);
+	holding = true;
+	const title = `Reloaded ${crypto.randomUUID()}`;
+	await addTask(page, title);
+	await expect
+		.poll(() => replicasContaining(page, title), { timeout: 20_000 })
+		.not.toEqual([]);
+	await expect.poll(() => held.length).toBeGreaterThan(0);
+	held = [];
+	await page.reload();
+	await goToSettings(page);
+	await expect.poll(() => held.length).toBeGreaterThan(0);
+	expect(await serverHasTask(title)).toBe(false);
+	await page.getByTestId("sign-out").click();
+	holding = false;
+	for (const send of held) send();
+	const dialog = page.getByTestId("sign-out-unsynced");
+	await expect(page.getByTestId("signin").or(dialog)).toBeVisible();
+	await expect(dialog).toHaveCount(0);
+	expect(await serverHasTask(title)).toBe(true);
+	await expect.poll(() => replicasContaining(page, title)).toEqual([]);
+});
+
 test("desktop: signing out closes the account's other tab and keeps its unsynced edit", async ({
 	page,
 	context,
