@@ -5,6 +5,7 @@ import {
 	type ZeroOptions,
 } from "@rocicorp/zero";
 import { mutators } from "../../zero/mutators.ts";
+import type { AuthCtx } from "../../zero/queries.ts";
 import { schema } from "../../zero/schema.gen.ts";
 import { OFFLINE_EDIT_WINDOW_MS } from "./sync-status.ts";
 
@@ -38,7 +39,7 @@ function watchLocalDamage(onLocalDamage: () => void): LogSink {
 	};
 }
 
-// Client-side context ({ id }) is passed for optimistic synced-query evaluation;
+// Client-side context is passed for optimistic synced-query evaluation;
 // the server re-derives the authoritative ctx from the JWT. Let TS infer the full
 // Zero generic from the constructor rather than restating it. userID stays the
 // canonical account ID; only a verified native scope may change Zero's storageKey.
@@ -48,6 +49,7 @@ export function createZeroClient({
 	token,
 	cacheURL,
 	storageKey,
+	privateWorkspaces,
 	onStorageFailure,
 	onLocalDamage,
 	kvStore,
@@ -56,11 +58,13 @@ export function createZeroClient({
 	token: string;
 	cacheURL: string;
 	storageKey?: string;
+	privateWorkspaces?: boolean;
 	onStorageFailure: (failure: StorageFailureError, inMemory: boolean) => void;
 	// Can be called again for the same damage.
 	onLocalDamage: () => void;
 	kvStore?: ZeroOptions["kvStore"];
 }) {
+	const context: AuthCtx = { id: userID, privateWorkspaces };
 	return new Zero({
 		cacheURL,
 		userID,
@@ -68,7 +72,7 @@ export function createZeroClient({
 		schema,
 		mutators,
 		auth: token,
-		context: { id: userID },
+		context,
 		disconnectTimeoutMs: OFFLINE_EDIT_WINDOW_MS,
 		onStorageFailure,
 		logSink: watchLocalDamage(onLocalDamage),

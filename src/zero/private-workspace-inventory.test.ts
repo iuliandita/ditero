@@ -381,6 +381,10 @@ const mutatorFields: Record<string, [string, string?]> = {
 	"privateTask.update": ["id workspaceId", `${taskText} sortKey rrule`],
 	"privateTask.move": ["id workspaceId listId", "sortKey"],
 	"privateTask.delete": ["id workspaceId"],
+	"privateTask.complete": ["id workspaceId"],
+	"privateTask.skipOccurrence": ["id workspaceId"],
+	"privateHabit.log": ["habitId workspaceId", "date"],
+	"privateHabit.unlog": ["habitId workspaceId", "date"],
 	"task.create": ["id listId parentId", `${taskText} sortKey`],
 	"task.update": [
 		"id fallbackUserId",

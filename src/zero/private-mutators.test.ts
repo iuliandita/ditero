@@ -4,10 +4,11 @@ import {
 	getMutator,
 	Zero,
 } from "@rocicorp/zero";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { ReplicacheImpl } from "../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
 import { deriveTextKey, sealText } from "../domain/e2e/text.ts";
 import { privateMutationInputs } from "../domain/private-mutation-input.ts";
-import { newPrivateId } from "../domain/private-workspace.ts";
+import { newPrivateId, privateId } from "../domain/private-workspace.ts";
 import { randomId } from "../domain/random-id.ts";
 import { DAILY_RRULE } from "../domain/recurrence.ts";
 import { PRIVATE_MUTATORS } from "../server/private-calls.ts";
@@ -55,8 +56,13 @@ const registry = defineMutators(mutators, {
 		removeSeat: defineMutator(({ tx }) =>
 			tx.mutate.membership.delete({ id: workspaceId }),
 		),
-		markDone: defineMutator<{ id: string }>(({ tx, args }) =>
-			tx.mutate.task.update({ ...args, done: true, completedAt: 12 }),
+		zone: defineMutator(({ tx }) =>
+			tx.mutate.userPref.insert({
+				id: userId,
+				timezone: "America/Los_Angeles",
+				theme: null,
+				locale: null,
+			}),
 		),
 	},
 });
@@ -224,7 +230,7 @@ test("offline lists, habits, child moves and child-first deletes work on the rep
 	});
 });
 
-test("offline updates take the last supplied value per field and refuse reopening", async () => {
+test("offline updates take the last supplied value per field", async () => {
 	const listId = newPrivateId();
 	const taskId = newPrivateId();
 	const [key, next] = await Promise.all(
@@ -277,21 +283,7 @@ test("offline updates take the last supplied value per field and refuse reopenin
 			recurrenceAnchorAt: 1234,
 			recurrenceConsumed: 0,
 		});
-		expect(
-			await zero.mutate(registry.fixture.markDone({ id: taskId })).client,
-		).toEqual(ok);
-		for (const patch of [{ done: false as const }, { dueAt: 4321 }])
-			expect(
-				await zero.mutate(
-					mutators.privateTask.update({ ...ref(taskId), ...patch }),
-				).client,
-			).toMatchObject(refused);
-		expect(await zero.run(task(taskId))).toMatchObject({
-			done: true,
-			completedAt: 12,
-			dueAt: 1234,
-		});
-		expect(await zero.pendingMutations()).toBe(7);
+		expect(await zero.pendingMutations()).toBe(6);
 	});
 });
 
@@ -345,4 +337,168 @@ test("optimistic refusal neither changes rows nor queues invalid inputs or forei
 		});
 		expect(await zero.pendingMutations()).toBe(3);
 	});
+});
+
+test("offline rebase preserves the queued month end and date-scoped Karma", async () => {
+	const queuedAt = Date.parse("2026-01-31T00:01:00Z");
+	const reconciledAt = Date.parse("2026-03-05T05:00:00Z");
+	const clock = vi.spyOn(Date, "now").mockReturnValue(queuedAt);
+	let rep: ReplicacheImpl | undefined;
+	const originalPending = ReplicacheImpl.prototype.experimentalPendingMutations;
+	const observe = vi
+		.spyOn(ReplicacheImpl.prototype, "experimentalPendingMutations")
+		.mockImplementation(function (this: ReplicacheImpl) {
+			rep = this;
+			return originalPending.call(this);
+		});
+	try {
+		await offline(async (zero) => {
+			const key = await deriveTextKey(new Uint8Array(32), workspaceId, 1);
+			expect(await zero.mutate(registry.fixture.zone()).client).toEqual(ok);
+			const addList = async (kind: "tasks" | "habits") => {
+				const id = newPrivateId();
+				expect(
+					await zero.mutate(
+						mutators.privateList.create({
+							...ref(id),
+							kind,
+							sortKey: "a0",
+							title: await sealText(kind, key, "list.title", id),
+						}),
+					).client,
+				).toEqual(ok);
+				return id;
+			};
+			const addTask = async (listId: string) => {
+				const id = newPrivateId();
+				expect(
+					await zero.mutate(
+						mutators.privateTask.create({
+							...ref(id),
+							listId,
+							priority: 3,
+							sortKey: "a0",
+							title: await sealText("Task", key, "task.title", id),
+						}),
+					).client,
+				).toEqual(ok);
+				return id;
+			};
+			const tasks = await addList("tasks");
+			const one = await addTask(tasks);
+			const recurring = await addTask(tasks);
+			const skipped = await addTask(tasks);
+			const habitId = await addTask(await addList("habits"));
+			const points = async () => (await zero.run(zql.karma.one()))?.points;
+			for (const id of [recurring, skipped])
+				expect(
+					await zero.mutate(
+						mutators.privateTask.update({
+							...ref(id),
+							rrule: "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31",
+							dueAt: queuedAt,
+							recurrenceRelative: true,
+						}),
+					).client,
+				).toEqual(ok);
+			for (let i = 0; i < 2; i++)
+				expect(
+					await zero.mutate(mutators.privateTask.complete(ref(one))).client,
+				).toEqual(ok);
+			expect(await points()).toBe(9);
+			expect(
+				await zero.mutate(
+					mutators.privateTask.update({ ...ref(one), priority: 0 }),
+				).client,
+			).toEqual(ok);
+			expect(
+				await zero.mutate(
+					mutators.privateTask.update({ ...ref(one), done: false }),
+				).client,
+			).toEqual(ok);
+			expect(await points()).toBe(0);
+			expect(
+				await zero.mutate(mutators.privateTask.complete(ref(recurring))).client,
+			).toEqual(ok);
+			expect(
+				await zero.mutate(mutators.privateTask.skipOccurrence(ref(skipped)))
+					.client,
+			).toEqual(ok);
+			const occurrence = {
+				workspaceId,
+				keyVersion: 1,
+				habitId,
+				date: "2026-01-30",
+			};
+			expect(
+				await zero.mutate(
+					mutators.privateHabit.log({ ...occurrence, status: "done" }),
+				).client,
+			).toEqual(ok);
+			expect(await points()).toBe(16);
+			expect(
+				await zero.mutate(
+					mutators.privateTask.update({ ...ref(habitId), priority: 0 }),
+				).client,
+			).toEqual(ok);
+			expect(
+				await zero.mutate(mutators.privateHabit.unlog(occurrence)).client,
+			).toEqual(ok);
+			expect(
+				await zero.mutate(
+					mutators.privateHabit.log({
+						...occurrence,
+						date: "2026-01-31",
+						status: "done",
+					}),
+				).client,
+			).toEqual(ok);
+
+			const assertState = async () => {
+				const dueAt = Date.parse("2026-02-28T00:01:00Z");
+				for (const id of [recurring, skipped])
+					expect(await zero.run(task(id))).toMatchObject({
+						dueAt,
+						recurrenceConsumed: 1,
+						done: false,
+					});
+				expect(await zero.run(task(one))).toMatchObject({
+					done: false,
+					completedAt: null,
+				});
+				expect(await points()).toBe(12);
+				const events = await zero.run(
+					zql.karmaEvent.orderBy("date", "asc").orderBy("delta", "asc"),
+				);
+				expect(events.map(({ date, delta }) => [date, delta])).toEqual([
+					["2026-01-30", -7],
+					["2026-01-30", 7],
+					["2026-01-30", 9],
+					["2026-01-31", 3],
+				]);
+				expect(events.every(({ id }) => privateId(id))).toBe(true);
+				const logs = await zero.run(zql.habitLog);
+				expect(logs).toMatchObject([{ date: "2026-01-31", karmaDelta: 3 }]);
+				expect(privateId(logs[0].id)).toBe(true);
+			};
+			await assertState();
+			const pending = await zero.pendingMutations();
+			if (!rep) throw new Error("Missing replica for rebase");
+			clock.mockReturnValue(reconciledAt);
+			await rep.poke({
+				baseCookie: null,
+				pullResponse: { cookie: "1", lastMutationIDChanges: {}, patch: [] },
+			});
+			expect(await zero.pendingMutations()).toBe(pending);
+			await assertState();
+			expect(
+				await zero.mutate(mutators.privateTask.delete(ref(habitId))).client,
+			).toEqual(ok);
+			expect(await zero.run(zql.habitLog)).toEqual([]);
+			expect(await points()).toBe(12);
+		});
+	} finally {
+		observe.mockRestore();
+		clock.mockRestore();
+	}
 });

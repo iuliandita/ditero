@@ -16,6 +16,7 @@ export async function fetchPublicConfig(): Promise<PublicConfig> {
 	if (!body.zeroURL) throw new Error("config carried no zeroURL");
 	return {
 		zeroURL: body.zeroURL,
+		...(body.privateWorkspaces === true ? { privateWorkspaces: true } : {}),
 		socialProviders: Array.isArray(body.socialProviders)
 			? body.socialProviders.filter((provider) => typeof provider === "string")
 			: [],

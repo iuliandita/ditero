@@ -64,10 +64,21 @@ const privateRule = z
 const sealed = (field: SealedTextField) =>
 	z.string().max(maxSealedTextLength(field));
 
-const reference = {
+const scope = {
 	workspaceId: privateContentId,
-	id: privateContentId,
 	keyVersion: privateKeyVersion,
+};
+const reference = { ...scope, id: privateContentId };
+const habitOccurrence = {
+	...scope,
+	habitId: privateContentId,
+	date: z
+		.string()
+		.length(10)
+		.refine(
+			(value) =>
+				!value.startsWith("0000") && z.iso.date().safeParse(value).success,
+		),
 };
 const taskFields = {
 	notes: sealed("task.notes").nullish(),
@@ -153,6 +164,13 @@ export const privateMutationInputs = {
 		sortKey,
 	}),
 	"privateTask.delete": z.strictObject(reference),
+	"privateTask.complete": z.strictObject(reference),
+	"privateTask.skipOccurrence": z.strictObject(reference),
+	"privateHabit.log": z.strictObject({
+		...habitOccurrence,
+		status: z.enum(["done", "skipped"]),
+	}),
+	"privateHabit.unlog": z.strictObject(habitOccurrence),
 };
 
 export const PRIVATE_TEXT_MUTATORS = [

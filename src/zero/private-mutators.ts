@@ -7,11 +7,18 @@ import {
 } from "../domain/private-mutation-input.ts";
 import { initialRRule } from "../domain/recurrence.ts";
 import {
+	applyHabitChange,
+	applyOccurrenceSkip,
+	applyTaskCompletion,
+	revokePrivateTaskKarma,
+} from "./completion-writes.ts";
+import {
 	assertPrivateGraph,
 	lockPrivateWrite,
 	PrivateWriteError,
 } from "./private-authority.ts";
 import { type Schema, zql } from "./schema.gen.ts";
+import { appendZeroCompletionEvent } from "./task-completion-history.ts";
 import {
 	childrenFirst,
 	suppliedFields,
@@ -25,14 +32,33 @@ type PrivateInput<Name extends PrivateMutationName> = z.infer<
 
 function definePrivateMutator<Name extends PrivateMutationName>(
 	name: Name,
-	execute: (tx: Tx, actorId: string, args: PrivateInput<Name>) => Promise<void>,
+	execute: (
+		tx: Tx,
+		actorId: string,
+		args: PrivateInput<Name>,
+		clock: { now: number; actionAt: number },
+	) => Promise<void>,
 ) {
 	return {
 		...defineMutator<PrivateInput<Name>>(async ({ tx, ctx, args }) => {
 			const input = parsePrivateEdit(name, args);
 			if (!input) throw new PrivateWriteError("input");
 			await lockPrivateWrite(tx, ctx.id, input);
-			await execute(tx, ctx.id, input);
+			const now = Date.now();
+			const queuedAt =
+				tx.location === "server"
+					? ctx.queuedAt
+					: (tx as typeof tx & { queuedAt?: number }).queuedAt;
+			// A browser clock can be skewed. Keep the queue instant for schedule
+			// arithmetic, with the server clock bounding future values.
+			const actionAt =
+				typeof queuedAt === "number" &&
+				Number.isSafeInteger(queuedAt) &&
+				queuedAt > 0 &&
+				queuedAt <= now + 5 * 60_000
+					? queuedAt
+					: now;
+			await execute(tx, ctx.id, input, { now, actionAt });
 		}),
 		inputSchema: privateMutationInputs[name],
 	};
@@ -61,6 +87,21 @@ function requireCreatedState<T extends object>(
 		)
 	)
 		throw new PrivateWriteError("conflict");
+}
+
+async function deletePrivateTasks(tx: Tx, ids: readonly string[]) {
+	// PostgreSQL cascades these rows. The replica must do the same so a
+	// queued delete followed by ID reuse cannot inherit a prior occurrence.
+	if (tx.location === "client" && ids.length > 0) {
+		const logs = await tx.run(zql.habitLog.where("habitId", "IN", ids));
+		for (const { id } of logs) await tx.mutate.habitLog.delete({ id });
+		const events = await tx.run(
+			zql.taskCompletionEvent.where("taskId", "IN", ids),
+		);
+		for (const { id } of events)
+			await tx.mutate.taskCompletionEvent.delete({ id });
+	}
+	for (const id of ids) await tx.mutate.task.delete({ id });
 }
 
 export const privateList = {
@@ -109,8 +150,10 @@ export const privateList = {
 				action: "delete",
 				id,
 			});
-			for (const { id } of childrenFirst(tasks))
-				await tx.mutate.task.delete({ id });
+			await deletePrivateTasks(
+				tx,
+				childrenFirst(tasks).map(({ id }) => id),
+			);
 			await tx.mutate.list.delete({ id });
 		},
 	),
@@ -119,7 +162,7 @@ export const privateList = {
 export const privateTask = {
 	create: definePrivateMutator(
 		"privateTask.create",
-		async (tx, actorId, args) => {
+		async (tx, actorId, args, { now, actionAt }) => {
 			const { id, workspaceId, listId, title, sortKey } = args;
 			const parentId = args.parentId ?? null;
 			const { list, task } = await assertPrivateGraph(
@@ -134,11 +177,10 @@ export const privateTask = {
 					parentId,
 				},
 			);
-			const now = Date.now();
 			const rrule = initialRRule(list.kind, parentId);
 			const dueAt = args.dueAt ?? null;
 			const recurrenceAnchorAt = rrule
-				? (dueAt ?? task?.createdAt ?? task?.recurrenceAnchorAt ?? now)
+				? (dueAt ?? task?.recurrenceAnchorAt ?? task?.createdAt ?? actionAt)
 				: null;
 			const row = {
 				id,
@@ -176,22 +218,94 @@ export const privateTask = {
 	),
 	update: definePrivateMutator(
 		"privateTask.update",
-		async (tx, actorId, args) => {
-			const { id, workspaceId, keyVersion: _, ...patch } = args;
+		async (tx, actorId, args, { now, actionAt }) => {
+			const { id, workspaceId, keyVersion: _, done, ...patch } = args;
 			const { task } = await assertPrivateGraph(tx, actorId, workspaceId, {
 				table: "task",
 				action: "update",
 				id,
 			});
-			if (!task) throw new PrivateWriteError("conflict");
-			const schedule = taskSchedulePatch(task, patch, Date.now());
-			if (task.done && (patch.done === false || schedule.reset))
+			if (!task) throw new PrivateWriteError("task");
+			const schedule = taskSchedulePatch(task, patch, actionAt);
+			if (
+				task.done &&
+				done === false &&
+				schedule.rrule !== null &&
+				!schedule.changed
+			)
 				throw new PrivateWriteError("reopen");
+			const reopens = task.done && (done === false || schedule.reset);
 			await tx.mutate.task.update({
 				id,
 				...suppliedFields(patch),
 				...(schedule.changed ? schedule.state : {}),
+				...(reopens ? { done: false, completedAt: null } : {}),
 			});
+			if (!reopens) return;
+			await revokePrivateTaskKarma(tx, actorId, task, now);
+			await appendZeroCompletionEvent(tx, {
+				taskId: id,
+				actorUserId: actorId,
+				recordedAt: now,
+				origin: "member_mutation",
+				action: "reopen",
+				beforeDueAt: task.dueAt ?? null,
+				beforeDueAllDay: task.dueAllDay ?? false,
+				beforeDone: true,
+				afterDueAt:
+					patch.dueAt === undefined ? (task.dueAt ?? null) : patch.dueAt,
+				afterDone: false,
+			});
+		},
+	),
+	complete: definePrivateMutator(
+		"privateTask.complete",
+		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+			const { list, task } = await assertPrivateGraph(
+				tx,
+				actorId,
+				workspaceId,
+				{
+					table: "task",
+					action: "update",
+					id,
+				},
+			);
+			if (!task) throw new PrivateWriteError("task");
+			await applyTaskCompletion(
+				tx,
+				actorId,
+				task,
+				list.kind,
+				now,
+				"private",
+				actionAt,
+			);
+		},
+	),
+	skipOccurrence: definePrivateMutator(
+		"privateTask.skipOccurrence",
+		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+			const { list, task } = await assertPrivateGraph(
+				tx,
+				actorId,
+				workspaceId,
+				{
+					table: "task",
+					action: "update",
+					id,
+				},
+			);
+			if (!task) throw new PrivateWriteError("task");
+			await applyOccurrenceSkip(
+				tx,
+				actorId,
+				task,
+				list.kind,
+				now,
+				"private",
+				actionAt,
+			);
 		},
 	),
 	move: definePrivateMutator("privateTask.move", async (tx, actorId, args) => {
@@ -215,8 +329,50 @@ export const privateTask = {
 				action: "delete",
 				id,
 			});
-			for (const { id } of tasks) await tx.mutate.task.delete({ id });
-			await tx.mutate.task.delete({ id });
+			await deletePrivateTasks(tx, [...tasks.map(({ id }) => id), id]);
 		},
+	),
+};
+
+async function applyPrivateHabitChange(
+	tx: Tx,
+	actorId: string,
+	{ habitId, date, workspaceId }: PrivateInput<"privateHabit.unlog">,
+	{ now, actionAt }: { now: number; actionAt: number },
+	status: "done" | "skipped" | null,
+) {
+	const { list, task } = await assertPrivateGraph(tx, actorId, workspaceId, {
+		table: "task",
+		action: "update",
+		id: habitId,
+	});
+	if (!task) throw new PrivateWriteError("task");
+	const existing = await tx.run(
+		zql.habitLog.where("habitId", habitId).where("date", date).one(),
+	);
+	if (existing?.completedBy != null && existing.completedBy !== actorId)
+		throw new PrivateWriteError("conflict");
+	await applyHabitChange(
+		tx,
+		actorId,
+		task,
+		list.kind,
+		existing,
+		date,
+		status,
+		now,
+		"private",
+		actionAt,
+	);
+}
+
+export const privateHabit = {
+	log: definePrivateMutator("privateHabit.log", (tx, actorId, args, clock) =>
+		applyPrivateHabitChange(tx, actorId, args, clock, args.status),
+	),
+	unlog: definePrivateMutator(
+		"privateHabit.unlog",
+		(tx, actorId, args, clock) =>
+			applyPrivateHabitChange(tx, actorId, args, clock, null),
 	),
 };

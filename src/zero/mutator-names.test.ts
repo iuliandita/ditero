@@ -29,12 +29,16 @@ list.update
 membership.leave
 membership.remove
 membership.setRole
+privateHabit.log
+privateHabit.unlog
 privateList.create
 privateList.delete
 privateList.update
+privateTask.complete
 privateTask.create
 privateTask.delete
 privateTask.move
+privateTask.skipOccurrence
 privateTask.update
 reminder.ack
 task.assign
