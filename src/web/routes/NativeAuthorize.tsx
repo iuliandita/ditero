@@ -12,7 +12,8 @@ import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
 import { ConfirmSignInFactor } from "../components/settings/ConfirmSignInFactor.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { useSnackbar } from "../components/ui/snackbar.tsx";
-import { authClient } from "../lib/auth-client.ts";
+import type { authClient } from "../lib/auth-client.ts";
+import { signOutBrowser } from "../lib/browser-sign-out.ts";
 import {
 	confirmationMessage,
 	confirmationRefusal,
@@ -22,6 +23,7 @@ import {
 } from "../lib/factor-confirmation.ts";
 import {
 	carryDataKeptNotice,
+	clearBrowserEncryptionAccount,
 	signOutAndRemoveReplicas,
 } from "../lib/sign-out.ts";
 import {
@@ -171,9 +173,11 @@ function RequestDetails({
 export function NativeAuthorize({
 	session,
 	isPending,
+	accountPending = false,
 }: {
 	session: Session;
 	isPending: boolean;
+	accountPending?: boolean;
 }) {
 	const grantId = grantIdFromLocation();
 	if (!grantId) return <Invalid />;
@@ -197,6 +201,7 @@ export function NativeAuthorize({
 		<Consent
 			key={`${session.user.id}:${grantId}`}
 			grantId={grantId}
+			accountPending={accountPending}
 			userID={session.user.id}
 			name={session.user.name}
 			email={session.user.email}
@@ -244,11 +249,13 @@ function Invalid() {
 
 function Consent({
 	grantId,
+	accountPending,
 	userID,
 	name,
 	email,
 }: {
 	grantId: string;
+	accountPending: boolean;
 	userID: string;
 	name: string;
 	email: string;
@@ -329,7 +336,7 @@ function Consent({
 	useEffect(() => () => approveAbort.current?.abort(), []);
 
 	async function switchAccount() {
-		if (submittingRef.current) return;
+		if (submittingRef.current || accountPending) return;
 		submittingRef.current = true;
 		setSwitching(true);
 		setSwitchFailure(null);
@@ -337,10 +344,10 @@ function Consent({
 		const controller = new AbortController();
 		approveAbort.current = controller;
 		try {
-			const { dataKept } = await signOutAndRemoveReplicas(async () => {
-				const result = await authClient.signOut();
-				if (result.error) throw result.error;
-			}, userID);
+			const { dataKept } = await signOutAndRemoveReplicas(
+				() => signOutBrowser(() => clearBrowserEncryptionAccount(userID)),
+				userID,
+			);
 			// The end of the session can close this screen first.
 			if (controller.signal.aborted) {
 				if (dataKept) show({ message: m.sign_out_data_kept() });
@@ -364,7 +371,7 @@ function Consent({
 	}
 
 	async function approve() {
-		if (submittingRef.current) return;
+		if (submittingRef.current || accountPending) return;
 		if (view.kind !== "pending" || !stillCurrent(view)) return;
 		submittingRef.current = true;
 		setSubmitting(true);
@@ -502,7 +509,7 @@ function Consent({
 					data-testid="native-authorize-allow"
 					type="button"
 					className="h-auto min-h-12 w-full whitespace-normal py-2"
-					disabled={submitting || switching}
+					disabled={submitting || switching || accountPending}
 					onClick={() => void approve()}
 				>
 					{submitting
@@ -514,7 +521,7 @@ function Consent({
 					type="button"
 					variant="outline"
 					className="h-auto min-h-12 w-full whitespace-normal py-2"
-					disabled={submitting || switching}
+					disabled={submitting || switching || accountPending}
 					onClick={() => void switchAccount()}
 				>
 					{switching
@@ -536,6 +543,7 @@ function Consent({
 				<ConfirmSignInFactor
 					action="approve-device"
 					grantId={grantId}
+					disabled={accountPending}
 					description={m.native_authorize_confirm_password()}
 					returnFocus={allowButton}
 					onClose={() => setConfirming(false)}

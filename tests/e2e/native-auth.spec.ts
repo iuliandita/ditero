@@ -312,7 +312,7 @@ test("switching browser accounts preserves the native request and requires repla
 	const second = uniqueEmail("native-switch-second");
 	const firstUserId = await signUpBrowserAccount(page, first);
 	await context.clearCookies();
-	await signUpBrowserAccount(page, second);
+	const secondUserId = await signUpBrowserAccount(page, second);
 	const api = await playwright.request.newContext({
 		baseURL: configuredOrigin("E2E_API_URL"),
 	});
@@ -344,8 +344,44 @@ test("switching browser accounts preserves the native request and requires repla
 		await expect(page.getByTestId("native-authorize-allow")).toBeEnabled();
 		expect(approvals).toBe(0);
 		await page.unroute("**/api/auth/sign-out");
+		const savedWrap = `ditero:e2e:offline:keys:${encodeURIComponent(secondUserId)}`;
+		await page.evaluate(
+			(key) => localStorage.setItem(key, "saved offline copy"),
+			savedWrap,
+		);
+		await page.route("**/api/auth/sign-out", (route) =>
+			route.fulfill({ contentType: "text/html", body: "<html>Proxy</html>" }),
+		);
+		const sessionPath = "**/api/auth/get-session*";
+		const releaseSessionCheck = Promise.withResolvers<void>();
+		await page.route(
+			sessionPath,
+			async (route) => {
+				await releaseSessionCheck.promise;
+				await route.continue();
+			},
+			{ times: 1 },
+		);
+		try {
+			await Promise.all([
+				page.waitForRequest(sessionPath),
+				page.getByTestId("native-authorize-switch-account").click(),
+			]);
+			await expect(page.getByTestId("native-authorize-allow")).toBeDisabled();
+			await expect(page.getByRole("alert")).toContainText("Could not sign out");
+			expect(
+				await page.evaluate((key) => localStorage.getItem(key), savedWrap),
+			).toBe("saved offline copy");
+		} finally {
+			releaseSessionCheck.resolve();
+		}
+		await expect(page.getByTestId("native-authorize-allow")).toBeEnabled();
+		await page.unroute("**/api/auth/sign-out");
 		await page.getByTestId("native-authorize-switch-account").click();
 		await expect(page.getByTestId("signin")).toBeVisible();
+		expect(
+			await page.evaluate((key) => localStorage.getItem(key), savedWrap),
+		).toBe("null");
 		await expect(page).toHaveURL(`${webOrigin()}${authorize}`);
 		expect(
 			await (await page.request.get("/api/auth/get-session")).json(),

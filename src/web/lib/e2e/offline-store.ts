@@ -1,0 +1,227 @@
+import { z } from "zod";
+import { aadId, KEY_BYTES, TAG_BYTES } from "../../../domain/e2e/envelope.ts";
+import { KDF_PARAMS, SALT_BYTES } from "../../../domain/e2e/kdf.ts";
+import { isWellFormedCommitment } from "../../../domain/e2e/wdk-commitment.ts";
+import {
+	decodeBytes,
+	decodeWrapped,
+	encodeBytes,
+	encodeWrapped,
+} from "../../../domain/e2e/wire.ts";
+import type { IdentityResponse } from "./session.ts";
+import {
+	type OwnWorkspaceKey,
+	ownWorkspaceKeySchema,
+} from "./workspace-keys.ts";
+
+const PREFIX = "ditero:e2e:offline:";
+export const OFFLINE_ACCOUNT_KEY = `${PREFIX}account`;
+// Keep a marker with no key material so another tab cannot refill a forgotten
+// copy in the background. A fresh online unlock can opt back in.
+const FORGOTTEN = "null";
+
+const savedIdentitySchema = z.object({
+	enrolled: z.literal(true),
+	publicKey: z.string().max(43),
+	formatVersion: z.number().int().positive(),
+	passphraseWrapped: z.string().max(82),
+	passphraseSalt: z.string().max(22),
+});
+
+export type SavedIdentity = z.infer<typeof savedIdentitySchema>;
+
+const savedKeysSchema = z.object({
+	version: z.literal(1),
+	identity: savedIdentitySchema,
+	keys: z.array(ownWorkspaceKeySchema).nullable(),
+});
+type SavedKeys = z.infer<typeof savedKeysSchema>;
+
+function isCanonicalBytes(value: string, length: number): boolean {
+	if (value.length !== Math.ceil((length * 4) / 3)) return false;
+	const bytes = decodeBytes(value);
+	return bytes.length === length && encodeBytes(bytes) === value;
+}
+
+export function readSavedIdentity(value: unknown): SavedIdentity | null {
+	const parsed = savedIdentitySchema.safeParse(value);
+	if (!parsed.success) return null;
+	const identity = parsed.data;
+	try {
+		if (!Object.hasOwn(KDF_PARAMS, identity.formatVersion)) return null;
+		if (!isCanonicalBytes(identity.publicKey, KEY_BYTES)) return null;
+		if (!isCanonicalBytes(identity.passphraseSalt, SALT_BYTES)) return null;
+		const wrap = decodeWrapped(identity.passphraseWrapped);
+		return wrap.ciphertext.length === KEY_BYTES + TAG_BYTES &&
+			encodeWrapped(wrap) === identity.passphraseWrapped
+			? identity
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+export function sameIdentity(
+	a: IdentityResponse | null,
+	b: IdentityResponse | null,
+): boolean {
+	return (
+		a === b ||
+		(a !== null &&
+			b !== null &&
+			a.enrolled === b.enrolled &&
+			a.publicKey === b.publicKey &&
+			a.formatVersion === b.formatVersion &&
+			a.passphraseWrapped === b.passphraseWrapped &&
+			a.passphraseSalt === b.passphraseSalt)
+	);
+}
+
+function isSavedKey(row: OwnWorkspaceKey, publicKey: string): boolean {
+	try {
+		aadId("workspaceId", row.workspaceId);
+		return (
+			row.recipientPublicKey === publicKey &&
+			isCanonicalBytes(row.enc, KEY_BYTES) &&
+			isCanonicalBytes(row.ciphertext, KEY_BYTES + TAG_BYTES) &&
+			isWellFormedCommitment(row.commitment)
+		);
+	} catch {
+		return false;
+	}
+}
+
+type ReadResult =
+	| { kind: "saved"; value: SavedKeys }
+	| { kind: "absent" | "invalid" | "forgotten" | "unavailable" };
+
+// localStorage scopes the browser to the server's origin. The account ID
+// further scopes the copy inside a profile that has used multiple accounts.
+export function createOfflineKeyStore(userId: string) {
+	const key = `${PREFIX}keys:${encodeURIComponent(userId)}`;
+	return {
+		key,
+		read(): ReadResult {
+			let raw: string | null;
+			try {
+				raw = localStorage.getItem(key);
+			} catch {
+				return { kind: "unavailable" };
+			}
+			if (raw === null) return { kind: "absent" };
+			if (raw === FORGOTTEN) return { kind: "forgotten" };
+			try {
+				const parsed = savedKeysSchema.safeParse(JSON.parse(raw));
+				if (parsed.success) {
+					const { identity, keys } = parsed.data;
+					if (
+						readSavedIdentity(identity) &&
+						(keys === null ||
+							keys.every((row) => isSavedKey(row, identity.publicKey)))
+					) {
+						return { kind: "saved", value: parsed.data };
+					}
+				}
+			} catch {
+				// A damaged or newer copy must never be treated as an enrollment.
+			}
+			return { kind: "invalid" };
+		},
+		write(
+			identity: SavedIdentity,
+			keys: OwnWorkspaceKey[] | null,
+			afterUnlock = false,
+		): boolean {
+			try {
+				const previous = localStorage.getItem(key);
+				if (previous === FORGOTTEN && !afterUnlock) return true;
+				const value: SavedKeys = {
+					version: 1,
+					identity: savedIdentitySchema.parse(identity),
+					keys:
+						keys
+							?.map((row) => ownWorkspaceKeySchema.parse(row))
+							.filter((row) => isSavedKey(row, identity.publicKey)) ?? null,
+				};
+				const raw = JSON.stringify(value);
+				if (raw !== previous) localStorage.setItem(key, raw);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		clear(forget = true): boolean {
+			try {
+				// Remove first so a quota refusal cannot leave ciphertext behind.
+				localStorage.removeItem(key);
+				if (forget) localStorage.setItem(key, FORGOTTEN);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+	};
+}
+
+const offlineAccountSchema = z.object({
+	userId: z.string().min(1),
+	autoLockMinutes: z.number().nullable(),
+	inactive: z.literal(true).optional(),
+});
+
+export function readOfflineAccount(includeInactive = false) {
+	try {
+		const raw = localStorage.getItem(OFFLINE_ACCOUNT_KEY);
+		if (!raw) return null;
+		const result = offlineAccountSchema.safeParse(JSON.parse(raw));
+		return result.success && (includeInactive || !result.data.inactive)
+			? result.data
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+export function recordOfflineAccount(
+	userId: string,
+	autoLockMinutes: number | null,
+): boolean {
+	try {
+		const active = readOfflineAccount(true);
+		// A tab left open from the previous account cannot take over the
+		// reconnect screen after a switch.
+		if (active && (active.userId !== userId || active.inactive)) return true;
+		localStorage.setItem(
+			OFFLINE_ACCOUNT_KEY,
+			JSON.stringify({ userId, autoLockMinutes }),
+		);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+// Keep the last owner for account-switch cleanup, but remove their eligibility
+// for offline unlock until the browser verifies a live session again.
+export function setOfflineSession(userId: string, active: boolean): void {
+	try {
+		const account = readOfflineAccount(true);
+		if (account?.userId !== userId || active === !account.inactive) return;
+		localStorage.setItem(
+			OFFLINE_ACCOUNT_KEY,
+			JSON.stringify({ ...account, inactive: active ? undefined : true }),
+		);
+	} catch {
+		// Online sign-in is independent of browser storage availability.
+	}
+}
+
+export function clearOfflineAccount(userId: string): boolean {
+	try {
+		if (readOfflineAccount(true)?.userId === userId)
+			localStorage.removeItem(OFFLINE_ACCOUNT_KEY);
+	} catch {
+		return false;
+	}
+	return true;
+}

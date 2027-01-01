@@ -9,17 +9,41 @@ import {
 	useState,
 } from "react";
 import { autoLockMaxAgeMs } from "../../../domain/e2e/auto-lock.ts";
+import { identityPublicKey } from "../../../domain/e2e/hpke.ts";
+import { E2E_ACCOUNT_HEADER, encodeBytes } from "../../../domain/e2e/wire.ts";
+import {
+	ConnectionRequiredError,
+	connectionRetry,
+	isConnectionFailure,
+} from "../connection-required.ts";
 import { recoverCiphertextStages } from "./ciphertext-staging.ts";
 import { createDeriver } from "./derive.ts";
 import { deviceId } from "./device-id.ts";
 import { createDeviceStore } from "./device-store.ts";
+import { watchIdleActivity } from "./idle-activity.ts";
 import { startKeyPoll } from "./key-poll.ts";
-import { createKeyring, type KeyringState } from "./keyring.ts";
+import { createKeyring, KeyringError, type KeyringState } from "./keyring.ts";
+import {
+	clearOfflineAccount,
+	createOfflineKeyStore,
+	OFFLINE_ACCOUNT_KEY,
+	readOfflineAccount,
+	readSavedIdentity,
+	recordOfflineAccount,
+	type SavedIdentity,
+	sameIdentity,
+	setOfflineSession,
+} from "./offline-store.ts";
 import { browserE2eRuntime, type E2eRuntime } from "./runtime.ts";
 import { createSession, type IdentityResponse } from "./session.ts";
 import {
+	type E2eFetcher,
+	fetchOwnWorkspaceKeys,
+	finishWorkspaceKeyReconciliation,
 	fulfilPendingGrants,
 	type OwnWorkspaceKey,
+	OwnWorkspaceKeysError,
+	openWorkspaceKeys,
 	reconcileWorkspaceKeys,
 } from "./workspace-keys.ts";
 
@@ -33,17 +57,23 @@ export type WorkspaceKeyMaterial = {
 export type KeyringContextValue = {
 	userId: string;
 	runtime: E2eRuntime;
-	state: KeyringState;
+	state: KeyringState | "unavailable";
 	/** False until the first identity fetch settles, so callers do not flash. */
 	ready: boolean;
 	/** False when the deployment has the feature off (the route 404s). */
 	available: boolean;
 	identity: IdentityResponse | null;
-	/** True when the last transition to `locked` was the max age, not the user. */
+	/** True when the last transition to `locked` was the timeout. */
 	lockedByTimeout: boolean;
+	offline: boolean;
+	offlineKeyCount: number;
+	workspaceKeysUnavailable?: boolean;
+	hasSavedCopy?: boolean;
+	storageUnavailable: boolean;
+	forgetDevice?: () => Promise<void>;
 	unlock: (secret: string, remember: boolean) => Promise<void>;
 	lockNow: () => void;
-	signOut: () => Promise<void>;
+	signOut: (options?: { accountDeleted?: boolean }) => Promise<void>;
 	/**
 	 * Re-reads the identity and takes an already-unwrapped private key
 	 * against it. Enrollment has one; so does a recovery reset, which ends
@@ -52,6 +82,11 @@ export type KeyringContextValue = {
 	 * arrived.
 	 */
 	adoptPrivateKey: (privateKey: Uint8Array, remember: boolean) => Promise<void>;
+	/** Applies the wrap from this tab's successful compare-and-set. */
+	applyPassphraseRewrap?: (
+		previous: IdentityResponse,
+		replacement: Pick<SavedIdentity, "passphraseWrapped" | "passphraseSalt">,
+	) => void;
 	/** Re-opens and commitment-checks the caller's durable WDK wraps. */
 	refreshWorkspaceKeys: () => Promise<void>;
 	/** The active, verified key for invite/file encryption, or null while absent. */
@@ -84,12 +119,23 @@ const GRANT_POLL_MAX_MS = 5 * 60_000;
 // workspaceKey waits on an in-flight pass, so a stalled request must not hold
 // a file pick for longer than this.
 const GRANT_PASS_TIMEOUT_MS = 20_000;
+const CLOCK_ROLLBACK_TOLERANCE_MS = 5_000;
+
+type WorkspaceKeyRead = "pending" | "ready" | "offline" | "unavailable";
+
+function isKeyAccessRefusal(error: unknown): error is OwnWorkspaceKeysError {
+	return (
+		error instanceof OwnWorkspaceKeysError &&
+		(error.status === 401 || error.status === 403 || error.status === 404)
+	);
+}
 
 export function KeyringProvider({
 	userId,
 	autoLockMinutes,
 	storageScope,
 	runtime = browserE2eRuntime,
+	offlineOnly = false,
 	children,
 }: {
 	userId: string;
@@ -97,6 +143,8 @@ export function KeyringProvider({
 	/** Server and verified account scope; changing it requires a keyed remount. */
 	storageScope?: string;
 	runtime?: E2eRuntime;
+	/** Unlock-only surface while the browser is waiting for its live session. */
+	offlineOnly?: boolean;
 	children: ReactNode;
 }) {
 	// Declared before the session that closes over it: the closure is only
@@ -109,9 +157,40 @@ export function KeyringProvider({
 		});
 	}, [storageScope]);
 
+	const browser = runtime === browserE2eRuntime;
+	const browserAccount = browser ? userId : undefined;
 	const scopeStore = useMemo(
-		() => createDeviceStore(storageScope),
-		[storageScope],
+		() => createDeviceStore(storageScope, browserAccount),
+		[browserAccount, storageScope],
+	);
+	const offlineStore = useMemo(
+		() => (browser ? createOfflineKeyStore(userId) : null),
+		[browser, userId],
+	);
+	const [storageUnavailable, setStorageUnavailable] = useState(false);
+	const [offlineKeyCount, setOfflineKeyCount] = useState(0);
+	const offlinePref = useRef(autoLockMinutes);
+	offlinePref.current = autoLockMinutes;
+	const fetcher = useMemo<E2eFetcher>(
+		() =>
+			!browser
+				? runtime.fetcher
+				: async (input, init) => {
+						const headers = new Headers(init?.headers);
+						headers.set(E2E_ACCOUNT_HEADER, userId);
+						try {
+							return await runtime.fetcher(input, { ...init, headers });
+						} catch (error) {
+							if (error instanceof TypeError || isConnectionFailure(error)) {
+								throw new ConnectionRequiredError(
+									"Encryption server unavailable",
+									{ cause: error },
+								);
+							}
+							throw error;
+						}
+					},
+		[browser, runtime, userId],
 	);
 	const deriver = useMemo(() => createDeriver(), []);
 	useEffect(() => () => deriver.dispose(), [deriver]);
@@ -126,11 +205,14 @@ export function KeyringProvider({
 			createKeyring({
 				now: () => Date.now(),
 				maxAgeMs: autoLockMaxAgeMs(null),
+				clockRollbackToleranceMs: browser
+					? CLOCK_ROLLBACK_TOLERANCE_MS
+					: undefined,
 				clearDeviceStore: scopeStore.clearDeviceKey,
 				derive: (secret, salt, version) =>
 					deriver.derive(secret, salt, "passphrase", version),
 			}),
-		[deriver, scopeStore],
+		[browser, deriver, scopeStore],
 	);
 	const session = useMemo(
 		() =>
@@ -138,8 +220,23 @@ export function KeyringProvider({
 				keyring,
 				() => deviceId(undefined, storageScope),
 				scopeStore,
+				browserAccount !== undefined
+					? {
+							verify: async (bytes, identity) =>
+								encodeBytes(await identityPublicKey(bytes)) ===
+								identity.publicKey,
+							canRemember: () => {
+								const account = readOfflineAccount(true);
+								return (
+									!account ||
+									(account.userId === browserAccount && !account.inactive)
+								);
+							},
+							onStorageError: () => setStorageUnavailable(true),
+						}
+					: undefined,
 			),
-		[keyring, storageScope, scopeStore],
+		[browserAccount, keyring, storageScope, scopeStore],
 	);
 
 	const [state, setState] = useState<KeyringState>("unenrolled");
@@ -147,6 +244,25 @@ export function KeyringProvider({
 	const [ready, setReady] = useState(false);
 	const [available, setAvailable] = useState(true);
 	const [lockedByTimeout, setLockedByTimeout] = useState(false);
+	const [identityMode, setIdentityMode] = useState<
+		"online" | "offline" | "unavailable"
+	>(browser ? "unavailable" : "online");
+	const [workspaceRead, setWorkspaceRead] = useState<WorkspaceKeyRead>(
+		browser ? "pending" : "ready",
+	);
+	const keyRead = useRef(workspaceRead);
+	const updateKeyRead = useCallback((read: WorkspaceKeyRead) => {
+		keyRead.current = read;
+		setWorkspaceRead(read);
+	}, []);
+	const [hasSavedCopy, setHasSavedCopy] = useState(false);
+	const browserIdentity = useRef<SavedIdentity | null>(null);
+	const offlineIdentity = useRef(false);
+	const awaitingServer = useRef(false);
+	const skipDeviceRestore = useRef(false);
+	const ownWraps = useRef<OwnWorkspaceKey[] | null>(null);
+	const offlineHydrated = useRef(false);
+	const retired = useRef(false);
 	const workspaceKeys = useRef<OwnWorkspaceKey[]>([]);
 	const hydration = useRef<Promise<void> | null>(null);
 	const hydrationAbort = useRef<AbortController | null>(null);
@@ -182,6 +298,7 @@ export function KeyringProvider({
 			// they may have missed.
 			if (previous.current === "ready" && next === "locked") {
 				setLockedByTimeout(!userLocked.current);
+				skipDeviceRestore.current = true;
 			}
 			if (next === "ready") setLockedByTimeout(false);
 			userLocked.current = false;
@@ -190,28 +307,190 @@ export function KeyringProvider({
 		setState(next);
 	}, [session]);
 
+	// Dropping an identity retires every operation started with its private key.
+	const retireWorkspaceKeys = useCallback(() => {
+		hydrationAbort.current?.abort();
+		hydration.current = null;
+		fulfilmentAbort.current?.abort();
+		workspaceKeys.current = [];
+		ownWraps.current = null;
+		offlineHydrated.current = false;
+		setOfflineKeyCount(0);
+	}, []);
+
+	const applyOwnWraps = useCallback(
+		(rows: OwnWorkspaceKey[]) => {
+			ownWraps.current = rows;
+			offlineHydrated.current = false;
+			// Remove lost keys even if a later decrypt or grant request fails.
+			workspaceKeys.current = rows.filter((row) =>
+				workspaceKeys.current.some(
+					(old) =>
+						row.workspaceId === old.workspaceId &&
+						row.keyVersion === old.keyVersion &&
+						row.commitment === old.commitment &&
+						row.recipientPublicKey === old.recipientPublicKey,
+				),
+			);
+			keyring.retainWdks(workspaceKeys.current);
+			setOfflineKeyCount(workspaceKeys.current.length);
+		},
+		[keyring],
+	);
+
+	const suspendBrowserIdentity = useCallback(
+		(mode: "unenrolled" | "unavailable", status?: number) => {
+			userLocked.current = true;
+			awaitingServer.current = true;
+			if (previous.current === "ready") skipDeviceRestore.current = true;
+			if (status === 401) setOfflineSession(userId, false);
+			setHasSavedCopy(offlineStore?.read().kind === "saved");
+			retireWorkspaceKeys();
+			browserIdentity.current = null;
+			offlineIdentity.current = false;
+			updateKeyRead(mode === "unenrolled" ? "ready" : "pending");
+			setIdentity(null);
+			setAvailable(status !== 404);
+			setIdentityMode(mode === "unenrolled" ? "online" : "unavailable");
+			void session.adoptIdentity(userId, null, false);
+			sync();
+		},
+		[offlineStore, retireWorkspaceKeys, session, sync, updateKeyRead, userId],
+	);
+
 	const hydrateWorkspaceKeys = useCallback(
-		async (publicKey: string | null) => {
-			if (!publicKey || keyring.state() !== "ready") return;
+		async (publicKey: string | null, refreshWhileLocked = false) => {
+			if (!publicKey || retired.current) return;
+			if (!refreshWhileLocked && keyring.state() !== "ready") return;
 			if (hydration.current) return await hydration.current;
 			// Reconcile fulfils requests too; never alongside the poll's pass.
 			if (fulfilment.current) await fulfilment.current.catch(() => undefined);
 			if (hydration.current) return await hydration.current;
+			if (!mounted.current || retired.current) return;
 			const controller = new AbortController();
 			hydrationAbort.current = controller;
+			const request: E2eFetcher = (input, init) =>
+				fetcher(input, { ...init, signal: controller.signal });
 			const run = (async () => {
 				try {
-					workspaceKeys.current = await reconcileWorkspaceKeys(
-						keyring,
+					if (!offlineStore) {
+						workspaceKeys.current = await reconcileWorkspaceKeys(
+							keyring,
+							userId,
+							publicKey,
+							request,
+						);
+						return;
+					}
+					const owner = browserIdentity.current;
+					if (owner?.publicKey !== publicKey) return;
+					const assertCurrent = () => {
+						controller.signal.throwIfAborted();
+						if (browserIdentity.current !== owner || retired.current)
+							throw new DOMException("Key owner changed", "AbortError");
+					};
+					if (
+						!offlineIdentity.current &&
+						!refreshWhileLocked &&
+						keyRead.current === "unavailable"
+					)
+						return;
+					let offline =
+						offlineIdentity.current ||
+						(!refreshWhileLocked && keyRead.current === "offline");
+					if (!offline) {
+						try {
+							const rows = await fetchOwnWorkspaceKeys(request);
+							assertCurrent();
+							awaitingServer.current = false;
+							applyOwnWraps(rows);
+							if (!offlineStore.write(owner, rows)) setStorageUnavailable(true);
+							updateKeyRead("ready");
+						} catch (error) {
+							assertCurrent();
+							if (isKeyAccessRefusal(error)) {
+								suspendBrowserIdentity("unavailable", error.status);
+								return;
+							}
+							if (
+								!(error instanceof ConnectionRequiredError) ||
+								awaitingServer.current
+							) {
+								awaitingServer.current = true;
+								workspaceKeys.current = [];
+								keyring.retainWdks([]);
+								setOfflineKeyCount(0);
+								updateKeyRead("unavailable");
+								return;
+							}
+							const cached = offlineStore.read();
+							if (
+								cached.kind === "saved" &&
+								cached.value.keys &&
+								sameIdentity(cached.value.identity, owner)
+							)
+								applyOwnWraps(cached.value.keys);
+							offline = true;
+							updateKeyRead("offline");
+						}
+					}
+					if (keyring.state() !== "ready") return;
+					const openedWith = keyring.privateKey();
+					const boundKeyring = {
+						privateKey: () => openedWith,
+						putWdk(workspaceId: string, version: number, wdk: Uint8Array) {
+							assertCurrent();
+							if (keyring.privateKey() !== openedWith)
+								throw new DOMException("Unlock changed", "AbortError");
+							keyring.putWdk(workspaceId, version, wdk);
+						},
+						wdkFor: keyring.wdkFor,
+					};
+					const { loaded } = await openWorkspaceKeys(
+						boundKeyring,
 						userId,
 						publicKey,
-						(input, init) =>
-							runtime.fetcher(input, { ...init, signal: controller.signal }),
+						ownWraps.current ?? [],
+						offline ? undefined : request,
 					);
+					assertCurrent();
+					if (keyring.privateKey() !== openedWith) return;
+					keyring.retainWdks(loaded);
+					workspaceKeys.current = loaded;
+					setOfflineKeyCount(loaded.length);
+					if (offline) {
+						offlineHydrated.current = true;
+						return;
+					}
+
+					const reconciled = await finishWorkspaceKeyReconciliation(
+						boundKeyring,
+						userId,
+						publicKey,
+						loaded,
+						request,
+					);
+					assertCurrent();
+					if (keyring.privateKey() !== openedWith) return;
+					workspaceKeys.current = reconciled;
+					if (reconciled.length > loaded.length) {
+						const rows = await fetchOwnWorkspaceKeys(request);
+						assertCurrent();
+						applyOwnWraps(rows);
+						if (!offlineStore.write(owner, rows)) setStorageUnavailable(true);
+					}
 				} catch (error) {
-					// Navigation aborts in-flight fetches while this provider unmounts.
-					// That is neither a key failure nor useful console noise.
-					if (mounted.current && !controller.signal.aborted)
+					if (!mounted.current || controller.signal.aborted) return;
+					if (offlineStore && isKeyAccessRefusal(error)) {
+						suspendBrowserIdentity("unavailable", error.status);
+						return;
+					}
+					if (offlineStore && error instanceof ConnectionRequiredError) {
+						updateKeyRead("offline");
+						return;
+					}
+					// Never log response bodies or errors carrying decoded key bytes.
+					if (!offlineStore)
 						console.error("e2e: workspace key refresh failed", error);
 				}
 			})();
@@ -224,35 +503,153 @@ export function KeyringProvider({
 					hydrationAbort.current = null;
 			}
 		},
-		[keyring, runtime, userId],
+		[
+			applyOwnWraps,
+			fetcher,
+			keyring,
+			offlineStore,
+			suspendBrowserIdentity,
+			updateKeyRead,
+			userId,
+		],
 	);
 
 	const refresh = useCallback(async () => {
+		if (retired.current) return;
 		refreshAbort.current?.abort();
 		const controller = new AbortController();
 		refreshAbort.current = controller;
 		try {
-			const response = await runtime.fetcher("/api/e2e/identity", {
+			const init = {
 				credentials: "include",
 				signal: controller.signal,
-			});
-			if (!response.ok) {
-				// 404 is the feature being off, which is not an error state and
-				// must not render as one.
-				setAvailable(response.status !== 404);
-				setIdentity(null);
-				await session.adoptIdentity(userId, null);
+			} as const;
+			if (!offlineStore) {
+				const response = await fetcher("/api/e2e/identity", init);
+				if (!response.ok) {
+					setAvailable(response.status !== 404);
+					setIdentity(null);
+					await session.adoptIdentity(userId, null);
+					return;
+				}
+				setAvailable(true);
+				const body = (await response.json()) as IdentityResponse;
+				setIdentity(body);
+				await session.adoptIdentity(userId, body);
+				await hydrateWorkspaceKeys(body.publicKey);
 				return;
 			}
+
+			let next: SavedIdentity | null;
+			let offline = offlineOnly;
+			let response: Response | undefined;
+			if (!offlineOnly) {
+				response = await fetcher("/api/e2e/identity", init).catch(
+					(error: unknown) => {
+						if (!(error instanceof ConnectionRequiredError)) throw error;
+						offline = true;
+						return undefined;
+					},
+				);
+				controller.signal.throwIfAborted();
+			}
+			const cached = offlineStore.read();
+			const saved = cached.kind === "saved" ? cached.value : null;
+			setHasSavedCopy(saved !== null);
+			const previous = browserIdentity.current;
+			if (offline) {
+				if (awaitingServer.current || readOfflineAccount(true)?.inactive) {
+					suspendBrowserIdentity("unavailable");
+					return;
+				}
+				next = offlineOnly
+					? (saved?.identity ?? null)
+					: cached.kind === "forgotten"
+						? null
+						: (saved?.identity ?? previous ?? null);
+				if (!next) {
+					session.lockNow();
+					setIdentity(null);
+					setIdentityMode("offline");
+					if (cached.kind === "unavailable") setStorageUnavailable(true);
+					return;
+				}
+			} else {
+				if (response?.status !== 200) {
+					suspendBrowserIdentity("unavailable", response?.status);
+					return;
+				}
+				const body: unknown = await response.json();
+				controller.signal.throwIfAborted();
+				if (
+					body &&
+					typeof body === "object" &&
+					"enrolled" in body &&
+					body.enrolled === false
+				) {
+					setOfflineSession(userId, true);
+					suspendBrowserIdentity("unenrolled");
+					return;
+				}
+				next = readSavedIdentity(body);
+				if (!next) {
+					suspendBrowserIdentity("unavailable");
+					return;
+				}
+				setOfflineSession(userId, true);
+			}
+
+			const known = previous ?? saved?.identity ?? null;
+			const identityChanged = known !== null && !sameIdentity(known, next);
+			if (!sameIdentity(previous, next)) {
+				sync();
+				userLocked.current = true;
+				retireWorkspaceKeys();
+				if (identityChanged) skipDeviceRestore.current = true;
+				if (!offline && known && known.publicKey !== next.publicKey) {
+					if (cached.kind !== "forgotten" && !offlineStore.clear(false))
+						setStorageUnavailable(true);
+					await session.forgetDevice().catch(() => setStorageUnavailable(true));
+				}
+				controller.signal.throwIfAborted();
+				browserIdentity.current = next;
+				ownWraps.current =
+					saved?.identity.publicKey === next.publicKey ? saved.keys : null;
+				setIdentity(next);
+				await session.adoptIdentity(
+					userId,
+					next,
+					!skipDeviceRestore.current && cached.kind !== "forgotten",
+				);
+				controller.signal.throwIfAborted();
+			}
+			if (offlineIdentity.current !== offline || keyRead.current !== "ready") {
+				hydrationAbort.current?.abort();
+				hydration.current = null;
+			}
+			if (offline && saved?.keys && sameIdentity(saved.identity, next))
+				applyOwnWraps(saved.keys);
+			offlineIdentity.current = offline;
+			sync();
+			setIdentityMode(offline ? "offline" : "online");
 			setAvailable(true);
-			const body = (await response.json()) as IdentityResponse;
-			setIdentity(body);
-			await session.adoptIdentity(userId, body);
-			await hydrateWorkspaceKeys(body.publicKey);
+			if (
+				!offline &&
+				cached.kind !== "forgotten" &&
+				(((!saved || !sameIdentity(saved.identity, next)) &&
+					!offlineStore.write(next, ownWraps.current)) ||
+					!recordOfflineAccount(userId, offlinePref.current))
+			)
+				setStorageUnavailable(true);
+			await hydrateWorkspaceKeys(next.publicKey, !offline);
 		} catch (error) {
 			if (!controller.signal.aborted) {
-				console.error(error);
-				setIdentity(null);
+				if (offlineStore) {
+					suspendBrowserIdentity("unavailable");
+				} else {
+					console.error(error);
+					setIdentity(null);
+				}
 			}
 		} finally {
 			if (refreshAbort.current === controller) refreshAbort.current = null;
@@ -261,12 +658,92 @@ export function KeyringProvider({
 				sync();
 			}
 		}
-	}, [hydrateWorkspaceKeys, runtime, session, sync, userId]);
+	}, [
+		applyOwnWraps,
+		fetcher,
+		hydrateWorkspaceKeys,
+		offlineOnly,
+		offlineStore,
+		retireWorkspaceKeys,
+		session,
+		suspendBrowserIdentity,
+		sync,
+		userId,
+	]);
 
 	useEffect(() => {
 		void refresh();
 		return () => refreshAbort.current?.abort();
 	}, [refresh]);
+
+	useEffect(() => {
+		if (!offlineStore || offlineOnly) return;
+		const reconnect = () => void refresh();
+		const resumed = (event: PageTransitionEvent) => {
+			if (event.persisted) reconnect();
+		};
+		window.addEventListener("online", reconnect);
+		window.addEventListener("offline", reconnect);
+		window.addEventListener("pageshow", resumed);
+		return () => {
+			window.removeEventListener("online", reconnect);
+			window.removeEventListener("offline", reconnect);
+			window.removeEventListener("pageshow", resumed);
+		};
+	}, [offlineOnly, offlineStore, refresh]);
+
+	const retryKeys =
+		(available || hasSavedCopy) &&
+		(identityMode !== "online" || workspaceRead !== "ready");
+	useEffect(() => {
+		if (!offlineStore || offlineOnly || !retryKeys) return;
+		const retry = connectionRetry(async () => {
+			if (navigator.onLine && !refreshAbort.current) await refresh();
+		}, window);
+		return retry.stop;
+	}, [offlineOnly, offlineStore, refresh, retryKeys]);
+
+	useEffect(() => {
+		if (!offlineStore) return;
+		const changed = (event: StorageEvent) => {
+			if (event.key === OFFLINE_ACCOUNT_KEY) {
+				const account = readOfflineAccount(true);
+				if (!account || account.inactive || account.userId !== userId) {
+					refreshAbort.current?.abort();
+					suspendBrowserIdentity("unavailable");
+				}
+				return;
+			}
+			if (event.key !== offlineStore.key && event.key !== null) return;
+			const read = offlineStore.read();
+			if (read.kind === "saved") {
+				if (!sameIdentity(browserIdentity.current, read.value.identity))
+					void refresh();
+				else if (read.value.keys) {
+					hydrationAbort.current?.abort();
+					hydration.current = null;
+					applyOwnWraps(read.value.keys);
+					if (offlineIdentity.current || keyRead.current === "offline")
+						void hydrateWorkspaceKeys(read.value.identity.publicKey);
+				}
+				return;
+			}
+			// A reset in a peer tab also retires stale reads and live material.
+			refreshAbort.current?.abort();
+			suspendBrowserIdentity("unavailable");
+			if (!offlineOnly && navigator.onLine) void refresh();
+		};
+		window.addEventListener("storage", changed);
+		return () => window.removeEventListener("storage", changed);
+	}, [
+		applyOwnWraps,
+		hydrateWorkspaceKeys,
+		offlineOnly,
+		offlineStore,
+		refresh,
+		suspendBrowserIdentity,
+		userId,
+	]);
 
 	useEffect(
 		() => () => {
@@ -281,8 +758,21 @@ export function KeyringProvider({
 
 	useEffect(() => {
 		session.setAutoLockMinutes(autoLockMinutes);
+		if (
+			offlineStore &&
+			!offlineOnly &&
+			browserIdentity.current &&
+			!offlineIdentity.current &&
+			readOfflineAccount()?.userId === userId &&
+			!recordOfflineAccount(userId, autoLockMinutes)
+		)
+			setStorageUnavailable(true);
 		sync();
-	}, [autoLockMinutes, session, sync]);
+	}, [autoLockMinutes, offlineOnly, offlineStore, session, sync, userId]);
+
+	useEffect(() => {
+		if (browser) return watchIdleActivity(userId, keyring, sync);
+	}, [browser, keyring, sync, userId]);
 
 	useEffect(() => {
 		const timer = setInterval(sync, STATE_POLL_MS);
@@ -291,7 +781,13 @@ export function KeyringProvider({
 
 	const publicKey = identity?.publicKey ?? null;
 	useEffect(() => {
-		if (state !== "ready" || !publicKey) return;
+		if (
+			state !== "ready" ||
+			!publicKey ||
+			identityMode !== "online" ||
+			workspaceRead !== "ready"
+		)
+			return;
 		// Versions this pass already sent to a full reconcile: one that still
 		// cannot open them would only repeat the same failure every tick.
 		const reloaded = new Set<string>();
@@ -311,13 +807,17 @@ export function KeyringProvider({
 				controller.abort();
 			}, GRANT_PASS_TIMEOUT_MS);
 			const pass = fulfilPendingGrants(keyring, (input, init) =>
-				runtime.fetcher(input, { ...init, signal: controller.signal }),
+				fetcher(input, { ...init, signal: controller.signal }),
 			);
 			fulfilment.current = pass;
 			const result = await pass
 				.catch((error: unknown) => {
 					if (timedOut) throw new Error("e2e: grant fulfilment timed out");
 					if (controller.signal.aborted) return null;
+					if (offlineStore && error instanceof ConnectionRequiredError) {
+						updateKeyRead("offline");
+						return null;
+					}
 					throw error;
 				})
 				.finally(() => {
@@ -345,7 +845,7 @@ export function KeyringProvider({
 				initialDelayMs,
 				run,
 				onError: (error) => {
-					if (mounted.current)
+					if (mounted.current && !offlineStore)
 						console.error("e2e: grant fulfilment failed", error);
 				},
 			});
@@ -370,19 +870,78 @@ export function KeyringProvider({
 			poll?.stop();
 			fulfilmentAbort.current?.abort();
 		};
-	}, [hydrateWorkspaceKeys, keyring, publicKey, runtime, state]);
+	}, [
+		fetcher,
+		hydrateWorkspaceKeys,
+		identityMode,
+		keyring,
+		offlineStore,
+		publicKey,
+		state,
+		updateKeyRead,
+		workspaceRead,
+	]);
 
 	const value = useMemo<KeyringContextValue>(
 		() => ({
 			runtime,
-			state,
+			state:
+				identityMode === "unavailable" ||
+				(identityMode === "offline" && !identity)
+					? "unavailable"
+					: state,
 			ready,
 			available,
 			identity,
 			lockedByTimeout,
+			offline: offlineOnly || identityMode === "offline",
+			offlineKeyCount: state === "ready" ? offlineKeyCount : 0,
+			workspaceKeysUnavailable: workspaceRead === "unavailable",
+			hasSavedCopy,
+			storageUnavailable,
+			forgetDevice: offlineStore
+				? async () => {
+						const online =
+							!offlineOnly && !offlineIdentity.current && navigator.onLine;
+						refreshAbort.current?.abort();
+						suspendBrowserIdentity("unavailable");
+						const cleared = offlineStore.clear();
+						if (cleared) setHasSavedCopy(false);
+						try {
+							await session.forgetDevice();
+							if (!cleared)
+								throw new Error("Offline storage could not be cleared");
+						} catch (error) {
+							setStorageUnavailable(true);
+							throw error;
+						} finally {
+							if (online) await refresh();
+						}
+					}
+				: undefined,
 			async unlock(secret, remember) {
+				const owner = browserIdentity.current;
+				if (offlineStore && (!owner || owner !== identity || retired.current))
+					throw new KeyringError("stale", "No current identity to unlock");
 				try {
 					await session.unlock(secret, remember);
+					if (offlineStore && browserIdentity.current !== owner)
+						throw new KeyringError("stale", "Unlock was retired");
+					skipDeviceRestore.current = false;
+					offlineHydrated.current = false;
+					if (
+						offlineStore &&
+						browserIdentity.current &&
+						!offlineIdentity.current &&
+						(!offlineStore.write(
+							browserIdentity.current,
+							ownWraps.current,
+							true,
+						) ||
+							!recordOfflineAccount(userId, offlinePref.current))
+					)
+						setStorageUnavailable(true);
+					if (offlineStore?.read().kind === "saved") setHasSavedCopy(true);
 					await hydrateWorkspaceKeys(identity?.publicKey ?? null);
 				} finally {
 					sync();
@@ -390,37 +949,136 @@ export function KeyringProvider({
 			},
 			lockNow() {
 				userLocked.current = true;
+				skipDeviceRestore.current = true;
 				session.lockNow();
 				sync();
 			},
-			async signOut() {
+			async signOut({ accountDeleted = false } = {}) {
+				retired.current = true;
 				refreshAbort.current?.abort();
-				hydrationAbort.current?.abort();
-				fulfilmentAbort.current?.abort();
-				workspaceKeys.current = [];
+				retireWorkspaceKeys();
+				const clearBrowserKeys = async () => {
+					if (!offlineStore) return;
+					const cleared = offlineStore.clear();
+					if (!clearOfflineAccount(userId) || !cleared)
+						setStorageUnavailable(true);
+					await session.signOut().catch(() => setStorageUnavailable(true));
+				};
 				try {
-					await session.signOut();
+					if (offlineStore) {
+						userLocked.current = true;
+						skipDeviceRestore.current = true;
+						session.lockNow();
+						sync();
+						if (accountDeleted) await clearBrowserKeys();
+					} else await session.signOut();
+					await runtime.signOut(
+						offlineStore && !accountDeleted ? clearBrowserKeys : undefined,
+					);
+				} catch (error) {
+					if (!accountDeleted || !offlineStore) {
+						retired.current = false;
+						if (offlineStore) void refresh();
+					}
+					throw error;
 				} finally {
 					sync();
 				}
-				await runtime.signOut();
 			},
 			async adoptPrivateKey(privateKey, remember) {
-				const response = await runtime.fetcher("/api/e2e/identity", {
+				if (offlineOnly || retired.current) {
+					if (offlineStore)
+						throw new KeyringError("stale", "Identity cannot be refreshed");
+					return;
+				}
+				const response = await fetcher("/api/e2e/identity", {
 					credentials: "include",
 				});
-				if (!response.ok) return;
-				const body = (await response.json()) as IdentityResponse;
-				setIdentity(body);
+				if (offlineStore ? response.status !== 200 : !response.ok) {
+					if (offlineStore) {
+						if (mounted.current && !retired.current)
+							suspendBrowserIdentity("unavailable", response.status);
+						throw new Error("Identity request failed");
+					}
+					return;
+				}
+				const data = response.json();
+				const body = (await (offlineStore
+					? data.catch(() => null)
+					: data)) as IdentityResponse;
+				if (!mounted.current || retired.current) return;
+				if (offlineStore) {
+					const next = readSavedIdentity(body);
+					if (!next) {
+						suspendBrowserIdentity("unavailable");
+						throw new Error("Server encryption identity is unavailable");
+					}
+					if (
+						encodeBytes(await identityPublicKey(privateKey)) !== next.publicKey
+					)
+						throw new Error("Server encryption identity changed");
+					if (!mounted.current || retired.current) return;
+					refreshAbort.current?.abort();
+					retireWorkspaceKeys();
+					const cached = offlineStore.read();
+					if (
+						cached.kind === "saved" &&
+						cached.value.identity.publicKey === next.publicKey
+					)
+						ownWraps.current = cached.value.keys;
+					browserIdentity.current = next;
+					setOfflineSession(userId, true);
+					setIdentity(next);
+					setAvailable(true);
+					offlineIdentity.current = false;
+					if (
+						!offlineStore.write(next, ownWraps.current, true) ||
+						!recordOfflineAccount(userId, offlinePref.current)
+					)
+						setStorageUnavailable(true);
+					setHasSavedCopy(offlineStore.read().kind === "saved");
+				} else setIdentity(body);
 				await session.enrolled(userId, body, privateKey, remember);
-				await hydrateWorkspaceKeys(body.publicKey);
-				sync();
+				skipDeviceRestore.current = false;
+				if (offlineStore) {
+					sync();
+					setIdentityMode("online");
+				}
+				await hydrateWorkspaceKeys(body.publicKey, !!offlineStore);
+				if (!offlineStore) sync();
 			},
+			applyPassphraseRewrap: offlineStore
+				? (previousIdentity, replacement) => {
+						const current = browserIdentity.current;
+						if (
+							!current ||
+							!sameIdentity(current, previousIdentity) ||
+							retired.current
+						)
+							return;
+						const next = { ...current, ...replacement };
+						refreshAbort.current?.abort();
+						hydrationAbort.current?.abort();
+						hydration.current = null;
+						browserIdentity.current = next;
+						session.rewrap(userId, next);
+						setIdentity(next);
+						if (!offlineStore.write(next, ownWraps.current))
+							setStorageUnavailable(true);
+						sync();
+					}
+				: undefined,
 			async refreshWorkspaceKeys() {
 				await hydrateWorkspaceKeys(identity?.publicKey ?? null);
 			},
 			async workspaceKey(workspaceId, keyVersion) {
-				await hydrateWorkspaceKeys(identity?.publicKey ?? null);
+				if (keyring.state() !== "ready") return null;
+				if (
+					!offlineStore ||
+					(!offlineIdentity.current && keyRead.current === "ready") ||
+					!offlineHydrated.current
+				)
+					await hydrateWorkspaceKeys(identity?.publicKey ?? null);
 				const row = workspaceKeys.current.find(
 					(candidate) =>
 						candidate.workspaceId === workspaceId &&
@@ -448,17 +1106,27 @@ export function KeyringProvider({
 		}),
 		[
 			available,
+			fetcher,
+			hasSavedCopy,
 			identity,
+			identityMode,
 			hydrateWorkspaceKeys,
 			keyring,
 			lockedByTimeout,
+			offlineKeyCount,
+			offlineOnly,
+			offlineStore,
 			ready,
 			refresh,
+			retireWorkspaceKeys,
 			runtime,
 			session,
 			state,
+			storageUnavailable,
+			suspendBrowserIdentity,
 			sync,
 			userId,
+			workspaceRead,
 		],
 	);
 

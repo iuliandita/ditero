@@ -1,11 +1,32 @@
+import "fake-indexeddb/auto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { aad, encryptWrapped } from "../../../domain/e2e/envelope.ts";
 import {
 	generateIdentityKeyPair,
 	importRecipientPrivateKey,
+	importRecipientPublicKey,
 	openWdk,
 	publicKeyFingerprint,
+	sealWdk,
 } from "../../../domain/e2e/hpke.ts";
-import { decodeBytes, encodeBytes } from "../../../domain/e2e/wire.ts";
+import { commitWdk } from "../../../domain/e2e/wdk-commitment.ts";
+import {
+	decodeBytes,
+	E2E_ACCOUNT_HEADER,
+	encodeBytes,
+	encodeWrapped,
+} from "../../../domain/e2e/wire.ts";
+import {
+	clearDeviceKey,
+	loadWrappedPrivateKey,
+	storeWrappedPrivateKey,
+} from "./device-store.ts";
+import {
+	createOfflineKeyStore,
+	OFFLINE_ACCOUNT_KEY,
+	readOfflineAccount,
+	setOfflineSession,
+} from "./offline-store.ts";
 import type { E2eRuntime } from "./runtime.ts";
 
 type EffectSlot = { deps?: readonly unknown[]; cleanup?: () => void };
@@ -27,6 +48,9 @@ const fixture = vi.hoisted(() => ({
 	keyState: "ready" as "ready" | "locked" | "unenrolled",
 	wdks: new Map<string, Uint8Array>(),
 	reconcile: vi.fn(),
+	browser: false,
+	browserFetcher: vi.fn(),
+	browserSignOut: vi.fn(),
 }));
 
 vi.mock("react", async (importOriginal) => {
@@ -85,49 +109,88 @@ vi.mock("./ciphertext-staging.ts", () => ({
 	recoverCiphertextStages: async () => undefined,
 }));
 vi.mock("./derive.ts", () => ({
-	createDeriver: () => ({ derive: vi.fn(), dispose: vi.fn() }),
+	createDeriver: () => ({
+		derive: async (passphrase: string) =>
+			new Uint8Array(32).fill(
+				passphrase === "initial passphrase"
+					? 7
+					: passphrase === "new passphrase"
+						? 11
+						: 0,
+			),
+		dispose: vi.fn(),
+	}),
 }));
 vi.mock("./device-id.ts", () => ({ deviceId: () => "device-1" }));
-vi.mock("./device-store.ts", () => ({
-	createDeviceStore: () => ({ clearDeviceKey: vi.fn() }),
+vi.mock("./device-store.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./device-store.ts")>();
+	return {
+		...actual,
+		createDeviceStore: (
+			...args: Parameters<typeof actual.createDeviceStore>
+		) =>
+			fixture.browser
+				? actual.createDeviceStore(...args)
+				: { clearDeviceKey: vi.fn() },
+	};
+});
+vi.mock("./runtime.ts", () => ({
+	browserE2eRuntime: {
+		fetcher: fixture.browserFetcher,
+		signOut: fixture.browserSignOut,
+	},
 }));
-vi.mock("./runtime.ts", () => ({ browserE2eRuntime: {} }));
-vi.mock("./keyring.ts", () => ({
-	createKeyring: () => ({
-		state: () => fixture.keyState,
-		wdkFor: (workspaceId: string, version: number) =>
-			fixture.keyState === "ready"
-				? fixture.wdks.get(`${workspaceId}:${version}`)
-				: undefined,
-		putWdk: vi.fn(),
-		privateKey: () => new Uint8Array(32),
-	}),
-}));
-vi.mock("./session.ts", () => ({
-	createSession: () => ({
-		state: () => fixture.keyState,
-		adoptIdentity: async () => undefined,
-		setAutoLockMinutes: () => undefined,
-		lockNow: () => {
-			fixture.keyState = "locked";
-		},
-		unlock: async () => undefined,
-		signOut: async () => undefined,
-		enrolled: async () => undefined,
-	}),
-}));
+vi.mock("./keyring.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./keyring.ts")>();
+	return {
+		...actual,
+		createKeyring: (options: Parameters<typeof actual.createKeyring>[0]) =>
+			fixture.browser
+				? actual.createKeyring(options)
+				: {
+						state: () => fixture.keyState,
+						wdkFor: (workspaceId: string, version: number) =>
+							fixture.keyState === "ready"
+								? fixture.wdks.get(`${workspaceId}:${version}`)
+								: undefined,
+						putWdk: vi.fn(),
+						privateKey: () => new Uint8Array(32),
+					},
+	};
+});
+vi.mock("./session.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("./session.ts")>();
+	return {
+		...actual,
+		createSession: (...args: Parameters<typeof actual.createSession>) =>
+			fixture.browser
+				? actual.createSession(...args)
+				: {
+						state: () => fixture.keyState,
+						adoptIdentity: async () => undefined,
+						setAutoLockMinutes: () => undefined,
+						lockNow: () => {
+							fixture.keyState = "locked";
+						},
+						unlock: async () => undefined,
+						signOut: async () => undefined,
+						enrolled: async () => undefined,
+					},
+	};
+});
 vi.mock("./workspace-keys.ts", async (importOriginal) => ({
 	...(await importOriginal<typeof import("./workspace-keys.ts")>()),
 	reconcileWorkspaceKeys: fixture.reconcile,
 }));
 
 const { KeyringProvider } = await import("./KeyringProvider.tsx");
+type KeyringContextValue = import("./KeyringProvider.tsx").KeyringContextValue;
 
 const WDK = new Uint8Array(32).map((_, index) => (index * 7 + 3) & 0xff);
 const POLL_MS = 15_000;
 let recipient: Awaited<ReturnType<typeof generateIdentityKeyPair>>;
 let props: Parameters<typeof KeyringProvider>[0];
-let value: { lockNow: () => void } | undefined;
+let value: KeyringContextValue;
 let pendingResponse: (signal?: AbortSignal) => Promise<Response>;
 let grantResponse: (requestId: string) => Response;
 const page = { hidden: false, listeners: new Set<() => void>() };
@@ -163,7 +226,7 @@ const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
 function render() {
 	hooks.cursor = 0;
 	const element = KeyringProvider(props) as {
-		props: { value: { lockNow: () => void } };
+		props: { value: KeyringContextValue };
 	};
 	value = element.props.value;
 	const effects = hooks.pending.splice(0);
@@ -225,14 +288,20 @@ function request(
 	});
 }
 
-beforeEach(async () => {
-	vi.useFakeTimers({
-		toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
-	});
+function resetHooks() {
 	hooks.cursor = 0;
 	hooks.slots = [];
 	hooks.pending = [];
 	hooks.dirty = false;
+}
+
+beforeEach(async (context) => {
+	vi.useFakeTimers({
+		toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+	});
+	resetHooks();
+	fixture.browser = context.task.name.startsWith("browser:");
+	if (fixture.browser) return;
 	fixture.keyState = "ready";
 	fixture.wdks = new Map([["ws_1:1", WDK]]);
 	fixture.reconcile.mockReset().mockResolvedValue([]);
@@ -272,6 +341,7 @@ beforeEach(async () => {
 });
 afterEach(() => {
 	unmount();
+	vi.restoreAllMocks();
 	vi.useRealTimers();
 	vi.unstubAllGlobals();
 	vi.restoreAllMocks();
@@ -476,4 +546,882 @@ it("keeps a failure backoff across a hidden and visible cycle", async () => {
 	failing = false;
 	await settle(POLL_MS);
 	expect(pendingPaths()).toHaveLength(2);
+});
+
+const BROWSER_USER = "offline-owner";
+const browserStore = createOfflineKeyStore(BROWSER_USER);
+let browserStorage: Map<string, string>;
+let browserWindow: EventTarget;
+let browserOnline: boolean;
+let serverIdentity: Awaited<ReturnType<typeof browserIdentity>>;
+let serverRows: import("./workspace-keys.ts").OwnWorkspaceKey[];
+let serverStatus: number;
+let keysStatus: number;
+
+async function browserIdentity(
+	pair: Awaited<ReturnType<typeof generateIdentityKeyPair>>,
+	kekByte = 7,
+) {
+	const salt = new Uint8Array(16).fill(3);
+	return {
+		enrolled: true as const,
+		publicKey: encodeBytes(pair.publicKey),
+		formatVersion: 1,
+		passphraseSalt: encodeBytes(salt),
+		passphraseWrapped: encodeWrapped(
+			await encryptWrapped(
+				pair.privateKey,
+				new Uint8Array(32).fill(kekByte),
+				aad.privateKeyPassphrase(BROWSER_USER),
+			),
+		),
+	};
+}
+
+async function browserMount(offlineOnly = false) {
+	const { browserE2eRuntime } = await import("./runtime.ts");
+	props = {
+		userId: BROWSER_USER,
+		autoLockMinutes: null,
+		runtime: browserE2eRuntime,
+		offlineOnly,
+		children: null,
+	};
+	render();
+	for (let i = 0; i < 10 && !value.ready; i++) await settle();
+	expect(value.ready).toBe(true);
+}
+
+function browserUnmount() {
+	unmount();
+	resetHooks();
+}
+
+async function browserSetup() {
+	await clearDeviceKey();
+	browserStorage = new Map<string, string>();
+	browserWindow = new EventTarget();
+	browserOnline = true;
+	serverStatus = 200;
+	keysStatus = 200;
+	vi.stubGlobal("window", browserWindow);
+	vi.stubGlobal(
+		"document",
+		Object.assign(new EventTarget(), { hidden: false }),
+	);
+	vi.stubGlobal("navigator", {
+		get onLine() {
+			return browserOnline;
+		},
+	});
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => browserStorage.get(key) ?? null,
+		setItem: (key: string, value: string) => {
+			browserStorage.set(key, value);
+		},
+		removeItem: (key: string) => {
+			browserStorage.delete(key);
+		},
+	});
+	const pair = await generateIdentityKeyPair();
+	serverIdentity = await browserIdentity(pair);
+	const wrap = await sealWdk(
+		WDK,
+		await importRecipientPublicKey(pair.publicKey),
+		{
+			workspaceId: "ws_1",
+			keyVersion: 1,
+			recipientUserId: BROWSER_USER,
+			recipientFingerprint: await publicKeyFingerprint(pair.publicKey),
+		},
+	);
+	serverRows = [
+		{
+			membershipKeyId: "membership-key-1",
+			workspaceId: "ws_1",
+			keyVersion: 1,
+			enc: encodeBytes(wrap.enc),
+			ciphertext: encodeBytes(wrap.ciphertext),
+			recipientPublicKey: serverIdentity.publicKey,
+			commitment: await commitWdk(WDK, "ws_1", 1),
+			active: true,
+			requestId: "grant-1",
+		},
+	];
+	fixture.browserSignOut
+		.mockReset()
+		.mockImplementation(async (afterConfirmed?: () => Promise<void>) =>
+			afterConfirmed?.(),
+		);
+	fixture.browserFetcher
+		.mockReset()
+		.mockImplementation(
+			async (input: RequestInfo | URL, init?: RequestInit) => {
+				init?.signal?.throwIfAborted();
+				if (!browserOnline) throw new TypeError("fetch failed");
+				if (input === "/api/e2e/identity")
+					return serverStatus === 200
+						? Response.json(serverIdentity)
+						: new Response(null, { status: serverStatus });
+				if (input === "/api/e2e/keys/mine")
+					return keysStatus === 200
+						? Response.json({ keys: serverRows })
+						: new Response(null, { status: keysStatus });
+				if (input === "/api/e2e/provision/pending")
+					return Response.json({ workspaces: [] });
+				if (input === "/api/e2e/grants/pending")
+					return Response.json({ requests: [] });
+				throw new Error(`Unexpected request ${String(input)}`);
+			},
+		);
+	return pair;
+}
+
+async function browserUnlock(remember = false) {
+	await value.unlock("initial passphrase", remember);
+	await settle();
+	expect(value.state).toBe("ready");
+}
+
+it("browser: cold offline unlock rejects a wrong passphrase and opens only the caller's saved wraps", async () => {
+	const pair = await browserSetup();
+	await browserMount();
+	expect(value.state).toBe("locked");
+	await browserUnlock();
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	const raw = browserStorage.get(browserStore.key);
+	expect(raw).toBeTruthy();
+	expect(raw).not.toContain("initial passphrase");
+	expect(raw).not.toContain(encodeBytes(pair.privateKey));
+	expect(raw).not.toContain(encodeBytes(WDK));
+
+	browserUnmount();
+	browserOnline = false;
+	fixture.browserFetcher.mockClear();
+	await browserMount();
+	expect(value.state).toBe("locked");
+	expect(value.offline).toBe(true);
+	await expect(value.unlock("wrong passphrase", false)).rejects.toMatchObject({
+		reason: "wrong-secret",
+	});
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+
+	await browserUnlock();
+	expect(value.offlineKeyCount).toBe(1);
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	expect(browserStorage.get(browserStore.key)).toBe(raw);
+	expect(fixture.browserFetcher.mock.calls.map(([url]) => url)).toEqual([
+		"/api/e2e/identity",
+	]);
+});
+
+it("browser: reconnect screen can restore the existing remembered key without a network request", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	browserUnmount();
+	browserOnline = false;
+	fixture.browserFetcher.mockClear();
+	await browserMount(true);
+	expect(value.state).toBe("ready");
+	expect(value.offlineKeyCount).toBe(1);
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
+it("browser: a stored workspace wrap must pass the same commitment check offline", async () => {
+	await browserSetup();
+	await browserMount();
+	const copy = browserStore.read();
+	if (copy.kind !== "saved" || !copy.value.keys?.length)
+		throw new Error("Missing valid fixture");
+	const substituted = await commitWdk(new Uint8Array(32), "ws_1", 1);
+	browserStorage.set(
+		browserStore.key,
+		JSON.stringify({
+			...copy.value,
+			keys: copy.value.keys.map((row) => ({ ...row, commitment: substituted })),
+		}),
+	);
+	expect(browserStore.read().kind).toBe("saved");
+	browserUnmount();
+	browserOnline = false;
+	fixture.browserFetcher.mockClear();
+	await browserMount(true);
+	await browserUnlock();
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+	expect(value.offlineKeyCount).toBe(0);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
+it.each([
+	"missing",
+	"damaged JSON",
+	"unknown version",
+	"unsupported KDF",
+	"damaged wrap",
+] as const)("browser: %s cache never becomes an offline enrollment", async (damage) => {
+	await browserSetup();
+	await browserMount();
+	const copy = browserStore.read();
+	if (copy.kind !== "saved" || !copy.value.keys?.length)
+		throw new Error("Missing valid fixture");
+	const raw = {
+		"damaged JSON": "{broken",
+		"unknown version": JSON.stringify({ ...copy.value, version: 2 }),
+		"unsupported KDF": JSON.stringify({
+			...copy.value,
+			identity: { ...copy.value.identity, formatVersion: 2 },
+		}),
+		"damaged wrap": JSON.stringify({
+			...copy.value,
+			keys: copy.value.keys.map((row) => ({ ...row, enc: "broken" })),
+		}),
+	};
+	if (damage === "missing") browserStorage.delete(browserStore.key);
+	else browserStorage.set(browserStore.key, raw[damage]);
+	expect(browserStore.read().kind).toBe(
+		damage === "missing" ? "absent" : "invalid",
+	);
+
+	browserUnmount();
+	browserOnline = false;
+	await browserMount();
+	expect(value.state).toBe("unavailable");
+	expect(value.identity).toBeNull();
+	expect(value.offline).toBe(true);
+});
+
+it.each([
+	401, 403, 404, 200,
+])("browser: authoritative %i/no-identity response wins even when saved keys can open", async (status) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	expect(browserStore.read().kind).toBe("saved");
+	const before = browserStorage.get(browserStore.key);
+	browserUnmount();
+	serverStatus = status;
+	if (status === 200)
+		fixture.browserFetcher.mockResolvedValueOnce(
+			Response.json({ enrolled: false }),
+		);
+	await browserMount();
+	expect(value.available).toBe(status !== 404);
+	expect(value.state).toBe(status === 200 ? "unenrolled" : "unavailable");
+	expect(value.offline).toBe(false);
+	expect(value.identity).toBeNull();
+	expect(browserStorage.get(browserStore.key)).toBe(before);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it.each([
+	"rewrapped",
+	"replaced",
+] as const)("browser: reconnect locks a remembered key when the identity was %s", async (change) => {
+	const pair = await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const oldKey = (await value.workspaceKey("ws_1"))?.wdk;
+	expect(oldKey).toEqual(WDK);
+	const replacement = await browserIdentity(
+		change === "rewrapped" ? pair : await generateIdentityKeyPair(),
+		11,
+	);
+	serverIdentity = replacement;
+	if (change === "replaced") serverRows = [];
+	browserWindow.dispatchEvent(new Event("online"));
+	for (let i = 0; i < 10 && value.state !== ("locked" as string); i++)
+		await settle();
+	expect(value.state).toBe("locked");
+	expect(value.identity).toEqual(replacement);
+	expect(oldKey).toEqual(new Uint8Array(32));
+	if (change === "replaced")
+		await expect(
+			loadWrappedPrivateKey(BROWSER_USER, "device-1"),
+		).rejects.toMatchObject({ reason: "absent" });
+	else
+		expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+			32,
+		);
+	expect(browserStore.read()).toMatchObject({
+		kind: "saved",
+		value: { identity: replacement },
+	});
+	await expect(value.unlock("initial passphrase", false)).rejects.toMatchObject(
+		{ reason: "wrong-secret" },
+	);
+	await value.unlock("new passphrase", false);
+	await settle();
+	expect(value.state).toBe("ready");
+	expect((await value.workspaceKey("ws_1"))?.wdk ?? null).toEqual(
+		change === "replaced" ? null : WDK,
+	);
+});
+
+it("browser: reconnect drops a lost workspace in memory and on disk", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	const oldKey = (await value.workspaceKey("ws_1"))?.wdk;
+	expect(oldKey).toEqual(WDK);
+	serverRows = [];
+	browserWindow.dispatchEvent(new Event("online"));
+	await settle();
+	expect(oldKey).toEqual(new Uint8Array(32));
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+	expect(browserStore.read()).toMatchObject({
+		kind: "saved",
+		value: { keys: [] },
+	});
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(true);
+	await browserUnlock();
+	expect(value.offlineKeyCount).toBe(0);
+});
+
+it("browser: a peer tab's sync drops a lost workspace immediately", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	const oldKey = (await value.workspaceKey("ws_1"))?.wdk;
+	expect(oldKey).toEqual(WDK);
+	expect(browserStore.write(serverIdentity, [])).toBe(true);
+	browserWindow.dispatchEvent(
+		Object.assign(new Event("storage"), { key: browserStore.key }),
+	);
+	expect(oldKey).toEqual(new Uint8Array(32));
+	browserOnline = false;
+	browserWindow.dispatchEvent(new Event("offline"));
+	await settle();
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+});
+
+it.each([
+	401, 403, 404,
+])("browser: workspace-key response %i retires the identity and keeps storage", async (status) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const oldKey = (await value.workspaceKey("ws_1"))?.wdk;
+	expect(oldKey).toEqual(WDK);
+	const before = browserStorage.get(browserStore.key);
+	keysStatus = status;
+	await value.refresh();
+	await settle();
+	expect(value.state).toBe("unavailable");
+	expect(value.offline).toBe(false);
+	expect(oldKey).toEqual(new Uint8Array(32));
+	expect(browserStorage.get(browserStore.key)).toBe(before);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it.each([
+	"503",
+	"HTML",
+] as const)("browser: %s workspace-key reads back off and keep the verified identity unlocked", async (kind) => {
+	await browserSetup();
+	await browserMount();
+	const before = browserStorage.get(browserStore.key);
+	keysStatus = 503;
+	const defaultResponse = fixture.browserFetcher.getMockImplementation();
+	if (kind === "HTML") {
+		fixture.browserFetcher.mockImplementation((input, init) =>
+			input === "/api/e2e/keys/mine"
+				? Promise.resolve(new Response("<html>Proxy</html>"))
+				: defaultResponse?.(input, init),
+		);
+	}
+	await value.refresh();
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(value.identity).toEqual(serverIdentity);
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	await browserUnlock();
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+	expect(browserStorage.get(browserStore.key)).toBe(before);
+	fixture.browserFetcher.mockClear();
+	for (const elapsed of [1000, 1000, 1000, 1000, 2000, 1000])
+		await settle(elapsed);
+	expect(
+		fixture.browserFetcher.mock.calls.filter(
+			([url]) => url === "/api/e2e/keys/mine",
+		),
+	).toHaveLength(3);
+	if (defaultResponse)
+		fixture.browserFetcher.mockImplementation(defaultResponse);
+	keysStatus = 200;
+	await settle(8_000);
+	expect(value.state).toBe("ready");
+	expect(value.workspaceKeysUnavailable).toBe(false);
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+});
+
+it("browser: a disabled feature does not poll without a saved copy", async () => {
+	await browserSetup();
+	serverStatus = 404;
+	await browserMount();
+	expect(value.available).toBe(false);
+	expect(value.hasSavedCopy).toBe(false);
+	fixture.browserFetcher.mockClear();
+	await settle(30_000);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
+it("browser: an identity reply alone does not reset key-list backoff", async () => {
+	await browserSetup();
+	await browserMount();
+	keysStatus = 503;
+	await value.refresh();
+	await settle();
+	const pending = Promise.withResolvers<Response>();
+	fixture.browserFetcher
+		.mockResolvedValueOnce(Response.json(serverIdentity))
+		.mockReturnValueOnce(pending.promise);
+	await settle(1_000);
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	pending.resolve(new Response(null, { status: 503 }));
+	await settle();
+	fixture.browserFetcher.mockClear();
+	await settle(1_000);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+	await settle(1_000);
+	expect(fixture.browserFetcher).toHaveBeenCalled();
+});
+
+it("browser: enrolled identity recovery cannot publish an unenrolled state while keys are pending", async () => {
+	await browserSetup();
+	serverStatus = 503;
+	await browserMount();
+	expect(value.state).toBe("unavailable");
+	const keyRead = Promise.withResolvers<Response>();
+	fixture.browserFetcher
+		.mockResolvedValueOnce(Response.json(serverIdentity))
+		.mockReturnValueOnce(keyRead.promise);
+	const refresh = value.refresh();
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(value.identity).toEqual(serverIdentity);
+	keyRead.resolve(Response.json({ keys: serverRows }));
+	await refresh;
+});
+
+it.each([
+	401, 403, 404,
+])("browser: an identity %i disables offline eligibility only for 401", async (status) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const before = browserStorage.get(browserStore.key);
+	serverStatus = status;
+	await value.refresh();
+	expect(readOfflineAccount(true)?.inactive).toBe(
+		status === 401 ? true : undefined,
+	);
+	expect(browserStorage.get(browserStore.key)).toBe(before);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(true);
+	expect(value.state).toBe(status === 401 ? "unavailable" : "ready");
+});
+
+it("browser: a verified identity re-enables Remember after an identity 401", async () => {
+	await browserSetup();
+	await browserMount();
+	serverStatus = 401;
+	await value.refresh();
+	expect(readOfflineAccount()).toBeNull();
+	serverStatus = 200;
+	await value.refresh();
+	await settle();
+	expect(readOfflineAccount()?.userId).toBe(BROWSER_USER);
+	await browserUnlock(true);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it("browser: a transient first identity failure can recover the remembered key", async () => {
+	const pair = await browserSetup();
+	await storeWrappedPrivateKey(BROWSER_USER, "device-1", pair.privateKey);
+	serverStatus = 503;
+	await browserMount();
+	expect(value.state).toBe("unavailable");
+	serverStatus = 200;
+	await settle(1_000);
+	expect(value.state).toBe("ready");
+	expect(value.privateKey()).toEqual(pair.privateKey);
+});
+
+it.each([
+	"sign-out",
+	"forget",
+] as const)("browser: %s removes cached and remembered keys", async (action) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	expect(readOfflineAccount()?.userId).toBe(BROWSER_USER);
+	expect(browserStore.read().kind).toBe("saved");
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+	if (action === "forget") await value.forgetDevice?.();
+	else await value.signOut();
+	expect(browserStore.read().kind).toBe("forgotten");
+	await expect(
+		loadWrappedPrivateKey(BROWSER_USER, "device-1"),
+	).rejects.toMatchObject({ reason: "absent" });
+	if (action === "sign-out") {
+		expect(readOfflineAccount()).toBeNull();
+		expect(fixture.browserSignOut).toHaveBeenCalledOnce();
+	} else {
+		// A background refresh cannot silently re-enable a forgotten copy.
+		await value.refresh();
+		expect(browserStore.read().kind).toBe("forgotten");
+	}
+});
+
+it("browser: refused storage does not prevent online passphrase unlock", async () => {
+	await browserSetup();
+	vi.stubGlobal("localStorage", {
+		getItem() {
+			throw new DOMException("denied", "SecurityError");
+		},
+		removeItem() {
+			throw new DOMException("denied", "SecurityError");
+		},
+	});
+	await browserMount();
+	expect(value.storageUnavailable).toBe(true);
+	await browserUnlock();
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+});
+
+it("browser: a remembered key must match the identity and is kept on mismatch", async () => {
+	await browserSetup();
+	const other = await generateIdentityKeyPair();
+	await storeWrappedPrivateKey(BROWSER_USER, "device-1", other.privateKey);
+	await browserMount();
+	expect(value.state).toBe("locked");
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it("browser: an unreadable remembered key is kept and unlock asks for the passphrase", async () => {
+	const pair = await browserSetup();
+	await storeWrappedPrivateKey(
+		BROWSER_USER,
+		"previous-device-id",
+		pair.privateKey,
+	);
+	await browserMount();
+	expect(value.state).toBe("locked");
+	await expect(
+		loadWrappedPrivateKey(BROWSER_USER, "previous-device-id"),
+	).resolves.toEqual(pair.privateKey);
+	await browserUnlock();
+});
+
+it("browser: both key reads send the expected account", async () => {
+	await browserSetup();
+	await browserMount();
+	for (const path of ["/api/e2e/identity", "/api/e2e/keys/mine"]) {
+		const request = fixture.browserFetcher.mock.calls.find(
+			([url]) => url === path,
+		);
+		expect(new Headers(request?.[1]?.headers).get(E2E_ACCOUNT_HEADER)).toBe(
+			BROWSER_USER,
+		);
+	}
+});
+
+it("browser: rejects an offline wrap addressed to a different recipient", async () => {
+	await browserSetup();
+	await browserMount();
+	const copy = browserStore.read();
+	if (copy.kind !== "saved" || !copy.value.keys?.length)
+		throw new Error("Missing fixture wrap");
+	const other = await generateIdentityKeyPair();
+	copy.value.keys[0].recipientPublicKey = encodeBytes(other.publicKey);
+	browserStorage.set(browserStore.key, JSON.stringify(copy.value));
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(true);
+	expect(value.state).toBe("unavailable");
+	expect(value.identity).toBeNull();
+});
+
+it("browser: the tab that rewraps its passphrase saves the new wrap and stays unlocked", async () => {
+	const pair = await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const replacement = await browserIdentity(pair, 11);
+	if (!value.identity || !value.applyPassphraseRewrap)
+		throw new Error("Missing browser identity");
+	value.applyPassphraseRewrap(value.identity, {
+		passphraseWrapped: replacement.passphraseWrapped,
+		passphraseSalt: replacement.passphraseSalt,
+	});
+	serverIdentity = replacement;
+	await settle();
+	expect(value.state).toBe("ready");
+	expect(value.identity).toEqual(replacement);
+	expect(browserStore.read()).toMatchObject({
+		kind: "saved",
+		value: { identity: replacement },
+	});
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+	value.lockNow();
+	await settle();
+	await expect(value.unlock("initial passphrase", true)).rejects.toMatchObject({
+		reason: "wrong-secret",
+	});
+	await value.unlock("new passphrase", true);
+});
+
+it.each([
+	"503",
+	"HTML",
+	"unknown KDF",
+] as const)("browser: %s identity responses retain storage and retry without an offline fallback", async (kind) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const before = browserStorage.get(browserStore.key);
+	fixture.browserFetcher.mockResolvedValueOnce(
+		kind === "503"
+			? new Response(null, { status: 503 })
+			: kind === "HTML"
+				? new Response("<h1>Proxy</h1>", {
+						headers: { "content-type": "text/html" },
+					})
+				: Response.json({ ...serverIdentity, formatVersion: 999 }),
+	);
+	await value.refresh();
+	await settle();
+	expect(value.state).toBe("unavailable");
+	expect(browserStorage.get(browserStore.key)).toBe(before);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+	browserOnline = false;
+	await value.refresh();
+	await settle();
+	expect(value.state).toBe("unavailable");
+	expect(value.identity).toBeNull();
+	browserOnline = true;
+	// The retry timer, alone, must recover the identity.
+	await settle(1_000);
+	expect(value.state).toBe("locked");
+	expect(value.identity).toEqual(serverIdentity);
+});
+
+it.each([
+	"refused",
+	"offline after refusal",
+] as const)("browser: adopting a rewrapped identity keeps saved workspace wraps when the key read is %s", async (kind) => {
+	const pair = await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const cached = browserStore.read();
+	if (cached.kind !== "saved" || !cached.value.keys?.length)
+		throw new Error("Missing cached workspace wraps");
+	serverIdentity = await browserIdentity(pair, 11);
+	keysStatus = 503;
+	if (kind === "offline after refusal") {
+		await value.refresh();
+		await settle();
+		expect(value.state).toBe("locked");
+		expect(value.workspaceKeysUnavailable).toBe(true);
+		fixture.browserFetcher
+			.mockResolvedValueOnce(Response.json(serverIdentity))
+			.mockRejectedValueOnce(new TypeError("fetch failed"));
+	}
+	await value.adoptPrivateKey(pair.privateKey, true);
+	await settle();
+	expect(browserStore.read()).toMatchObject({
+		kind: "saved",
+		value: { identity: serverIdentity, keys: cached.value.keys },
+	});
+	expect(value.state).toBe("ready");
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+});
+
+it.each([
+	new Response(null, { status: 403 }),
+	new Response("<h1>Proxy</h1>", { headers: { "content-type": "text/html" } }),
+])("browser: adoption suspends on an unavailable identity (%#)", async (response) => {
+	const pair = await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const raw = browserStorage.get(browserStore.key);
+	fixture.browserFetcher.mockResolvedValueOnce(response);
+	await expect(value.adoptPrivateKey(pair.privateKey, true)).rejects.toThrow();
+	await settle();
+	expect(value.state).toBe("unavailable");
+	expect(browserStorage.get(browserStore.key)).toBe(raw);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it.each([
+	"manual",
+	"idle",
+] as const)("browser: a %s lock survives an error followed by a good refresh", async (reason) => {
+	await browserSetup();
+	vi.spyOn(Date, "now").mockReturnValue(0);
+	await browserMount();
+	await browserUnlock(true);
+	if (reason === "manual") value.lockNow();
+	else {
+		vi.mocked(Date.now).mockReturnValue(15 * 60_000);
+		browserWindow.dispatchEvent(new Event("pageshow"));
+	}
+	await settle();
+	expect(value.state).toBe("locked");
+	serverStatus = 503;
+	await value.refresh();
+	serverStatus = 200;
+	await value.refresh();
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it("browser: the provider's idle watcher counts trusted input and checks on resume", async () => {
+	await browserSetup();
+	vi.spyOn(Date, "now").mockReturnValue(0);
+	await browserMount();
+	await browserUnlock();
+	vi.mocked(Date.now).mockReturnValue(14 * 60_000);
+	browserWindow.dispatchEvent(
+		Object.defineProperty(new Event("keydown"), "isTrusted", { value: true }),
+	);
+	vi.mocked(Date.now).mockReturnValue(15 * 60_000);
+	browserWindow.dispatchEvent(new Event("pageshow"));
+	await settle();
+	expect(value.state).toBe("ready");
+	expect(await value.workspaceKey("ws_1")).not.toBeNull();
+	vi.mocked(Date.now).mockReturnValue(29 * 60_000);
+	browserWindow.dispatchEvent(new Event("pageshow"));
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(value.lockedByTimeout).toBe(true);
+});
+
+it("browser: a peer's Forget closes stale unlocks and refreshes without refilling the cache", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const staleUnlock = value.unlock;
+	const currentKey = (await value.workspaceKey("ws_1"))?.wdk;
+	await clearDeviceKey();
+	browserStore.clear();
+	fixture.browserFetcher.mockClear();
+	browserWindow.dispatchEvent(
+		Object.assign(new Event("storage"), { key: browserStore.key }),
+	);
+	await expect(staleUnlock("initial passphrase", true)).rejects.toThrow(
+		"No current identity",
+	);
+	await settle();
+	expect(currentKey).toEqual(new Uint8Array(32));
+	expect(value.state).toBe("locked");
+	await expect(staleUnlock("initial passphrase", true)).rejects.toThrow(
+		"No current identity",
+	);
+	expect(fixture.browserFetcher.mock.calls[0]?.[0]).toBe("/api/e2e/identity");
+	expect(browserStore.read().kind).toBe("forgotten");
+	await expect(
+		loadWrappedPrivateKey(BROWSER_USER, "device-1"),
+	).rejects.toMatchObject({ reason: "absent" });
+});
+
+it("browser: a peer's expired session disables offline unlock without erasing keys", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const raw = browserStorage.get(browserStore.key);
+	setOfflineSession(BROWSER_USER, false);
+	browserOnline = false;
+	browserWindow.dispatchEvent(
+		Object.assign(new Event("storage"), { key: OFFLINE_ACCOUNT_KEY }),
+	);
+	await settle();
+	expect(value.state).toBe("unavailable");
+	await value.refresh();
+	await settle();
+	expect(value.identity).toBeNull();
+	expect(browserStorage.get(browserStore.key)).toBe(raw);
+	expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+		32,
+	);
+});
+
+it("browser: a public key change cannot refill a forgotten cache", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	await value.forgetDevice?.();
+	await settle();
+	expect(browserStore.read().kind).toBe("forgotten");
+	serverIdentity = await browserIdentity(await generateIdentityKeyPair(), 11);
+	await value.refresh();
+	await settle();
+	expect(value.identity).toEqual(serverIdentity);
+	expect(value.state).toBe("locked");
+	expect(browserStore.read().kind).toBe("forgotten");
+});
+
+it("browser: a failed sign-out locks without deleting either copy", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	const raw = browserStorage.get(browserStore.key);
+	fixture.browserSignOut.mockImplementationOnce(async () => {
+		expect(browserStorage.get(browserStore.key)).toBe(raw);
+		expect(await loadWrappedPrivateKey(BROWSER_USER, "device-1")).toHaveLength(
+			32,
+		);
+		throw new Error("Sign-out failed");
+	});
+	await expect(value.signOut()).rejects.toThrow("Sign-out failed");
+	await settle();
+	expect(value.state).toBe("locked");
+	expect(browserStorage.get(browserStore.key)).toBe(raw);
+	expect(readOfflineAccount()?.userId).toBe(BROWSER_USER);
+});
+
+it("browser: confirmed account deletion clears keys even if sign-out fails", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock(true);
+	fixture.browserSignOut.mockRejectedValueOnce(
+		new Error("Session already gone"),
+	);
+	await expect(value.signOut({ accountDeleted: true })).rejects.toThrow(
+		"Session already gone",
+	);
+	expect(browserStore.read().kind).toBe("forgotten");
+	expect(readOfflineAccount()).toBeNull();
+	await expect(
+		loadWrappedPrivateKey(BROWSER_USER, "device-1"),
+	).rejects.toMatchObject({ reason: "absent" });
 });

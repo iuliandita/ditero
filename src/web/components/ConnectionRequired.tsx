@@ -1,12 +1,14 @@
-import { useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import { m } from "../../paraglide/messages.js";
 import { connectionRetry } from "../lib/connection-required.ts";
 import { Button } from "./ui/button.tsx";
 
 export function ConnectionRequired({
 	onRetry,
+	children,
 }: {
 	onRetry: () => Promise<unknown>;
+	children?: ReactNode;
 }) {
 	const heading = useRef<HTMLHeadingElement>(null);
 	const retry = useRef<ReturnType<typeof connectionRetry> | null>(null);
@@ -30,6 +32,7 @@ export function ConnectionRequired({
 			<Button onClick={() => void retry.current?.retry()}>
 				{m.startup_connection_retry()}
 			</Button>
+			{children}
 		</main>
 	);
 }

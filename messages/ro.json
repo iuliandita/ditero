@@ -2144,6 +2144,15 @@
 	"e2e_autolock_never": "Niciodată",
 	"e2e_status_locked": "Blocat",
 	"e2e_status_ready": "Deblocat pe acest dispozitiv",
+	"e2e_identity_unavailable": "Nu există nicio copie utilizabilă a cheilor tale de criptare. Reconectează-te pentru a le actualiza.",
+	"e2e_workspace_keys_unavailable": "Cheile spațiilor de lucru nu sunt disponibile. Ditero va încerca din nou.",
+	"e2e_offline_storage_unavailable": "Acest browser nu a putut salva sau șterge cheile de criptare pentru acces offline. Verifică setările de stocare.",
+	"e2e_offline_files_require_connection": "Reconectează-te pentru a deschide fișierele care nu sunt pe acest dispozitiv.",
+	"e2e_offline_keys_opened": "Chei ale spațiilor de lucru deschise",
+	"e2e_offline_no_keys": "Nu s-a putut deschide nicio cheie de spațiu de lucru. Reconectează-te pentru a le actualiza.",
+	"e2e_forget_device": "Uită acest dispozitiv",
+	"e2e_offline_forget_description": "Asta șterge cheile salvate în acest browser. Va trebui să te reconectezi înainte să poți debloca din nou.",
+	"e2e_forget_description": "Asta șterge cheile salvate în acest browser. Ai nevoie de o conexiune pentru a debloca din nou.",
 	"e2e_unlock_use_recovery": "Folosește codul de recuperare",
 	"e2e_recovery_title": "Introdu codul de recuperare",
 	"e2e_recovery_description": "Codul salvat când ai activat criptarea. Spațiile și literele mari nu contează.",
@@ -2162,6 +2171,7 @@
 	"e2e_regenerate_done": "Cod de recuperare nou salvat. Codul vechi nu mai funcționează.",
 	"e2e_rewrap_conflict": "Setările tale de criptare s-au schimbat în altă parte. Reîncarcă și încearcă din nou.",
 	"e2e_rewrap_failed": "Nu s-a putut salva. Încearcă din nou.",
+	"e2e_rewrap_unconfirmed": "E posibil ca noua ta frază de acces să fi fost salvată. Încearc-o data viitoare când deblochezi.",
 	"e2e_grant_who_overflow": [
 		{
 			"declarations": [

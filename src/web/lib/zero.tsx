@@ -81,10 +81,12 @@ export function AppZeroProvider({
 	userID,
 	runtime = browserZeroRuntime,
 	children,
+	connectionFallback,
 }: {
 	userID: string;
 	runtime?: ZeroRuntime;
 	children: ReactNode;
+	connectionFallback?: ReactNode;
 }) {
 	const [client, setClient] = useState<{
 		zero: ZeroClient;
@@ -364,7 +366,11 @@ export function AppZeroProvider({
 	);
 
 	if (startupFailed && connectionFailed)
-		return <ConnectionRequired onRetry={retryStartup} />;
+		return (
+			<ConnectionRequired onRetry={retryStartup}>
+				{connectionFallback}
+			</ConnectionRequired>
+		);
 	if (startupFailed)
 		return (
 			<main className="flex min-h-dvh flex-col items-center justify-center gap-4 px-6">

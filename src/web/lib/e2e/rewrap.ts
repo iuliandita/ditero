@@ -45,6 +45,7 @@ export class RewrapError extends Error {
 	constructor(
 		readonly reason: RewrapFailure,
 		message: string,
+		readonly status?: number,
 	) {
 		super(message);
 		this.name = "RewrapError";
@@ -198,7 +199,17 @@ export async function postRewrap(
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(body),
 	});
-	if (response.ok) return;
+	if (response.status === 200) {
+		const confirmation: unknown = await response.json().catch(() => null);
+		if (
+			confirmation &&
+			typeof confirmation === "object" &&
+			"formatVersion" in confirmation &&
+			confirmation.formatVersion === body.formatVersion
+		)
+			return;
+		throw new RewrapError("failed", "rewrap: unexpected confirmation");
+	}
 	// 409 is the compare-and-set losing: the wrap moved under this client, so
 	// the replacement it built is addressed to a value that no longer exists.
 	// Retrying with the same body can only lose again -- the caller has to
@@ -206,5 +217,6 @@ export async function postRewrap(
 	throw new RewrapError(
 		response.status === 409 ? "conflict" : "failed",
 		`rewrap: server refused with ${response.status}`,
+		response.status,
 	);
 }

@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useState } from "react";
 import { settingsSectionFromPath } from "../domain/native-settings.ts";
 import { m } from "../paraglide/messages.js";
 import { ConnectionRequired } from "./components/ConnectionRequired.tsx";
+import { OfflineUnlock } from "./components/e2e/OfflineUnlock.tsx";
+import { UnlockDialog } from "./components/e2e/UnlockDialog.tsx";
 import { BootSkeleton } from "./components/shell/AppSkeleton.tsx";
 import { ConfirmProvider } from "./components/ui/confirm.tsx";
 import { SnackbarProvider, useSnackbar } from "./components/ui/snackbar.tsx";
@@ -13,7 +15,14 @@ import {
 	SyncedDisplayPreferencesProvider,
 } from "./lib/DisplayPreferencesProvider.tsx";
 import { KeyringProvider } from "./lib/e2e/KeyringProvider.tsx";
-import { takeDataKeptNotice } from "./lib/sign-out.ts";
+import {
+	readOfflineAccount,
+	setOfflineSession,
+} from "./lib/e2e/offline-store.ts";
+import {
+	clearBrowserEncryptionAccount,
+	takeDataKeptNotice,
+} from "./lib/sign-out.ts";
 import { TaskDraftProvider } from "./lib/TaskDraftProvider.tsx";
 import { AppZeroProvider } from "./lib/zero.tsx";
 import { AcceptInvite } from "./routes/AcceptInvite.tsx";
@@ -64,7 +73,13 @@ function CarriedNotice() {
 }
 
 function Routes() {
-	const { data: session, isPending, error, refetch } = authClient.useSession();
+	const {
+		data: session,
+		isPending,
+		isRefetching,
+		error,
+		refetch,
+	} = authClient.useSession();
 	const [retryingConnection, setRetryingConnection] = useState(false);
 	const [settled, setSettled] = useState(false);
 	const networkFailed = !session && isConnectionFailure(error);
@@ -72,19 +87,40 @@ function Routes() {
 		if (!isPending) setRetryingConnection(networkFailed);
 		if (!isPending) setSettled(true);
 	}, [isPending, networkFailed]);
-	if (networkFailed || (!session && isPending && retryingConnection))
-		return <ConnectionRequired onRetry={refetch} />;
+	useEffect(() => {
+		if (isPending || isRefetching || error) return;
+		const previous = readOfflineAccount(true);
+		if (!previous) return;
+		const userId = session?.user.id;
+		if (!userId) setOfflineSession(previous.userId, false);
+		else if (previous.userId !== userId)
+			void clearBrowserEncryptionAccount(previous.userId);
+		else setOfflineSession(userId, true);
+	}, [error, isPending, isRefetching, session?.user.id]);
+	const reconnecting =
+		networkFailed || (!session && isPending && retryingConnection);
 	// A signed-out refetch (after any sign-in or sign-up attempt) reports pending
 	// again, and so does the first fetch; only the first may unmount Login.
-	return <SessionRoutes session={session} isPending={isPending && !settled} />;
+	return (
+		<SessionRoutes
+			session={session}
+			isPending={isPending && !settled}
+			authenticatedPending={!!session && (isRefetching || !!error)}
+			onRetry={reconnecting ? refetch : undefined}
+		/>
+	);
 }
 
 function SessionRoutes({
 	session,
 	isPending,
+	authenticatedPending,
+	onRetry,
 }: {
 	session: ReturnType<typeof authClient.useSession>["data"];
 	isPending: boolean;
+	authenticatedPending: boolean;
+	onRetry?: () => Promise<unknown>;
 }) {
 	const userId = isPending ? null : (session?.user.id ?? null);
 	const standalone = (children: ReactNode) => (
@@ -92,16 +128,32 @@ function SessionRoutes({
 			{children}
 		</DisplayPreferencesProvider>
 	);
+	const path = window.location.pathname;
+	if (onRetry) {
+		const account = readOfflineAccount();
+		if (!account || path === "/accept" || path === "/native/authorize")
+			return <ConnectionRequired onRetry={onRetry} />;
+		return (
+			<BrowserAccount
+				key={account.userId}
+				userId={account.userId}
+				onRetry={onRetry}
+			/>
+		);
+	}
 	// Standalone redemption route: no router, but `/accept#token=` must render for
 	// both logged-out and logged-in invitees. AcceptInvite runs its own session +
 	// preview logic; every other path stays on the normal session-gated flow.
-	if (window.location.pathname === "/accept")
-		return standalone(<AcceptInvite />);
+	if (path === "/accept") return standalone(<AcceptInvite />);
 	// Browser consent for a native sign-in: it only needs the session cookie, so
 	// it never mounts Zero or the keyring.
-	if (window.location.pathname === "/native/authorize")
+	if (path === "/native/authorize")
 		return standalone(
-			<NativeAuthorize session={session} isPending={isPending} />,
+			<NativeAuthorize
+				session={session}
+				isPending={isPending}
+				accountPending={authenticatedPending}
+			/>,
 		);
 	if (isPending) return standalone(<BootSkeleton />);
 	if (!session)
@@ -116,39 +168,82 @@ function SessionRoutes({
 			/>,
 		);
 	return (
-		<AppZeroProvider key={session.user.id} userID={session.user.id}>
-			<SyncedDisplayPreferencesProvider
-				key={session.user.id}
-				userId={session.user.id}
-			>
-				<KeyringGate
-					userId={session.user.id}
-					profileEmail={session.user.email}
-				/>
-			</SyncedDisplayPreferencesProvider>
-		</AppZeroProvider>
+		<BrowserAccount
+			key={session.user.id}
+			userId={session.user.id}
+			profileEmail={session.user.email}
+		/>
 	);
 }
 
-// Inside AppZeroProvider because the auto-lock preference is a synced row, and
-// above Workspace because the keyring outlives any one surface: a key unlocked
-// for an attachment must still be unlocked when the user navigates away.
-function KeyringGate({
+// The same account keeps its keyring across reconnect. Only a verified session
+// starts Zero and opens the workspace.
+function BrowserAccount({
 	userId,
 	profileEmail,
+	onRetry,
 }: {
 	userId: string;
-	profileEmail: string;
+	profileEmail?: string;
+	onRetry?: () => Promise<unknown>;
 }) {
-	const { pref } = useUserPref();
+	const [autoLockMinutes, setAutoLockMinutes] = useState(() => {
+		const account = readOfflineAccount();
+		return account?.userId === userId ? account.autoLockMinutes : null;
+	});
+	const [afterUnlock, setAfterUnlock] = useState<(() => void) | null>(null);
+	const unlock = (
+		<OfflineUnlock onRequestUnlock={(focus) => setAfterUnlock(() => focus)} />
+	);
 	return (
-		<KeyringProvider userId={userId} autoLockMinutes={pref.e2eAutoLockMinutes}>
-			<TaskDraftProvider>
-				<Workspace
-					initialSetup={window.location.pathname === "/setup"}
-					profileEmail={profileEmail}
+		<KeyringProvider
+			userId={userId}
+			autoLockMinutes={autoLockMinutes}
+			offlineOnly={!!onRetry}
+		>
+			{onRetry ? (
+				<ConnectionRequired onRetry={onRetry}>{unlock}</ConnectionRequired>
+			) : (
+				<AppZeroProvider userID={userId} connectionFallback={unlock}>
+					<SyncedDisplayPreferencesProvider userId={userId}>
+						<SyncedWorkspace
+							profileEmail={profileEmail}
+							onAutoLockChange={setAutoLockMinutes}
+						/>
+					</SyncedDisplayPreferencesProvider>
+				</AppZeroProvider>
+			)}
+			{afterUnlock && (
+				<UnlockDialog
+					open
+					userId={userId}
+					onOpenChange={(open) => {
+						if (!open) setAfterUnlock(null);
+					}}
+					onUnlocked={afterUnlock}
 				/>
-			</TaskDraftProvider>
+			)}
 		</KeyringProvider>
+	);
+}
+
+function SyncedWorkspace({
+	profileEmail,
+	onAutoLockChange,
+}: {
+	profileEmail?: string;
+	onAutoLockChange: (minutes: number | null) => void;
+}) {
+	const { pref, loading } = useUserPref();
+	useEffect(() => {
+		if (!loading) onAutoLockChange(pref.e2eAutoLockMinutes);
+	}, [loading, onAutoLockChange, pref.e2eAutoLockMinutes]);
+	return (
+		<TaskDraftProvider>
+			<Workspace
+				initialSetup={window.location.pathname === "/setup"}
+				profileEmail={profileEmail}
+			/>
+		</TaskDraftProvider>
 	);
 }

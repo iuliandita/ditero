@@ -484,6 +484,30 @@ Roll back the app and Zero images together. Keep the existing volumes for
 this patch rollback. For the all-in-one bundle, restore the coordinated
 pre-upgrade backup instead. Restoring a snapshot loses later writes.
 
+## Browser offline encryption keys
+
+After an upgrade, an online key refresh saves encrypted copies of the user's
+identity and workspace-key wraps for offline unlock. The coordinated server
+backup already includes those records. Restoring it still requires a usable
+passphrase, recovery code, or remembered browser. New browser remembered-key
+records also carry a public account ID so a delayed cleanup for an earlier
+account leaves the current account's key alone. Existing records still open
+with their original account and device. Android and desktop keep their
+existing key storage.
+
+Browser key errors and a failed sign-out leave saved keys available for the
+next verified session. A missing session or a 401 from a key endpoint
+disables offline unlock until the browser verifies the session or identity.
+A valid workspace-key list replaces the saved workspace wraps, including an
+empty list. A confirmed sign-out, account deletion,
+account switch, or **Forget this device** clears the local keys. A valid
+response with a new identity public key discards the old wraps and remembered
+key. A new passphrase wrap for the same identity keeps the remembered key.
+
+An older web client ignores these saved wraps during rollback. To remove the
+wraps before rolling back, use **Forget this device** under Encrypted files.
+See [Client storage and active-origin risk](../security.md#client-storage-and-active-origin-risk).
+
 ## Unsent offline edits on user devices
 
 Edits made offline live only on the device until it reconnects. No server backup

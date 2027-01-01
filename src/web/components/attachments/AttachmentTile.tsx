@@ -18,6 +18,7 @@ export type AttachmentDisplayState =
 	| "ready"
 	| "locked"
 	| "unenrolled"
+	| "unavailable"
 	| "pending"
 	| "unrecoverable"
 	| "integrity";
@@ -162,11 +163,13 @@ export function AttachmentTile({
 					]
 				: state === "unenrolled"
 					? [m.attachment_key_pending_self()]
-					: state === "locked"
-						? [m.e2e_status_locked()]
-						: state === "integrity"
-							? [m.attachment_error_integrity()]
-							: [];
+					: state === "unavailable"
+						? [m.e2e_identity_unavailable()]
+						: state === "locked"
+							? [m.e2e_status_locked()]
+							: state === "integrity"
+								? [m.attachment_error_integrity()]
+								: [];
 	const accessibleLabel =
 		state === "ready"
 			? `${displayName}, ${size}`

@@ -23,6 +23,35 @@ beforeEach(async () => {
 });
 
 describe("device-store", () => {
+	it("a late browser sign-out leaves the new account's remembered key in place", async () => {
+		const previous = createDeviceStore(undefined, "previous");
+		const next = createDeviceStore(undefined, "next");
+		const nextKey = secret();
+		await previous.storeWrappedPrivateKey("previous", "device", secret());
+		await next.storeWrappedPrivateKey("next", "device", nextKey);
+		await previous.clearDeviceKey();
+		expect(await next.loadWrappedPrivateKey("next", "device")).toEqual(nextKey);
+		await expect(
+			previous.loadWrappedPrivateKey("previous", "device"),
+		).rejects.toMatchObject({ reason: "absent" });
+	});
+
+	it("checks the write fence after encrypting a remembered key", async () => {
+		const next = createDeviceStore(undefined, "next");
+		let current = true;
+		const saving = next.storeWrappedPrivateKey(
+			"next",
+			"device",
+			secret(),
+			() => current,
+		);
+		current = false;
+		await saving;
+		await expect(
+			next.loadWrappedPrivateKey("next", "device"),
+		).rejects.toMatchObject({ reason: "absent" });
+	});
+
 	it("isolates remembered keys across scopes with the same identity and device", async () => {
 		for (const scope of ["", " ", "\t"]) {
 			expect(() => createDeviceStore(scope)).toThrow(

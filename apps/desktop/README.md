@@ -110,6 +110,12 @@ and durably saved pending edits stay on the device; retry does not clear them.
 Offline access cannot discover a remote revocation until the server is reachable;
 the last verified expiry bounds this access, matching Android's policy.
 
+Discovering encryption keys at startup still requires a connection. The desktop
+encryption timer starts when the keys are unlocked.
+
+When switching accounts on the browser's native sign-in consent page, the
+browser clears its saved encryption keys after the server confirms sign-out.
+
 Unit tests cover the host decision matrix, protected evidence persistence, failed
 refusal cleanup, concurrent request fences, bounded multi-account keyring records,
 legacy migration, real TLS refusal classification, and the shared client startup

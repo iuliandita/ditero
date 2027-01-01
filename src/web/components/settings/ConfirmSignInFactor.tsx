@@ -18,6 +18,7 @@ import { SignOutOtherSessions } from "./SignOutOtherSessions.tsx";
 export function ConfirmSignInFactor({
 	action,
 	grantId,
+	disabled = false,
 	description,
 	returnFocus,
 	onClose,
@@ -25,6 +26,7 @@ export function ConfirmSignInFactor({
 }: {
 	action: FactorAction;
 	grantId?: string;
+	disabled?: boolean;
 	description?: string;
 	// For a trigger that is disabled while its request runs and so loses focus.
 	returnFocus?: RefObject<HTMLElement | null>;
@@ -40,7 +42,7 @@ export function ConfirmSignInFactor({
 
 	async function confirm(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
-		if (busy) return;
+		if (busy || disabled) return;
 		setBusy(true);
 		setError(null);
 		setLimited(false);
@@ -116,7 +118,10 @@ export function ConfirmSignInFactor({
 						)}
 					</div>
 					{limited && (
-						<SignOutOtherSessions disabled={busy} onBusyChange={setBusy} />
+						<SignOutOtherSessions
+							disabled={busy || disabled}
+							onBusyChange={setBusy}
+						/>
 					)}
 					<DialogFooter>
 						<Button
@@ -127,7 +132,7 @@ export function ConfirmSignInFactor({
 						>
 							{m.action_close()}
 						</Button>
-						<Button type="submit" disabled={busy}>
+						<Button type="submit" disabled={busy || disabled}>
 							{m.action_continue()}
 						</Button>
 					</DialogFooter>

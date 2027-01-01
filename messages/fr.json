@@ -2144,6 +2144,15 @@
 	"e2e_autolock_never": "Jamais",
 	"e2e_status_locked": "Verrouillé",
 	"e2e_status_ready": "Déverrouillé sur cet appareil",
+	"e2e_identity_unavailable": "Aucune copie utilisable de tes clés de chiffrement n’est disponible. Reconnecte-toi pour les actualiser.",
+	"e2e_workspace_keys_unavailable": "Les clés des espaces de travail sont indisponibles. Ditero va réessayer.",
+	"e2e_offline_storage_unavailable": "Ce navigateur n’a pas pu enregistrer ou supprimer les clés de chiffrement hors ligne. Vérifie ses paramètres de stockage.",
+	"e2e_offline_files_require_connection": "Reconnecte-toi pour ouvrir les fichiers qui ne sont pas sur cet appareil.",
+	"e2e_offline_keys_opened": "Clés d’espaces de travail ouvertes",
+	"e2e_offline_no_keys": "Aucune clé d’espace de travail n’a pu être ouverte. Reconnecte-toi pour les actualiser.",
+	"e2e_forget_device": "Oublier cet appareil",
+	"e2e_offline_forget_description": "Cela efface les clés enregistrées dans ce navigateur. Tu devras te reconnecter pour pouvoir déverrouiller à nouveau.",
+	"e2e_forget_description": "Cela efface les clés enregistrées dans ce navigateur. Tu devras être en ligne pour déverrouiller à nouveau.",
 	"e2e_unlock_use_recovery": "Utilise plutôt ton code de récupération",
 	"e2e_recovery_title": "Saisis ton code de récupération",
 	"e2e_recovery_description": "Le code que tu as enregistré en activant le chiffrement. Les espaces et les majuscules n'ont pas d'importance.",
@@ -2162,6 +2171,7 @@
 	"e2e_regenerate_done": "Nouveau code de récupération enregistré. L'ancien code ne fonctionne plus.",
 	"e2e_rewrap_conflict": "Tes paramètres de chiffrement ont changé ailleurs. Recharge et réessaie.",
 	"e2e_rewrap_failed": "Impossible d'enregistrer. Réessaie.",
+	"e2e_rewrap_unconfirmed": "Ta nouvelle phrase secrète a peut-être été enregistrée. Essaie-la au prochain déverrouillage.",
 	"e2e_grant_who_overflow": [
 		{
 			"declarations": [

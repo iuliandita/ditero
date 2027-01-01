@@ -1,4 +1,4 @@
-import { authClient } from "../auth-client.ts";
+import { signOutBrowser } from "../browser-sign-out.ts";
 import type {
 	createAttachmentMigrationApi,
 	MigrationBinding,
@@ -37,15 +37,12 @@ export type AttachmentRuntime = {
 export type E2eRuntime = {
 	readonly fetcher: E2eFetcher;
 	readonly attachments?: AttachmentRuntime;
-	readonly signOut: () => Promise<void>;
+	readonly signOut: (afterConfirmed?: () => Promise<void>) => Promise<void>;
 };
 
 export const browserE2eRuntime: E2eRuntime = {
 	fetcher: (input, init) => fetch(input, init),
-	async signOut() {
-		const result = await authClient.signOut();
-		if (result.error) throw result.error;
-	},
+	signOut: signOutBrowser,
 };
 
 export function supportsAttachmentArchiveExport(runtime: E2eRuntime): boolean {

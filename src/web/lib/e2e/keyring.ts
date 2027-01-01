@@ -7,11 +7,11 @@ import {
 import { deriveKek } from "../../../domain/e2e/kdf.ts";
 import { clearDeviceKey } from "./device-store.ts";
 
-// In-memory keyring (design 3.2). Everything it holds -- the unwrapped private
+// In-memory keyring. Everything it holds -- the unwrapped private
 // key and any workspace data keys -- lives only here: locking drops it and
 // nothing writes it to storage. device-store.ts persists the private key under
-// a non-extractable device key; WDKs are never persisted at all, because a
-// stored WDK would outlive the membership that justified handing it over.
+// a non-extractable device key. The browser's offline store holds only wraps
+// and public metadata.
 export type KeyringState = "unenrolled" | "locked" | "ready";
 
 export type EnrolledIdentity = {
@@ -44,6 +44,8 @@ export type KeyringOptions = {
 	// unpinnable expiry is an untestable one.
 	now: () => number;
 	maxAgeMs: number;
+	/** Browsers reject large clock rollbacks when they enforce an idle timeout. */
+	clockRollbackToleranceMs?: number;
 	// Argon2id at m=64 MiB is deliberately expensive, so callers under test
 	// substitute it. Correctness of the real one is pinned by kdf.ts's vectors.
 	derive?: (
@@ -55,7 +57,10 @@ export type KeyringOptions = {
 
 export type Keyring = {
 	state: () => KeyringState;
-	discover: (identity: EnrolledIdentity | null) => void;
+	discover: (
+		identity: EnrolledIdentity | null,
+		preserveUnlock?: boolean,
+	) => void;
 	unlock: (secret: string) => Promise<void>;
 	/**
 	 * Takes an already-unwrapped private key -- the device-store restore path
@@ -72,10 +77,15 @@ export type Keyring = {
 	 * LONGER timeout would lock the user out -- the opposite of the request.
 	 */
 	setMaxAge: (ms: number) => void;
+	/** Records activity from this account's tab, using the event's time. */
+	recordActivity: (at: number) => void;
 	clear: () => Promise<void>;
 	privateKey: () => Uint8Array;
 	putWdk: (workspaceId: string, version: number, wdk: Uint8Array) => void;
 	wdkFor: (workspaceId: string, version: number) => Uint8Array | undefined;
+	retainWdks: (
+		held: readonly { workspaceId: string; keyVersion: number }[],
+	) => void;
 };
 
 const defaultDerive = (secret: string, salt: Uint8Array, version: number) =>
@@ -87,7 +97,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
 
 	let identity: EnrolledIdentity | null = null;
 	let privateKey: Uint8Array | null = null;
-	let unlockedAt = 0;
+	let lastActivity = 0;
 	let epoch = 0;
 	let maxAgeMs = options.maxAgeMs;
 	const wdks = new Map<string, Uint8Array>();
@@ -104,8 +114,15 @@ export function createKeyring(options: KeyringOptions): Keyring {
 	// Expiry is evaluated on read, not on a timer: a timer that does not fire
 	// (a backgrounded tab, a suspended laptop) would leave the keyring readable
 	// past its max age, which is the one case the max age exists for.
-	const expired = () =>
-		privateKey !== null && options.now() - unlockedAt >= maxAgeMs;
+	const expired = () => {
+		if (!Number.isFinite(maxAgeMs)) return false;
+		const elapsed = options.now() - lastActivity;
+		return (
+			privateKey !== null &&
+			(elapsed < -(options.clockRollbackToleranceMs ?? Infinity) ||
+				elapsed >= maxAgeMs)
+		);
+	};
 
 	const state = (): KeyringState => {
 		if (!identity) return "unenrolled";
@@ -115,9 +132,11 @@ export function createKeyring(options: KeyringOptions): Keyring {
 
 	return {
 		state,
-		discover(next) {
+		discover(next, preserveUnlock) {
+			const keep = preserveUnlock && next && next.userId === identity?.userId;
 			identity = next;
-			forget();
+			if (keep) epoch++;
+			else forget();
 		},
 		async unlock(secret) {
 			if (!identity) {
@@ -154,18 +173,30 @@ export function createKeyring(options: KeyringOptions): Keyring {
 				throw new KeyringError("stale", "keyring: unlock was retired");
 			}
 			privateKey = opened;
-			unlockedAt = options.now();
+			lastActivity = options.now();
 		},
 		adopt(restored) {
 			if (!identity) {
 				throw new KeyringError("unenrolled", "keyring: no identity to adopt");
 			}
 			privateKey = restored.slice();
-			unlockedAt = options.now();
+			lastActivity = options.now();
 		},
 		lockNow: forget,
 		setMaxAge(ms) {
 			maxAgeMs = ms;
+		},
+		recordActivity(at) {
+			// A tab can receive a delayed event on resume. Accept it only if
+			// activity was continuous across the idle deadline.
+			if (
+				privateKey &&
+				at > lastActivity &&
+				at <= options.now() &&
+				at - lastActivity < maxAgeMs
+			) {
+				lastActivity = at;
+			}
 		},
 		async clear() {
 			identity = null;
@@ -186,11 +217,25 @@ export function createKeyring(options: KeyringOptions): Keyring {
 			if (state() !== "ready") {
 				throw new KeyringError("locked", "keyring: cannot cache while locked");
 			}
-			wdks.set(`${workspaceId}:${version}`, wdk.slice());
+			const id = `${workspaceId}:${version}`;
+			const previous = wdks.get(id);
+			if (previous?.every((byte, index) => byte === wdk[index])) return;
+			previous?.fill(0);
+			wdks.set(id, wdk.slice());
 		},
 		wdkFor(workspaceId, version) {
 			if (state() !== "ready") return undefined;
 			return wdks.get(`${workspaceId}:${version}`);
+		},
+		retainWdks(held) {
+			const ids = new Set(
+				held.map((row) => `${row.workspaceId}:${row.keyVersion}`),
+			);
+			for (const [id, wdk] of wdks) {
+				if (ids.has(id)) continue;
+				wdk.fill(0);
+				wdks.delete(id);
+			}
 		},
 	};
 }

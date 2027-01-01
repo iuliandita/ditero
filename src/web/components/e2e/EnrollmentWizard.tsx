@@ -49,6 +49,7 @@ export function EnrollmentWizard({
 	open,
 	onOpenChange,
 	userId,
+	accountPending = false,
 	onEnrolled,
 	pendingFileName,
 	onCancelled,
@@ -56,6 +57,7 @@ export function EnrollmentWizard({
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	userId: string;
+	accountPending?: boolean;
 	/**
 	 * Runs once the identity is committed. Gate C attaches the pending file
 	 * here: the wizard's job ends at enrollment, and the parent surface owns
@@ -65,7 +67,7 @@ export function EnrollmentWizard({
 	pendingFileName?: string | null;
 	onCancelled?: () => void;
 }) {
-	const { adoptPrivateKey, runtime } = useKeyring();
+	const { adoptPrivateKey, runtime, state, offline } = useKeyring();
 	const [pane, setPane] = useState<Pane>("passphrase");
 	const [passphrase, setPassphrase] = useState("");
 	const [confirmPassphrase, setConfirmPassphrase] = useState("");
@@ -85,6 +87,7 @@ export function EnrollmentWizard({
 	const deriver = useMemo(() => createDeriver(), []);
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
+	const unavailable = offline || state === "unavailable";
 	function reset() {
 		setPane("passphrase");
 		setPassphrase("");
@@ -176,7 +179,7 @@ export function EnrollmentWizard({
 	}
 
 	async function confirmAndEnroll(): Promise<void> {
-		if (busy || !material) return;
+		if (busy || accountPending || !material) return;
 		let canonical: string;
 		try {
 			// Checksum first, so a single mistyped character says so instead of
@@ -199,9 +202,16 @@ export function EnrollmentWizard({
 	}
 
 	async function submit(current: Material): Promise<void> {
+		if (accountPending) return;
+		if (unavailable) {
+			setRecoveryError(m.e2e_identity_unavailable());
+			return;
+		}
 		setBusy(true);
 		setEnrollError(null);
 		try {
+			// The server accepts a retry with this public key after an
+			// interrupted response. Keep the same code for that retry.
 			const response = await runtime.fetcher("/api/e2e/enroll", {
 				method: "POST",
 				credentials: "include",
@@ -216,20 +226,26 @@ export function EnrollmentWizard({
 				}),
 			});
 			if (!response.ok) {
-				setEnrollError(m.e2e_enroll_failed());
-				setPane("done");
+				if (response.status === 409) {
+					setEnrollError(m.e2e_enroll_failed());
+					setPane("done");
+				} else setRecoveryError(m.e2e_enroll_failed());
 				return;
 			}
-			setPane("done");
 			// The private key is already in hand here, so enrollment leaves the
 			// device unlocked and remembered rather than immediately prompting
 			// for the passphrase that was typed two panes ago.
-			await adoptPrivateKey(current.privateKey, true);
+			try {
+				await adoptPrivateKey(current.privateKey, true);
+			} catch {
+				setRecoveryError(m.e2e_identity_unavailable());
+				return;
+			}
+			setPane("done");
 			onEnrolled?.();
 		} catch (error) {
 			console.error(error);
-			setEnrollError(m.e2e_enroll_failed());
-			setPane("done");
+			setRecoveryError(m.e2e_enroll_failed());
 		} finally {
 			setBusy(false);
 		}
@@ -385,7 +401,7 @@ export function EnrollmentWizard({
 								type="button"
 								className="self-end"
 								data-testid="e2e-recovery-submit"
-								disabled={busy || !typed}
+								disabled={busy || accountPending || !typed}
 								onClick={() => void confirmAndEnroll()}
 							>
 								{busy
@@ -426,7 +442,7 @@ export function EnrollmentWizard({
 									<Button
 										type="button"
 										data-testid="e2e-enroll-retry"
-										disabled={busy || !material}
+										disabled={busy || accountPending || !material}
 										onClick={() => material && void submit(material)}
 									>
 										{m.action_retry()}

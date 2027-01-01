@@ -81,6 +81,12 @@ HTTPS through named attachment operations. Credentials stay native, and each
 transfer captures its server, account, session, and page owner; cancellation or
 ownership changes stop the transfer.
 
+Discovering encryption keys at startup requires a connection. Automatic locking
+on Android uses the time since unlock.
+
+When switching accounts on the browser's native sign-in consent page, the
+browser clears its saved encryption keys after the server confirms sign-out.
+
 Saving opens Android's system document chooser. The client verifies the complete
 encrypted stream before writing plaintext to the selected document. A bounded
 emulator check uploaded a file and saved it through the Storage Access Framework;

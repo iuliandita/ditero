@@ -159,7 +159,14 @@ function acceptMessage(status: number, reason: string): string {
 }
 
 export function AcceptInvite() {
-	const { data: session, isPending } = authClient.useSession();
+	const {
+		data: session,
+		isPending,
+		isRefetching,
+		error,
+	} = authClient.useSession();
+	const waitingForAccount =
+		isPending || (!!session && (isRefetching || !!error));
 	const [confirmation] = useState(() => {
 		const params = new URLSearchParams(window.location.hash.slice(1));
 		return params.has("proof") || params.get("confirm") === "email";
@@ -168,15 +175,19 @@ export function AcceptInvite() {
 		return (
 			<InviteMailboxConfirmation
 				userId={session?.user.id ?? null}
-				isPending={isPending}
+				isPending={waitingForAccount}
 			/>
 		);
 	if (session) {
 		return (
-			<KeyringProvider userId={session.user.id} autoLockMinutes={null}>
+			<KeyringProvider
+				key={session.user.id}
+				userId={session.user.id}
+				autoLockMinutes={null}
+			>
 				<AuthenticatedAcceptInvite
 					userId={session.user.id}
-					isPending={isPending}
+					isPending={waitingForAccount}
 				/>
 			</KeyringProvider>
 		);
@@ -458,7 +469,15 @@ function AcceptInvitePage({
 	]);
 
 	useEffect(() => {
-		if (!fastClaim || !fastWdk || !keyring?.ready || completing.current) return;
+		if (
+			isPending ||
+			!fastClaim ||
+			!fastWdk ||
+			!keyring?.ready ||
+			completing.current
+		)
+			return;
+		if (keyring.state === "unavailable") return;
 		if (keyring.state === "unenrolled") {
 			setEnrollOpen(true);
 			return;
@@ -545,19 +564,26 @@ function AcceptInvitePage({
 		fastInvite,
 		fastWdk,
 		finalize,
+		isPending,
 		keyring,
 		token,
 	]);
 
 	useEffect(() => {
-		if (userId && fastInvite && keyring?.ready && !autoStarted.current) {
+		if (
+			!isPending &&
+			userId &&
+			fastInvite &&
+			keyring?.ready &&
+			!autoStarted.current
+		) {
 			autoStarted.current = true;
 			void beginFastAccept();
 		}
-	}, [beginFastAccept, fastInvite, keyring?.ready, userId]);
+	}, [beginFastAccept, fastInvite, isPending, keyring?.ready, userId]);
 
 	async function join(): Promise<void> {
-		if (busy) return;
+		if (busy || isPending) return;
 		setBusy(true);
 		setError(null);
 		try {
@@ -624,7 +650,7 @@ function AcceptInvitePage({
 		}
 	}
 
-	if (preview.state === "loading" || isPending) {
+	if (preview.state === "loading" || (!userId && isPending)) {
 		return (
 			<div className="mx-auto flex max-w-sm flex-col gap-3 p-6">
 				<p className="text-sm text-muted-foreground">{m.accept_loading()}</p>
@@ -679,7 +705,7 @@ function AcceptInvitePage({
 					<div className="flex flex-col gap-3">
 						<Button
 							type="button"
-							disabled={busy}
+							disabled={busy || isPending}
 							onClick={() => {
 								setBusy(true);
 								void fetch("/api/invite/verify-email", {
@@ -708,17 +734,15 @@ function AcceptInvitePage({
 							data-testid={
 								emailMismatch ? "accept-switch-account" : "accept-join"
 							}
-							disabled={busy}
+							disabled={busy || isPending}
 							onClick={() => {
 								if (!emailMismatch) {
 									void join();
 									return;
 								}
+								if (!keyring) return;
 								setBusy(true);
-								void signOutAndRemoveReplicas(
-									async () => keyring?.signOut(),
-									userId,
-								)
+								void signOutAndRemoveReplicas(keyring.signOut, userId)
 									.then(({ dataKept }) => {
 										// This form is gone once the session ends.
 										if (dataKept) show({ message: m.sign_out_data_kept() });
@@ -838,6 +862,7 @@ function AcceptInvitePage({
 					open={enrollOpen}
 					onOpenChange={setEnrollOpen}
 					userId={userId}
+					accountPending={isPending}
 					onEnrolled={() => setEnrollOpen(false)}
 				/>
 			)}

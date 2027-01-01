@@ -36,6 +36,7 @@ type DeviceRecord = {
 	deviceKey: CryptoKey;
 	nonce: ArrayBuffer;
 	ciphertext: ArrayBuffer;
+	ownerId?: string;
 };
 
 function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -45,7 +46,10 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
 	});
 }
 
-export function createDeviceStore(storageScope?: string) {
+export function createDeviceStore(
+	storageScope?: string,
+	browserAccount?: string,
+) {
 	if (storageScope !== undefined && !storageScope.trim()) {
 		throw new Error("device-store: storage scope must be nonempty");
 	}
@@ -98,6 +102,7 @@ export function createDeviceStore(storageScope?: string) {
 		userId: string,
 		deviceId: string,
 		privateKey: Uint8Array,
+		canStore?: () => boolean,
 	): Promise<void> {
 		const deviceKey = await crypto.subtle.generateKey(
 			{ name: "AES-GCM", length: 256 },
@@ -115,10 +120,14 @@ export function createDeviceStore(storageScope?: string) {
 			bytes(privateKey),
 		);
 		await withStore("readwrite", async (store) => {
-			store.put(
-				{ deviceKey, nonce: nonce.buffer, ciphertext } satisfies DeviceRecord,
-				RECORD_KEY,
-			);
+			if (canStore && !canStore()) return;
+			const record: DeviceRecord = {
+				deviceKey,
+				nonce: nonce.buffer,
+				ciphertext,
+			};
+			if (browserAccount !== undefined) record.ownerId = userId;
+			store.put(record, RECORD_KEY);
 		});
 	}
 
@@ -127,7 +136,12 @@ export function createDeviceStore(storageScope?: string) {
 		deviceId: string,
 	): Promise<Uint8Array> {
 		const record = await readRecord();
-		if (!record) {
+		if (
+			!record ||
+			(browserAccount !== undefined &&
+				record.ownerId !== undefined &&
+				record.ownerId !== browserAccount)
+		) {
 			throw new DeviceStoreError(
 				"absent",
 				"device-store: no key on this device",
@@ -160,6 +174,15 @@ export function createDeviceStore(storageScope?: string) {
 	// key material already copied by same-origin code or another browser.
 	async function clearDeviceKey(): Promise<void> {
 		await withStore("readwrite", async (store) => {
+			// A delayed sign-out for the previous browser account must not
+			// erase a key that the new account just remembered.
+			if (browserAccount !== undefined) {
+				const record = await request<DeviceRecord | undefined>(
+					store.get(RECORD_KEY),
+				);
+				if (record?.ownerId !== undefined && record.ownerId !== browserAccount)
+					return;
+			}
 			store.delete(RECORD_KEY);
 		});
 	}

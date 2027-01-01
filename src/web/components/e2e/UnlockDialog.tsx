@@ -29,7 +29,7 @@ export function UnlockDialog({
 	userId: string;
 	onUnlocked?: () => void;
 }) {
-	const { unlock, lockedByTimeout } = useKeyring();
+	const { unlock, lockedByTimeout, offline, state } = useKeyring();
 	const cryptoAvailable = webCryptoAvailable();
 	const [passphrase, setPassphrase] = useState("");
 	const [remember, setRemember] = useState(true);
@@ -184,15 +184,17 @@ export function UnlockDialog({
 					  thumb zone on mobile. A link, not a second button: it is a
 					  way out, not an alternative of equal standing.
 					*/}
-							<button
-								type="button"
-								data-testid="e2e-use-recovery"
-								className="self-start text-sm underline underline-offset-4"
-								disabled={!cryptoAvailable}
-								onClick={() => setRecovering(true)}
-							>
-								{m.e2e_unlock_use_recovery()}
-							</button>
+							{!offline && state !== "unavailable" && (
+								<button
+									type="button"
+									data-testid="e2e-use-recovery"
+									className="self-start text-sm underline underline-offset-4"
+									disabled={!cryptoAvailable}
+									onClick={() => setRecovering(true)}
+								>
+									{m.e2e_unlock_use_recovery()}
+								</button>
+							)}
 						</div>
 					</>
 				)}

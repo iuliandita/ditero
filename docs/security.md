@@ -338,12 +338,42 @@ aborts the destination stream instead of committing a partial file.
 ### Client storage and active-origin risk
 
 Checking "remember on this device" stores the private key encrypted in IndexedDB under a
-non-extractable WebCrypto key. Workspace keys remain memory-only. This is a deliberate weakening
-from memory-only storage: same-origin code can decrypt the stored record and copy the reusable
-private identity key, even while the UI is locked. Non-extractability protects the wrapping key
-from export, not the identity it decrypts. It avoids repeated mobile passphrase prompts that train
-users to choose weaker secrets. Sign-out and account deletion clear the record in the browser
-performing the action, but the server cannot remotely erase IndexedDB on another offline browser.
+non-extractable WebCrypto key. This weakens the protection provided by memory-only storage.
+Same-origin code can decrypt the stored record and copy the reusable private identity key even
+while the UI is locked. Remembering the device avoids repeated mobile passphrase prompts that train
+users to choose weaker secrets. Confirmed sign-out and account deletion clear the record in the
+browser performing the action. The server cannot remotely erase IndexedDB on another offline browser.
+
+For offline unlock, the browser also saves the server's passphrase-wrapped identity and the
+account's own workspace-key wraps and commitments in local storage, scoped to this server and
+account. Unwrapped workspace keys stay in memory. A stolen device or browser profile lets someone
+guess the passphrase offline using the saved wrap. Argon2id makes guesses more expensive. The
+remembered-device option can open the identity without the passphrase on that device.
+
+The browser locks keys after 15 minutes of inactivity by default and counts activity across open
+tabs for the same account where the browser supports cross-tab messaging. Confirmed sign-out,
+account deletion, switching accounts, and **Forget this device** clear the local wraps and the
+remembered key. A valid identity response with a new public key also discards the old copy and
+requires a new unlock. Refused or unreadable identity responses lock the browser and keep the
+saved keys. With a verified identity, a workspace-key read failure keeps the identity unlocked and
+the app retries. A 401, 403, or 404 from either key endpoint locks the browser. A passphrase
+change keeps the remembered key. The tab making a confirmed change stays unlocked and other tabs
+lock when they see the new wrap. During invite enrollment, the recovery code stays visible while
+the browser rechecks the signed-in account. Confirm the code once the check succeeds.
+
+An HTTP 401 from a key endpoint, including one sent by a sign-in proxy, disables offline unlock
+until the browser verifies the account's session or identity again. A confirmed missing session
+also disables offline unlock. Both cases keep the saved wraps and remembered key. A valid
+workspace-key list replaces the saved workspace wraps, even when the list is empty. This removes
+revoked workspace wraps while preserving the identity wrap and remembered key. A disconnected
+device cannot learn that access has been removed. With the app shell cached, the reconnect screen
+can unlock saved keys for the last signed-in account after a reload. Files that must be fetched
+still need a connection. After **Forget this device**, unlock again while connected to save a
+fresh copy.
+If the browser refuses to remove the saved keys, the site's storage settings can clear them.
+Android and desktop use their existing key storage and bridges. They still
+need a connection to discover the identity on startup, and their lock timer
+still counts from unlock.
 
 The browser also keeps a plaintext copy of the account's synced data (tasks, notes, comments,
 lists, member names) in IndexedDB so the app works offline. Signing out from Settings, switching
@@ -360,8 +390,8 @@ no longer sync. A damaged copy stays until it is deleted from the notice Ditero 
 sign-out. The copy also stays if another tab does not save and close in time, or if the browser
 refuses the removal; Ditero shows a notice when that happens. Over plain HTTP the browser cannot
 tell whether a tab that does not respond is still open, so close other tabs first. An expired or
-remotely revoked session removes nothing, because the edits may still need to sync. Clear the site
-data on a shared device you can no longer sign in to.
+remotely revoked session keeps the synced data and queued edits. It disables offline key unlock
+until the account signs in again. Clear the site data on a shared device you can no longer sign in to.
 
 A device-registry entry or session revocation is not cryptographic revocation. A compromised E2E
 identity must be replaced and every held workspace-key wrap moved to the new identity. Rotation

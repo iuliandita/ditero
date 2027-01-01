@@ -46,6 +46,8 @@ export function RecoverDialog({
 	onDone: () => void;
 }) {
 	const { adoptPrivateKey, identity, runtime } = useKeyring();
+	// This is the compare-and-set input at the time recovery was opened.
+	const [identityAtOpen] = useState(identity);
 	const [pane, setPane] = useState<Pane>("code");
 	const [code, setCode] = useState("");
 	const [codeError, setCodeError] = useState<string | null>(null);
@@ -55,6 +57,7 @@ export function RecoverDialog({
 	const [typed, setTyped] = useState("");
 	const [confirmError, setConfirmError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [codeSaved, setCodeSaved] = useState(false);
 	const [privateKey, setPrivateKey] = useState<Uint8Array | null>(null);
 	// Captured on the pane that opened it, and used as the compare-and-set
 	// token on the next pane. Re-reading it there would defeat the check: it
@@ -75,8 +78,8 @@ export function RecoverDialog({
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
 	useEffect(() => {
-		onDismissable(pane !== "display");
-	}, [pane, onDismissable]);
+		onDismissable(pane !== "display" || codeSaved);
+	}, [pane, codeSaved, onDismissable]);
 
 	async function submitCode(): Promise<void> {
 		if (busy || !code) return;
@@ -132,8 +135,8 @@ export function RecoverDialog({
 			// used has passed through a text field and possibly a clipboard;
 			// leaving either in place keeps one secret nobody should trust.
 			const recovery = await generateRecoveryCode();
-			const version = identity?.formatVersion ?? CURRENT_KDF_VERSION;
-			if (!identity?.passphraseWrapped || !previousRecovery) {
+			const version = identityAtOpen?.formatVersion ?? CURRENT_KDF_VERSION;
+			if (!identityAtOpen?.passphraseWrapped || !previousRecovery) {
 				throw new RewrapError("failed", "recover: identity is incomplete");
 			}
 			await postRewrap(
@@ -144,7 +147,7 @@ export function RecoverDialog({
 						secret: passphrase,
 						purpose: "passphrase",
 						version,
-						previousWrapped: identity.passphraseWrapped,
+						previousWrapped: identityAtOpen.passphraseWrapped,
 						derive: deriver.derive,
 					}),
 					recovery: await buildReplacement({
@@ -191,12 +194,20 @@ export function RecoverDialog({
 			setConfirmError(m.e2e_recovery_confirm_mismatch());
 			return;
 		}
+		setCodeSaved(true);
 		setBusy(true);
+		setConfirmError(null);
 		// The key is in hand and the wraps are already the new ones, so the
 		// device ends unlocked rather than prompting for the passphrase that
 		// was typed one pane ago.
-		await adoptPrivateKey(privateKey, true);
-		setBusy(false);
+		try {
+			await adoptPrivateKey(privateKey, true);
+		} catch {
+			setConfirmError(m.e2e_identity_unavailable());
+			return;
+		} finally {
+			setBusy(false);
+		}
 		onDone();
 	}
 
