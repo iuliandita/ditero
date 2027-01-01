@@ -38,7 +38,7 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "f22920b4a1814c8633d0097c75b982042bd67019a065bc6ad92ddf452a9bedab",
+			"sourceDigest": "5fb6848f8eec2c61de057be76c73ff8745a7398c60d731fcaa3c9f5685fd01b9",
 			"docs": ["docs/runbooks/native-authentication.md"],
 			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
 		},

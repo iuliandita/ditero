@@ -275,6 +275,20 @@ test.each(
 	await passwordRequired(await request(path, confirmed, body));
 });
 
+test("a confirmation ends when the stored password is replaced", async () => {
+	const { email, cookie } = await passwordAccount();
+	const other = await passwordAccount();
+	const confirmed = await confirm(cookie, "add-passkey");
+	expect((await request(OPTIONS, confirmed)).status).toBe(200);
+	await admin.query(
+		`update account set password = (select a.password from account a join "user" u
+		 on u.id = a.user_id where u.email = $2 and a.provider_id = 'credential')
+		 where provider_id = 'credential' and user_id = (select id from "user" where email = $1)`,
+		[email, other.email],
+	);
+	await passwordRequired(await request(OPTIONS, confirmed));
+});
+
 test("confirmation sets a short-lived HttpOnly cookie and stores its hash", async () => {
 	const { cookie } = await passwordAccount();
 	const response = await request(CONFIRM, cookie, {

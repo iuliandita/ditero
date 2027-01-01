@@ -158,8 +158,12 @@ function proofIdentifier(
 	action: FactorAction | "sign-in",
 	password?: string | null,
 ) {
-	const factor = password ? hash(password) : "sign-in";
-	return `ditero-factor-confirmation:${sessionId}:${action}:${factor}`;
+	// Every stored password has its own random salt, so the salt names this
+	// version of it and a later password change ends the proof.
+	const salt = password?.split(":", 1)[0];
+	if (password && !/^[0-9a-f]{32}$/.test(salt ?? ""))
+		throw new Error("Unexpected password hash format");
+	return `ditero-factor-confirmation:${sessionId}:${action}:${salt ?? "sign-in"}`;
 }
 
 function factorCookie(
