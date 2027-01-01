@@ -2,8 +2,8 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "dc357a71a5eec173ce67b8bc5388987dc0ada43d9764efd7a3760ea32774c74f",
-			"noImpact": "Text fields show their limit in place and keep a refused draft for correction; a notice reopens unsaved drafts and sign-out asks before discarding them. All six locales explain this where it happens, and no setup, permission or recovery step in the guides changes."
+			"sourceDigest": "524ad46aba57d03014aacfeabbd791fdca544f8c83012a753e4647ea0657dd3e",
+			"noImpact": "Both export buttons wait for another import or export read of the same account, as import metadata reads already do. The export formats, limits and texts are unchanged."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",

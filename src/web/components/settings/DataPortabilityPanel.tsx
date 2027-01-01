@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { m } from "../../../paraglide/messages.js";
+import { fetchPortabilityRead } from "../../lib/portability-read.ts";
 import { useExportBoundary } from "../../lib/zero.tsx";
 import { Button } from "../ui/button.tsx";
 import { AttachmentArchiveExportDialog } from "./AttachmentArchiveExportDialog.tsx";
@@ -61,10 +62,10 @@ export function DataPortabilityPanel() {
 				}
 			}
 			setWaiting(false);
-			const response = await fetch("/api/portability/export?version=2", {
-				credentials: "same-origin",
-				signal: controller.signal,
-			});
+			const response = await fetchPortabilityRead(
+				"/api/portability/export?version=2",
+				controller.signal,
+			);
 			if (response.status === 413) {
 				setError("limit");
 				return;

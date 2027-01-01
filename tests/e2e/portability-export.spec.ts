@@ -30,6 +30,12 @@ test("downloads a versioned account export with explicit limits", async ({
 		path: screenshotPath,
 		contentType: "image/png",
 	});
+	// Another read of this account holds the one admitted slot.
+	await page.route(
+		"**/api/portability/export?version=2",
+		(route) => route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
+		{ times: 1 },
+	);
 	const downloadPromise = page.waitForEvent("download");
 	await panel.getByRole("button", { name: "Download JSON" }).click();
 	const download = await downloadPromise;
