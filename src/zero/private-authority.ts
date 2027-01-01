@@ -25,6 +25,20 @@ type TaskTarget =
 type ListGraph = { list: List | undefined; tasks: readonly TaskLink[] };
 type TaskGraph = ListGraph & { list: List; task: Task | undefined };
 
+const WRITE_ERRORS = {
+	input: "invalid private mutation arguments",
+	conflict: "private creation conflicts with existing state",
+	reopen: "private task cannot be reopened",
+	list: "list not found",
+	task: "task not found",
+};
+
+export class PrivateWriteError extends Error {
+	constructor(reason: keyof typeof WRITE_ERRORS) {
+		super(WRITE_ERRORS[reason]);
+	}
+}
+
 function denied(): never {
 	throw new MutatorError("denied", "access denied");
 }
@@ -72,12 +86,18 @@ export async function lockPrivateWrite(
 	if (Array.from(grants).length !== 1) denied();
 }
 
+type PrivateListOptions = {
+	mayCreate?: boolean;
+	/** A task is reported missing when this list is outside the workspace. */
+	sourceOfTask?: string;
+};
+
 async function privateLists(
 	tx: Tx,
 	actorId: string,
 	workspaceId: string,
 	listIds: string[],
-	mayCreate = false,
+	{ mayCreate = false, sourceOfTask }: PrivateListOptions = {},
 ) {
 	let lockedCount: number | undefined;
 	// Hold the lists against deletion and foreign-key checks before locking tasks.
@@ -90,8 +110,16 @@ async function privateLists(
 		lockedCount = Array.from(locked).length;
 	}
 	const lists = await tx.run(zql.list.where("id", "IN", listIds));
+	// A row in another workspace reads the same as one that does not exist.
+	if (!mayCreate)
+		for (const listId of listIds)
+			if (
+				!lists.some(
+					(list) => list.id === listId && list.workspaceId === workspaceId,
+				)
+			)
+				throw new PrivateWriteError(listId === sourceOfTask ? "task" : "list");
 	if (
-		(!mayCreate && lists.length !== listIds.length) ||
 		(lockedCount !== undefined && lockedCount !== lists.length) ||
 		lists.some(
 			(list) =>
@@ -227,13 +255,9 @@ export async function assertPrivateGraph(
 	}
 
 	if (target.table === "list") {
-		const [list] = await privateLists(
-			tx,
-			actorId,
-			workspaceId,
-			[target.id],
-			target.action === "create",
-		);
+		const [list] = await privateLists(tx, actorId, workspaceId, [target.id], {
+			mayCreate: target.action === "create",
+		});
 		const tasks =
 			target.action === "delete" ? await privateTaskLinks(tx, target.id) : [];
 		assertParents(tasks);
@@ -248,13 +272,19 @@ export async function assertPrivateGraph(
 	const taskById = zql.task.where("id", target.id).one();
 	const observed = await tx.run(taskById);
 	const creating = target.action === "create";
-	const sourceId = observed?.listId ?? (creating ? target.listId : denied());
+	if (creating && observed && observed.listId !== target.listId) denied();
+	const sourceId = observed?.listId ?? (creating ? target.listId : undefined);
+	if (sourceId === undefined) throw new PrivateWriteError("task");
 	const destinationId = target.action === "move" ? target.listId : sourceId;
-	const lists = await privateLists(tx, actorId, workspaceId, [
-		...new Set([sourceId, destinationId]),
-	]);
+	const lists = await privateLists(
+		tx,
+		actorId,
+		workspaceId,
+		[...new Set([sourceId, destinationId])],
+		creating ? {} : { sourceOfTask: sourceId },
+	);
 	const list = lists.find(({ id }) => id === destinationId);
-	if (!list || (creating && target.listId !== sourceId)) denied();
+	if (!list) denied();
 	if (creating && target.parentId === target.id) denied();
 
 	const parentId = creating

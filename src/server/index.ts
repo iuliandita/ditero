@@ -3,6 +3,7 @@
 // permission runs inside each mutator, driven by /api/zero/mutate.
 import { join } from "node:path";
 import { cors } from "@elysiajs/cors";
+import { consoleLogSink } from "@rocicorp/logger";
 import {
 	getMutator,
 	mustGetMutator,
@@ -692,14 +693,21 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		const result = await handleMutateRequest({
 			dbProvider: retryMutations(refusals.provider),
 			logSink: {
-				log(level, _context, message, ...details) {
+				log(level, context, message, ...details) {
 					// Zero's protocol parser includes malformed input in its errors.
 					if (
 						typeof message === "string" &&
 						message.startsWith("Failed to parse push ")
 					)
-						console.error("Zero push rejected malformed input");
-					else console[level]("PushProcessor", message, ...details);
+						console.error(
+							"Zero push rejected malformed input",
+							message === "Failed to parse push query parameters"
+								? "query"
+								: "body",
+						);
+					// Printing a raw database error would show its detail, which can
+					// quote the submitted row.
+					else consoleLogSink.log(level, context, message, ...details);
 				},
 			},
 			handler: (transact, mutation) => {
@@ -732,7 +740,11 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 							),
 						);
 					if (known && PRIVATE_MUTATORS.has(known.mutatorName))
-						await executePrivateMutation(mutation.args.length, execute);
+						await executePrivateMutation(
+							known.mutatorName,
+							mutation.args.length,
+							execute,
+						);
 					else await execute();
 				});
 			},

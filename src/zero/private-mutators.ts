@@ -6,25 +6,17 @@ import {
 	privateMutationInputs,
 } from "../domain/private-mutation-input.ts";
 import { initialRRule } from "../domain/recurrence.ts";
-import { assertPrivateGraph, lockPrivateWrite } from "./private-authority.ts";
+import {
+	assertPrivateGraph,
+	lockPrivateWrite,
+	PrivateWriteError,
+} from "./private-authority.ts";
 import { type Schema, zql } from "./schema.gen.ts";
 import {
 	childrenFirst,
 	suppliedFields,
 	taskSchedulePatch,
 } from "./task-write-fields.ts";
-
-const WRITE_ERRORS = {
-	input: "invalid private mutation arguments",
-	conflict: "private creation conflicts with existing state",
-	reopen: "private task cannot be reopened",
-};
-
-export class PrivateWriteError extends Error {
-	constructor(reason: keyof typeof WRITE_ERRORS) {
-		super(WRITE_ERRORS[reason]);
-	}
-}
 
 type Tx = Transaction<Schema>;
 type PrivateInput<Name extends PrivateMutationName> = z.infer<
@@ -46,6 +38,17 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 	};
 }
 
+// PostgreSQL's to_timestamp takes a double, so a far-off date reads back up to
+// about a millisecond away from the one written.
+const TIMES: ReadonlySet<string> = new Set(["dueAt", "recurrenceAnchorAt"]);
+function sameStored(column: string, actual: unknown, expected: unknown) {
+	return TIMES.has(column) &&
+		typeof actual === "number" &&
+		typeof expected === "number"
+		? Math.abs(actual - expected) < 2
+		: (actual ?? null) === expected;
+}
+
 function requireCreatedState<T extends object>(
 	actual: T | undefined,
 	expected: Partial<T>,
@@ -53,7 +56,8 @@ function requireCreatedState<T extends object>(
 	if (
 		!actual ||
 		Object.entries(expected).some(
-			([column, value]) => (actual[column as keyof T] ?? null) !== value,
+			([column, value]) =>
+				!sameStored(column, actual[column as keyof T], value),
 		)
 	)
 		throw new PrivateWriteError("conflict");

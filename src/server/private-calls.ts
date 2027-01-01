@@ -1,8 +1,11 @@
 import { privateWorkspacePolicy } from "../config/private-workspaces.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { ConcurrentChangeError } from "../zero/concurrent-change.ts";
-import { PrivateWriteError } from "../zero/private-mutators.ts";
-import { isTransientDatabaseError } from "./retry-mutations.ts";
+import { PrivateWriteError } from "../zero/private-authority.ts";
+import {
+	databaseFailure,
+	isTransientDatabaseError,
+} from "./retry-mutations.ts";
 
 // Registered names that only a browser session may call. A private query or
 // mutator missing here would be open to native clients.
@@ -44,6 +47,7 @@ export function assertPrivateCall(
 }
 
 export async function executePrivateMutation(
+	mutator: string,
 	argCount: number,
 	execute: () => Promise<void>,
 ): Promise<void> {
@@ -55,6 +59,10 @@ export async function executePrivateMutation(
 			throw error;
 		// PostgreSQL errors can contain submitted values. Preserve retry behavior
 		// without passing their messages, details or causes to Zero.
+		console.warn("private write failed", {
+			mutator,
+			...databaseFailure(error),
+		});
 		if (isTransientDatabaseError(error))
 			throw new ConcurrentChangeError("private write needs retry");
 		throw new Error("private write failed");

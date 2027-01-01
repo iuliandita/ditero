@@ -252,6 +252,8 @@ const denied = {
 	details: { name: "MutatorError" },
 };
 const invalid = { error: "app", message: "invalid private mutation arguments" };
+const missingList = { error: "app", message: "list not found" };
+const missingTask = { error: "app", message: "task not found" };
 
 function sendPush(token: string, body: string) {
 	return app.handle(
@@ -643,8 +645,29 @@ test("refuses other owners, other workspaces, the wrong grant and inconsistent t
 				listId: newPrivateId(),
 				sortKey: "a1",
 			}),
+			edit("privateList.delete", w.ref(newPrivateId())),
+			edit("privateTask.delete", w.ref(newPrivateId())),
+			edit("privateTask.create", await w.task(newPrivateId())),
+			edit("privateTask.create", {
+				...(await w.task(list.id)),
+				id: elsewhere.id,
+				title: await w.text("task.title", elsewhere.id, "Task"),
+			}),
 		),
-	).toEqual(Array(8).fill(denied));
+	).toEqual([
+		denied,
+		missingList,
+		missingTask,
+		denied,
+		denied,
+		missingList,
+		missingList,
+		missingList,
+		missingList,
+		missingTask,
+		missingList,
+		denied,
+	]);
 	expect(await storedTask(parent.id)).toMatchObject({
 		list_id: list.id,
 		sort_key: "a0",
@@ -799,6 +822,21 @@ test("independently queued fields merge by arrival, with canonical recurrence an
 		).toEqual([{}]);
 		expect((await storedTask(task.id)).due_at).toEqual(new Date(dueAt));
 	}
+	// These dates read back with a fraction or a millisecond off. Habits also
+	// store the date as their recurrence anchor.
+	const habits = await w.list("habits");
+	expect(await push(token, edit("privateList.create", habits))).toEqual([{}]);
+	for (const dueAt of [
+		extremes[0] + 2,
+		253_402_300_000_002,
+		8_639_999_999_000_000,
+	])
+		expect(
+			await push(
+				token,
+				edit("privateTask.create", { ...(await w.task(habits.id)), dueAt }),
+			),
+		).toEqual([{}]);
 	const canary = "plaintext-secret-that-must-not-leak";
 	const bad = [
 		edit(
@@ -907,7 +945,9 @@ test("the private argument limit applies per edit, and malformed push errors omi
 			message: "Invalid Zero push",
 		});
 	}
-	expect(error).toHaveBeenCalledTimes(2);
+	expect(error.mock.calls).toEqual(
+		Array(2).fill(["Zero push rejected malformed input", "body"]),
+	);
 	expect(inspect(error.mock.calls, { depth: 10 })).not.toContain(canary);
 	expect(
 		(await admin.query("select count(*)::int as count from task")).rows,
@@ -968,7 +1008,9 @@ test.each([
 			.toBe(1);
 		await blocker.query("commit");
 		expect(await outcome(first, 1)).toEqual([{}]);
-		expect(await outcome(second, 1)).toEqual([denied]);
+		expect(await outcome(second, 1)).toEqual([
+			action === "move" ? denied : missingList,
+		]);
 	} finally {
 		await blocker.query("rollback");
 		blocker.release();
@@ -1129,4 +1171,78 @@ test("records every final sealed refusal and redacts SQL errors, with no copy af
 		warn.mockRestore();
 		error.mockRestore();
 	}
+});
+
+test("a failed write logs which constraint refused it, without the row", async () => {
+	const { userId, token } = await actor();
+	const w = await space(userId);
+	const list = await w.list();
+	const task = await w.task(list.id);
+	const workspaceId = randomUUID();
+	const standardList = randomUUID();
+	const standardTask = randomUUID();
+	await admin.query(
+		"insert into workspace (id, owner_id, kind, name) values ($1, $2, 'shared', 'Ordinary')",
+		[workspaceId, userId],
+	);
+	await admin.query(
+		"insert into membership (id, workspace_id, user_id, role) values ($1, $2, $3, 'owner')",
+		[randomUUID(), workspaceId, userId],
+	);
+	expect(
+		await push(
+			token,
+			edit("privateList.create", list),
+			edit("privateTask.create", task),
+			edit("list.create", {
+				id: standardList,
+				workspaceId,
+				title: "Ordinary list",
+				kind: "tasks",
+				sortKey: "a0",
+			}),
+			edit("task.create", {
+				id: standardTask,
+				listId: standardList,
+				title: "Ordinary task",
+				sortKey: "a0",
+			}),
+		),
+	).toEqual([{}, {}, {}, {}]);
+	const canary = "standard-notes-must-not-reach-the-log";
+	const notes = await w.text("task.notes", task.id, "Sealed notes");
+	const calls: unknown[][] = [];
+	for (const level of ["debug", "info", "warn", "error"] as const)
+		vi.spyOn(console, level).mockImplementation((...args) => {
+			calls.push(args);
+		});
+	await admin.query(
+		"alter table task add constraint fixture_sort_key check (sort_key <> 'a5')",
+	);
+	try {
+		const results = await push(
+			token,
+			edit("task.update", { id: standardTask, notes: canary, sortKey: "a5" }),
+			edit("privateTask.update", { ...w.ref(task.id), notes, sortKey: "a5" }),
+		);
+		expect(results.map(({ error }) => error)).toEqual(["app", "app"]);
+	} finally {
+		await admin.query("alter table task drop constraint fixture_sort_key");
+	}
+	expect(calls).toContainEqual([
+		"private write failed",
+		{
+			mutator: "privateTask.update",
+			code: "23514",
+			constraint: "fixture_sort_key",
+		},
+	]);
+	const logged = inspect(calls, {
+		depth: 12,
+		maxArrayLength: null,
+		maxStringLength: null,
+	});
+	expect(logged).toContain("violates check constraint");
+	expect(logged).not.toContain(canary);
+	expect(logged).not.toContain(notes);
 });

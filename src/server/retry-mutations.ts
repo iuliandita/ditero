@@ -35,6 +35,26 @@ export function isTransientDatabaseError(error: unknown): boolean {
 	return false;
 }
 
+/** The parts of a database error that never quote a submitted value. */
+export function databaseFailure(error: unknown): {
+	code: string;
+	constraint?: string;
+} {
+	for (
+		let current = error, depth = 0;
+		current instanceof Error && depth < 5;
+		current = current.cause, depth++
+	)
+		if ("code" in current && typeof current.code === "string")
+			return {
+				code: current.code,
+				...("constraint" in current && typeof current.constraint === "string"
+					? { constraint: current.constraint }
+					: {}),
+			};
+	return { code: "unknown" };
+}
+
 // Zero records any failed mutation as refused, and the client then drops the
 // edit. This reruns one that hit a temporary database error. If it keeps
 // failing, it also fails the transaction that would record the refusal, so the
