@@ -1,0 +1,126 @@
+import { type FormEvent, useId, useState } from "react";
+import { Button } from "@/components/ui/button";
+import {
+	Dialog,
+	DialogContent,
+	DialogDescription,
+	DialogFooter,
+	DialogHeader,
+	DialogTitle,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import type { FactorAction } from "../../../domain/factor-action.ts";
+import { m } from "../../../paraglide/messages.js";
+import { authErrorMessage } from "../../lib/auth-messages.ts";
+import { confirmSignInFactor } from "../../lib/factor-confirmation.ts";
+import { SignOutOtherSessions } from "./SignOutOtherSessions.tsx";
+
+export function ConfirmSignInFactor({
+	action,
+	onClose,
+	onConfirmed,
+}: {
+	action: FactorAction;
+	onClose: () => void;
+	onConfirmed: () => void;
+}) {
+	const id = useId();
+	const [trigger] = useState(() => document.activeElement);
+	const [password, setPassword] = useState("");
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const [limited, setLimited] = useState(false);
+
+	async function confirm(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		if (busy) return;
+		setBusy(true);
+		setError(null);
+		setLimited(false);
+		try {
+			const { data, error } = await confirmSignInFactor(action, password);
+			if (data?.status === true && !error) {
+				onConfirmed();
+				return;
+			}
+			setLimited(error?.status === 429);
+			setError(
+				error?.status === 429
+					? m.security_confirm_factor_rate_limit()
+					: authErrorMessage(
+							{
+								code:
+									error && "code" in error && typeof error.code === "string"
+										? error.code
+										: undefined,
+								status: error?.status,
+							},
+							m.security_confirm_factor_error,
+						),
+			);
+		} catch {
+			setError(m.security_confirm_factor_error());
+		} finally {
+			setBusy(false);
+			setPassword("");
+		}
+	}
+
+	return (
+		<Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+			<DialogContent
+				showCloseButton={false}
+				onCloseAutoFocus={(event) => {
+					if (trigger instanceof HTMLElement && trigger.isConnected) {
+						event.preventDefault();
+						trigger.focus();
+					}
+				}}
+			>
+				<DialogHeader>
+					<DialogTitle>{m.security_confirm_factor_title()}</DialogTitle>
+					<DialogDescription>
+						{m.security_confirm_factor_description()}
+					</DialogDescription>
+				</DialogHeader>
+				<form className="grid gap-4" onSubmit={(event) => void confirm(event)}>
+					<div className="grid gap-1">
+						<label htmlFor={id}>{m.security_password_placeholder()}</label>
+						<Input
+							id={id}
+							type="password"
+							autoComplete="current-password"
+							required
+							readOnly={busy}
+							aria-invalid={error !== null}
+							aria-describedby={error ? `${id}-error` : undefined}
+							value={password}
+							onChange={(event) => setPassword(event.target.value)}
+						/>
+						{error && (
+							<p id={`${id}-error`} role="alert" className="text-destructive">
+								{error}
+							</p>
+						)}
+					</div>
+					{limited && (
+						<SignOutOtherSessions disabled={busy} onBusyChange={setBusy} />
+					)}
+					<DialogFooter>
+						<Button
+							type="button"
+							variant="outline"
+							disabled={busy}
+							onClick={onClose}
+						>
+							{m.action_close()}
+						</Button>
+						<Button type="submit" disabled={busy}>
+							{m.action_continue()}
+						</Button>
+					</DialogFooter>
+				</form>
+			</DialogContent>
+		</Dialog>
+	);
+}

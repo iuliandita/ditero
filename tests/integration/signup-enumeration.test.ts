@@ -256,29 +256,27 @@ async function injectSignupCreateFailure(
 	failure: Error,
 ) {
 	const context = await auth.$context;
-	const transaction = context.adapter.transaction.bind(context.adapter);
+	const adapter = context.adapter;
 	const injected = vi.fn(() => {
 		throw failure;
 	});
-	const adapter = vi
-		.spyOn(context.adapter, "transaction")
-		.mockImplementation((callback) =>
-			transaction(async (scoped) => {
-				const create = scoped.create.bind(scoped);
-				const scopedCreate = vi
-					.spyOn(scoped, "create")
-					.mockImplementation(async (input) => {
-						if (input.model === model) return injected();
-						return create(input);
-					});
-				try {
-					return await callback(scoped);
-				} finally {
-					scopedCreate.mockRestore();
-				}
-			}),
-		);
-	return { adapter, injected };
+	context.adapter = {
+		...adapter,
+		transaction: (callback) =>
+			adapter.transaction((scoped) =>
+				callback({
+					...scoped,
+					create: (input) =>
+						input.model === model ? injected() : scoped.create(input),
+				}),
+			),
+	};
+	return {
+		injected,
+		restore: () => {
+			context.adapter = adapter;
+		},
+	};
 }
 
 test.each([
@@ -287,7 +285,7 @@ test.each([
 ] as const)("%s persistence failure stays neutral and is logged", async (model) => {
 	const context = await auth.$context;
 	const failure = new Error(`injected ${model} storage failure`);
-	const { adapter, injected } = await injectSignupCreateFailure(model, failure);
+	const { restore, injected } = await injectSignupCreateFailure(model, failure);
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
 	const authLog = vi.spyOn(context.logger, "error");
 	try {
@@ -303,14 +301,14 @@ test.each([
 		expect(authLog.mock.calls.some((args) => args.includes(failure))).toBe(
 			true,
 		);
-		adapter.mockRestore();
+		restore();
 		await cleanup();
 		await db
 			.insert(tables.user)
 			.values({ id: crypto.randomUUID(), name: "Original", email });
 		expect(await adversarialSignup({})).toEqual(failed);
 	} finally {
-		adapter.mockRestore();
+		restore();
 		log.mockRestore();
 		authLog.mockRestore();
 	}
@@ -321,7 +319,7 @@ test("an API creation refusal after admission stays neutral", async () => {
 		message: "injected storage refusal",
 	});
 	const log = vi.spyOn(console, "error").mockImplementation(() => {});
-	const { adapter, injected } = await injectSignupCreateFailure(
+	const { restore, injected } = await injectSignupCreateFailure(
 		"user",
 		failure,
 	);
@@ -339,7 +337,7 @@ test("an API creation refusal after admission stays neutral", async () => {
 			.values({ id: crypto.randomUUID(), name: "Original", email });
 		expect(await adversarialSignup({})).toEqual(failed);
 	} finally {
-		adapter.mockRestore();
+		restore();
 		log.mockRestore();
 	}
 });

@@ -1,5 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+import { Pool } from "pg";
+import { queriesBlockedBy } from "../support/auth-locks.ts";
 import { currentTOTP } from "../totp.ts";
 import { goToSettings, leaveSettings, signUp, uniqueEmail } from "./helpers.ts";
 
@@ -210,36 +212,139 @@ test("offline passkey loading reports failure and recovers on reopening settings
 	}
 });
 
-test("enrolls and signs in with a passkey", async ({ browser }) => {
+test("enrolls after password confirmation and supports passkey-only sign-in and enrollment", async ({
+	browser,
+}) => {
 	const context = await browser.newContext();
 	const page = await context.newPage();
 	const cdp = await context.newCDPSession(page);
 	await cdp.send("WebAuthn.enable");
-	await cdp.send("WebAuthn.addVirtualAuthenticator", {
-		options: {
-			protocol: "ctap2",
-			transport: "internal",
-			hasResidentKey: true,
-			hasUserVerification: true,
-			isUserVerified: true,
-			automaticPresenceSimulation: true,
-		},
-	});
+	const addAuthenticator = () =>
+		cdp.send("WebAuthn.addVirtualAuthenticator", {
+			options: {
+				protocol: "ctap2",
+				transport: "internal",
+				hasResidentKey: true,
+				hasUserVerification: true,
+				isUserVerified: true,
+				automaticPresenceSimulation: true,
+			},
+		});
+	const { authenticatorId } = await addAuthenticator();
 
-	await signUp(page, uniqueEmail("passkey"));
+	const email = uniqueEmail("passkey");
+	await signUp(page, email);
 	await goToSettings(page);
 	await page.getByTestId("add-passkey").click();
+	const confirmation = page.getByRole("dialog", {
+		name: "Confirm your password",
+	});
+	const password = confirmation.getByLabel("Current password");
+	await expect(password).toBeFocused();
+	await password.fill("wrong-password");
+	await password.press("Enter");
+	await expect(confirmation.getByRole("alert")).toHaveText(
+		"Incorrect password.",
+	);
+	await expect(page.getByTestId("passkey-item")).toHaveCount(0);
+	await password.fill("pw-123456");
+	await password.press("Enter");
 	await expect(page.getByTestId("passkey-item")).toContainText("This device", {
 		timeout: ENROLL_TIMEOUT,
 	});
 
+	const spent = await page.request.get(
+		"/api/auth/passkey/generate-register-options",
+	);
+	expect(spent.status()).toBe(403);
+	expect(await spent.json()).toMatchObject({
+		code: "PASSWORD_CONFIRMATION_REQUIRED",
+	});
+
 	await page.getByTestId("sign-out").click();
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		const removed = await pool.query(
+			`delete from account using "user"
+			 where account.user_id="user".id and "user".email=$1 and provider_id='credential'`,
+			[email],
+		);
+		expect(removed.rowCount).toBe(1);
+	} finally {
+		await pool.end();
+	}
 	await expect(page.getByTestId("signin-passkey")).toBeVisible();
 	await page.getByTestId("signin-passkey").click();
 	await expect(page.getByTestId("workspace")).toBeVisible({
 		timeout: SIGNUP_TIMEOUT,
 	});
+	await cdp.send("WebAuthn.removeVirtualAuthenticator", { authenticatorId });
+	await addAuthenticator();
+	await goToSettings(page);
+	await page.getByTestId("add-passkey").click();
+	await expect(page.getByTestId("passkey-item")).toHaveCount(2, {
+		timeout: ENROLL_TIMEOUT,
+	});
+	await expect(confirmation).toHaveCount(0);
+	const proofPool = new Pool({
+		connectionString: process.env.E2E_DATABASE_URL,
+	});
+	try {
+		const expired = await proofPool.query(
+			`update verification v set expires_at=now()-interval '1 second'
+			 from session s join "user" u on u.id=s.user_id
+			 where u.email=$1 and s.expires_at>now()
+			 and v.identifier='ditero-factor-confirmation:' || s.id || ':sign-in:sign-in'`,
+			[email],
+		);
+		expect(expired.rowCount).toBe(1);
+	} finally {
+		await proofPool.end();
+	}
+	await page.getByTestId("enable-2fa").click();
+	await expect(page.getByRole("alert")).toHaveText(
+		"Sign in again to confirm this change.",
+	);
+	await expect(page.getByTestId("totp-uri")).toHaveCount(0);
 	await context.close();
+});
+
+test("linking a social provider prompts for the current password and retries the link", async ({
+	page,
+}) => {
+	await signUp(page, uniqueEmail("link-provider"));
+	await page.route("**/api/config", async (route) => {
+		const response = await route.fetch();
+		await route.fulfill({
+			json: { ...(await response.json()), socialProviders: ["google"] },
+		});
+	});
+	await goToSettings(page);
+	const provider = page.getByTestId("linked-provider-google");
+	const refusal = page.waitForResponse(
+		(response) =>
+			new URL(response.url()).pathname === "/api/auth/link-social" &&
+			response.status() === 403,
+	);
+	await provider.getByRole("button", { name: "Link Google" }).click();
+	expect(await (await refusal).json()).toMatchObject({
+		code: "PASSWORD_CONFIRMATION_REQUIRED",
+	});
+	const confirmation = page.getByRole("dialog", {
+		name: "Confirm your password",
+	});
+	const password = confirmation.getByLabel("Current password");
+	await password.fill("pw-123456");
+	const retry = page.waitForResponse(
+		(response) => new URL(response.url()).pathname === "/api/auth/link-social",
+	);
+	await password.press("Enter");
+	// The browser fixture does not configure Google. Reaching provider lookup
+	// proves that the retry passed the real server's confirmation guard.
+	expect(await (await retry).json()).toMatchObject({
+		code: "PROVIDER_NOT_FOUND",
+	});
+	await expect(confirmation).toHaveCount(0);
 });
 
 test("supports TOTP enrollment, step-up, recovery, and disable", async ({
@@ -360,4 +465,289 @@ test("the invite-only gate names itself instead of failing blankly", async ({
 		),
 	).toBeVisible({ timeout: ENROLL_TIMEOUT });
 	await expect(page.getByText("sign up failed")).toHaveCount(0);
+});
+
+test("passkey enrollment rechecks its session after waiting for the user lock", async ({
+	page,
+	context,
+}) => {
+	const cdp = await context.newCDPSession(page);
+	await cdp.send("WebAuthn.enable");
+	await cdp.send("WebAuthn.addVirtualAuthenticator", {
+		options: {
+			protocol: "ctap2",
+			transport: "internal",
+			hasResidentKey: true,
+			hasUserVerification: true,
+			isUserVerified: true,
+			automaticPresenceSimulation: true,
+		},
+	});
+	const email = uniqueEmail("passkey-write");
+	await signUp(page, email);
+	await goToSettings(page);
+	await page.getByTestId("add-passkey").click();
+	const confirmation = page.getByRole("dialog", {
+		name: "Confirm your password",
+	});
+	const password = confirmation.getByLabel("Current password");
+	await password.fill("pw-123456");
+
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	const blocker = await pool.connect();
+	try {
+		await blocker.query("begin");
+		const {
+			rows: [{ pid }],
+		} = await blocker.query("select pg_backend_pid() as pid");
+		const {
+			rows: [{ id }],
+		} = await blocker.query('select id from "user" where email=$1 for update', [
+			email,
+		]);
+		const registration = page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname ===
+				"/api/auth/passkey/verify-registration",
+			{ timeout: ENROLL_TIMEOUT },
+		);
+		// If setup fails, still release the lock before Playwright tears down the page.
+		void registration.catch(() => undefined);
+		await password.press("Enter");
+		await expect
+			.poll(() => queriesBlockedBy(pool, pid), { timeout: ENROLL_TIMEOUT })
+			.toEqual([
+				expect.stringMatching(/^select id from "user".*for no key update$/),
+			]);
+		const sessions = await blocker.query(
+			"delete from session where user_id=$1",
+			[id],
+		);
+		expect(sessions.rowCount).toBe(1);
+		await blocker.query("commit");
+		const response = await registration;
+		expect(response.status()).toBe(401);
+		expect(await response.json()).toMatchObject({ code: "SESSION_REQUIRED" });
+		expect(
+			(await pool.query("select id from passkey where user_id=$1", [id])).rows,
+		).toEqual([]);
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await pool.end();
+	}
+});
+
+test("passkey sign-in rechecks the verified credential after waiting for the user lock", async ({
+	browser,
+}) => {
+	const context = await browser.newContext();
+	const page = await context.newPage();
+	const cdp = await context.newCDPSession(page);
+	await cdp.send("WebAuthn.enable");
+	await cdp.send("WebAuthn.addVirtualAuthenticator", {
+		options: {
+			protocol: "ctap2",
+			transport: "internal",
+			hasResidentKey: true,
+			hasUserVerification: true,
+			isUserVerified: true,
+			automaticPresenceSimulation: true,
+		},
+	});
+	const email = uniqueEmail("passkey-sign-in-race");
+	await signUp(page, email);
+	await goToSettings(page);
+	await page.getByTestId("add-passkey").click();
+	const password = page
+		.getByRole("dialog", { name: "Confirm your password" })
+		.getByLabel("Current password");
+	await password.fill("pw-123456");
+	await password.press("Enter");
+	await expect(page.getByTestId("passkey-item")).toHaveCount(1, {
+		timeout: ENROLL_TIMEOUT,
+	});
+	await page.getByTestId("sign-out").click();
+	await expect(page.getByTestId("signin-passkey")).toBeVisible();
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	const blocker = await pool.connect();
+	try {
+		await blocker.query("begin");
+		const {
+			rows: [{ pid }],
+		} = await blocker.query("select pg_backend_pid() as pid");
+		const {
+			rows: [{ id }],
+		} = await blocker.query('select id from "user" where email=$1 for update', [
+			email,
+		]);
+		const response = page.waitForResponse((result) =>
+			result.url().endsWith("/api/auth/passkey/verify-authentication"),
+		);
+		await page.getByTestId("signin-passkey").click();
+		await expect
+			.poll(() => queriesBlockedBy(pool, pid), { timeout: ENROLL_TIMEOUT })
+			.toEqual([
+				expect.stringMatching(/^select id from "user".*for no key update$/),
+			]);
+		expect(
+			(await blocker.query("delete from passkey where user_id=$1", [id]))
+				.rowCount,
+		).toBe(1);
+		await blocker.query("commit");
+		const result = await response;
+		expect(result.status()).toBe(401);
+		expect(await result.json()).toMatchObject({ code: "SESSION_REQUIRED" });
+		expect(
+			(await pool.query("select id from session where user_id=$1", [id]))
+				.rowCount,
+		).toBe(0);
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await pool.end();
+		await context.close();
+	}
+});
+
+test("passkey removal confirms the password before deleting the row", async ({
+	page,
+}) => {
+	const email = uniqueEmail("passkey-removal");
+	await signUp(page, email);
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		const inserted = await pool.query(
+			`insert into passkey (id,name,public_key,user_id,credential_id,counter,device_type,backed_up)
+			 select $2,'Backup device','public-key',id,$2,0,'singleDevice',false
+			 from "user" where email=$1`,
+			[email, email],
+		);
+		expect(inserted.rowCount).toBe(1);
+		await goToSettings(page);
+		const passkey = page.getByTestId("passkey-item");
+		await passkey.getByRole("button", { name: "Remove" }).click();
+		const confirmation = page.getByRole("dialog", {
+			name: "Confirm your password",
+		});
+		await expect(confirmation).toBeVisible();
+		await expect(passkey).toContainText("Backup device");
+		const password = confirmation.getByLabel("Current password");
+		await password.fill("pw-123456");
+		await password.press("Enter");
+		await expect(page.getByTestId("passkeys-empty")).toBeVisible();
+		expect(
+			(await pool.query("select id from passkey where id=$1", [email]))
+				.rowCount,
+		).toBe(0);
+	} finally {
+		await pool.end();
+	}
+});
+
+for (const provider of ["google", "saml-fixture"]) {
+	test(`unlinking ${provider} confirms the password in Settings`, async ({
+		page,
+	}) => {
+		const email = uniqueEmail("unlink-factor");
+		await signUp(page, email);
+		await page.route("**/api/config", async (route) => {
+			const response = await route.fetch();
+			await route.fulfill({
+				json: {
+					...(await response.json()),
+					socialProviders: ["google"],
+					ssoProviders: [
+						{ id: "saml-fixture", name: "Corp SSO", protocol: "saml" },
+					],
+				},
+			});
+		});
+		const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+		try {
+			const seeded = await pool.query(
+				`insert into account (id,account_id,provider_id,user_id,updated_at)
+				 select $1,$1,$2,id,now() from "user" where email=$1`,
+				[email, provider],
+			);
+			expect(seeded.rowCount).toBe(1);
+			await goToSettings(page);
+			const button =
+				provider === "google"
+					? page
+							.getByTestId("linked-provider-google")
+							.getByRole("button", { name: "Unlink Google" })
+					: page.getByTestId("sso-unlink");
+			await button.click();
+			if (provider === "google")
+				await page
+					.getByRole("button", { name: "Confirm unlinking Google" })
+					.click();
+			const dialog = page.getByRole("dialog", {
+				name: "Confirm your password",
+			});
+			await expect(dialog).toBeVisible();
+			expect(
+				(await pool.query("select id from account where id=$1", [email]))
+					.rowCount,
+			).toBe(1);
+			const password = dialog.getByLabel("Current password");
+			await password.fill("pw-123456");
+			await password.press("Enter");
+			await expect(
+				provider === "google"
+					? page.getByRole("button", { name: "Link Google" })
+					: page.getByTestId("sso-link"),
+			).toBeVisible();
+			expect(
+				(await pool.query("select id from account where id=$1", [email]))
+					.rowCount,
+			).toBe(0);
+		} finally {
+			await pool.end();
+		}
+	});
+}
+
+test("a confirmation limit offers sign-out of other sessions after password sign-in", async ({
+	browser,
+	page,
+}) => {
+	const email = uniqueEmail("confirm-recovery");
+	await signUp(page, email);
+	const other = await browser.newContext();
+	try {
+		const origin = new URL(page.url()).origin;
+		const signedIn = await other.request.post(
+			`${origin}/api/auth/sign-in/email`,
+			{
+				headers: { Origin: origin },
+				data: { email, password: "pw-123456" },
+			},
+		);
+		expect(signedIn.ok()).toBe(true);
+		await goToSettings(page);
+		await page.getByTestId("add-passkey").click();
+		const dialog = page.getByRole("dialog", { name: "Confirm your password" });
+		const password = dialog.getByLabel("Current password");
+		for (let n = 0; n < 3; n++) {
+			await password.fill("wrong-password");
+			await password.press("Enter");
+			await expect(dialog.getByRole("alert")).toHaveText("Incorrect password.");
+			await expect(password).toHaveValue("");
+		}
+		await password.fill("pw-123456");
+		await password.press("Enter");
+		await dialog
+			.getByRole("button", { name: "Sign out other sessions" })
+			.click();
+		await expect(dialog.getByRole("status")).toContainText(
+			"Other sessions are signed out",
+		);
+		expect(
+			await (await other.request.get(`${origin}/api/auth/get-session`)).json(),
+		).toBeNull();
+	} finally {
+		await other.close();
+	}
 });

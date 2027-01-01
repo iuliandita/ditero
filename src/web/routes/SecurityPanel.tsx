@@ -4,9 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { m } from "../../paraglide/messages.js";
 import { EncryptedFilesPanel } from "../components/e2e/EncryptedFilesPanel.tsx";
+import { ConfirmSignInFactor } from "../components/settings/ConfirmSignInFactor.tsx";
+import { SignOutOtherSessions } from "../components/settings/SignOutOtherSessions.tsx";
 import { SsoLinkPanel } from "../components/settings/SsoLinkPanel.tsx";
 import { authClient } from "../lib/auth-client.ts";
 import { authErrorMessage } from "../lib/auth-messages.ts";
+import { withRecentSignIn } from "../lib/factor-confirmation.ts";
 import { passkeysAvailable } from "../lib/secure-context.ts";
 
 type PasskeyRecord = { id: string; name?: string | null };
@@ -18,13 +21,18 @@ export function SecurityPanel() {
 	// False until the first list answers, so "none yet" is never claimed early.
 	const [passkeysLoaded, setPasskeysLoaded] = useState(false);
 	const [password, setPassword] = useState("");
+	const [confirmation, setConfirmation] = useState<
+		{ action: "add-passkey" } | { action: "remove-passkey"; id: string } | null
+	>(null);
 	const [totpURI, setTotpURI] = useState<string | null>(null);
 	const [backupCodes, setBackupCodes] = useState<string[]>([]);
 	const [totpCode, setTotpCode] = useState("");
 	const [twoFactorEnabled, setTwoFactorEnabled] = useState(
 		Boolean(session?.user.twoFactorEnabled),
 	);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<string | { passwordLimit: string } | null>(
+		null,
+	);
 	const [passkeysLoadError, setPasskeysLoadError] = useState<string | null>(
 		null,
 	);
@@ -56,11 +64,24 @@ export function SecurityPanel() {
 			return;
 		}
 		setError(null);
-		// Persisted, not display text: a localized name would be stored once and
-		// then render in that locale for every later session. Do not key it.
-		const result = await authClient.passkey.addPasskey({ name: "This device" });
+		let result: Awaited<ReturnType<typeof authClient.passkey.addPasskey>>;
+		try {
+			// A persisted name is shown to the account in every locale.
+			result = await withRecentSignIn("add-passkey", () =>
+				authClient.passkey.addPasskey({ name: "This device" }),
+			);
+		} catch {
+			setError(m.security_error_add_passkey());
+			return;
+		}
 		if (result.error) {
-			setError(authErrorMessage(result.error, m.security_error_add_passkey));
+			if (
+				"code" in result.error &&
+				result.error.code === "PASSWORD_CONFIRMATION_REQUIRED"
+			)
+				setConfirmation({ action: "add-passkey" });
+			else
+				setError(authErrorMessage(result.error, m.security_error_add_passkey));
 			return;
 		}
 		// verify-registration returns the row it created, so render that rather than
@@ -79,12 +100,24 @@ export function SecurityPanel() {
 
 	async function removePasskey(id: string) {
 		setError(null);
-		const result = await authClient.passkey.deletePasskey({ id });
-		if (result.error) {
-			setError(authErrorMessage(result.error, m.security_error_remove_passkey));
-			return;
+		try {
+			const result = await withRecentSignIn("remove-passkey", () =>
+				authClient.passkey.deletePasskey({ id }),
+			);
+			if (result.error?.code === "PASSWORD_CONFIRMATION_REQUIRED") {
+				setConfirmation({ action: "remove-passkey", id });
+				return;
+			}
+			if (result.error) {
+				setError(
+					authErrorMessage(result.error, m.security_error_remove_passkey),
+				);
+				return;
+			}
+			await loadPasskeys();
+		} catch {
+			setError(m.security_error_remove_passkey());
 		}
-		await loadPasskeys();
 	}
 
 	async function enableTwoFactor() {
@@ -95,7 +128,13 @@ export function SecurityPanel() {
 		});
 		// A rolled-back 1.6 server omits `method`; the setup fields identify TOTP.
 		if (result.error || !("totpURI" in result.data)) {
-			setError(authErrorMessage(result.error, m.security_error_enable_2fa));
+			const message = authErrorMessage(
+				result.error,
+				m.security_error_enable_2fa,
+			);
+			setError(
+				result.error?.status === 429 ? { passwordLimit: message } : message,
+			);
 			return;
 		}
 		setPassword("");
@@ -119,13 +158,21 @@ export function SecurityPanel() {
 		setError(null);
 		const result = await authClient.twoFactor.disable({ password });
 		if (result.error) {
-			setError(authErrorMessage(result.error, m.security_error_disable_2fa));
+			const message = authErrorMessage(
+				result.error,
+				m.security_error_disable_2fa,
+			);
+			setError(
+				result.error.status === 429 ? { passwordLimit: message } : message,
+			);
 			return;
 		}
 		setPassword("");
 		setTwoFactorEnabled(false);
 		setBackupCodes([]);
 	}
+
+	const passwordLimited = error !== null && typeof error === "object";
 
 	return (
 		<div className="flex flex-col gap-8">
@@ -270,13 +317,27 @@ export function SecurityPanel() {
 
 			<SsoLinkPanel />
 
+			{confirmation && (
+				<ConfirmSignInFactor
+					action={confirmation.action}
+					onClose={() => setConfirmation(null)}
+					onConfirmed={() => {
+						setConfirmation(null);
+						void (confirmation.action === "add-passkey"
+							? addPasskey()
+							: removePasskey(confirmation.id));
+					}}
+				/>
+			)}
+
 			{session?.user.id && <EncryptedFilesPanel userId={session.user.id} />}
 
 			{error || passkeysLoadError ? (
 				<p role="alert" className="text-sm text-destructive">
-					{error ?? passkeysLoadError}
+					{passwordLimited ? error.passwordLimit : (error ?? passkeysLoadError)}
 				</p>
 			) : null}
+			{passwordLimited && <SignOutOtherSessions />}
 		</div>
 	);
 }

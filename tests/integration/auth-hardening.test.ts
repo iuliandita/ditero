@@ -331,6 +331,19 @@ describe("authentication hardening schema", () => {
 				.from(tables.account)
 				.where(eq(tables.account.id, credential.id)),
 		).toHaveLength(1);
+		const unconfirmed = await send("/unlink-account", { accountId: linkedId });
+		expect(unconfirmed.status).toBe(403);
+		expect(await unconfirmed.json()).toMatchObject({
+			code: "PASSWORD_CONFIRMATION_REQUIRED",
+		});
+		expect(
+			(
+				await send("/confirm-sign-in-factor", {
+					action: "unlink-provider",
+					password: "pw-123456",
+				})
+			).status,
+		).toBe(200);
 		expect(
 			(await send("/unlink-account", { accountId: linkedId })).status,
 		).toBe(200);

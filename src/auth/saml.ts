@@ -257,7 +257,10 @@ export function samlProviderId(idpEntityId: string): string {
 
 // One request at a time carries the signed-in user who started an explicit
 // link. The callback is a cross-site POST, so no session cookie reaches it.
-export const samlLinkIntent = new AsyncLocalStorage<{ userId: string }>();
+export const samlLinkIntent = new AsyncLocalStorage<{
+	userId: string;
+	sessionId: string;
+}>();
 
 export function linkIdentifier(relayState: string): string {
 	return `${LINK_IDENTIFIER_PREFIX}${relayState}`;

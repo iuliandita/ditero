@@ -497,7 +497,17 @@ async function linked(protocol: Protocol) {
 				started.authorization.searchParams.get("nonce") ?? "";
 		return finishOAuth({ handler: app.handleAuthRequest }, provider, started);
 	};
-	const link = await callback(enrollment.cookie);
+	const confirmation = await post(
+		app,
+		"/confirm-sign-in-factor",
+		{
+			action: protocol === "SAML" ? "link-sso" : "link-social",
+			password: "pw-123456",
+		},
+		enrollment.cookie,
+	);
+	expect(confirmation.status, await confirmation.clone().text()).toBe(200);
+	const link = await callback(`${enrollment.cookie}; ${cookies(confirmation)}`);
 	expect(link.location?.searchParams.has("error")).toBe(false);
 	expect(
 		(
@@ -580,11 +590,7 @@ test("native grant stays pending until federated TOTP succeeds", async () => {
 	const { app, callback, userId, code } = await linked("SAML");
 	const context = await app.auth.$context;
 	const sessions = {
-		createSession: async (id: string) => {
-			const row = await context.internalAdapter.createSession(id);
-			if (!row) throw new Error("No session");
-			return row;
-		},
+		createSession: app.createNativeExchangeSession,
 		deleteSession: (token: string) =>
 			context.internalAdapter.deleteSession(token),
 	};

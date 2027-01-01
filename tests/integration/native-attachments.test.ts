@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import { nativeAttachmentRoutes } from "../../src/server/native-auth/attachment-routes.ts";
 import {
 	type Sessions,
@@ -55,7 +55,7 @@ beforeAll(async () => {
 	expect(privilege.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
 	const adapter = (await auth.$context).internalAdapter;
 	sessions = {
-		createSession: (userId) => adapter.createSession(userId, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	store = new NativeGrantStore(restricted, sessions);

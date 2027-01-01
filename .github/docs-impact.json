@@ -2,8 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "dc357a71a5eec173ce67b8bc5388987dc0ada43d9764efd7a3760ea32774c74f",
-			"noImpact": "Text fields show their limit in place and keep a refused draft for correction; a notice reopens unsaved drafts and sign-out asks before discarding them. All six locales explain this where it happens, and no setup, permission or recovery step in the guides changes."
+			"sourceDigest": "87825b78ed58ca0155409cd84e87ef6a5948ae741e6f3dcddbcc4569f8e55240",
+			"docs": ["docs/security.md", "docs/runbooks/sign-in-providers.md"],
+			"note": "Security settings ask for confirmation before passkey and provider changes, explain rate limits and offer to sign out other sessions. Tabs open during the upgrade need a reload, and accounts without a password need a fresh sign-in first. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -37,8 +38,9 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "674d14631b57db7df5830e1867f3869ff66a324a06c9445b562854840f43b8b3",
-			"noImpact": "Invite creation checks addresses with the rule the client uses, which also refuses a domain label ending in a hyphen. Sign-in, sessions, invitation acceptance and stored credentials are unchanged."
+			"sourceDigest": "f22920b4a1814c8633d0097c75b982042bd67019a065bc6ad92ddf452a9bedab",
+			"docs": ["docs/runbooks/native-authentication.md"],
+			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
 		},
 		"compatibility": {
 			"sourceDigest": "5c27d5fe4d79b668405de7d23cfba693c271321cb01574a4d0e14e2cd6fc7348",

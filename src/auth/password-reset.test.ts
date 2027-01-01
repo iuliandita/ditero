@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
-	assertPasswordResetScope,
+	bindPasswordResetUser,
 	resetLinkWithWebCallback,
 	runPasswordReset,
-	withPasswordResetTransaction,
+	withAuthTransaction,
 } from "./password-reset.ts";
 
 afterEach(() => vi.restoreAllMocks());
@@ -54,11 +54,8 @@ function fakeDatabase() {
 
 function fakeFactory() {
 	const calls: Call[] = [];
-	const plain = vi.fn(async (callback: (a: object) => Promise<unknown>) =>
-		callback(adapter),
-	);
 	const adapter = {
-		transaction: plain,
+		transaction: vi.fn(),
 		create: vi.fn(async (input: Call) => {
 			calls.push(input);
 			return input;
@@ -72,20 +69,27 @@ function fakeFactory() {
 			return input;
 		}),
 	};
-	return { factory: () => adapter, adapter, calls, plain };
+	return { factory: () => adapter, adapter, calls };
 }
 
-describe("withPasswordResetTransaction", () => {
-	test("outside a reset the adapter keeps its own transaction", async () => {
+describe("withAuthTransaction", () => {
+	test("an ordinary transaction still checks session creation", async () => {
 		const { database } = fakeDatabase();
-		const { factory, plain } = fakeFactory();
-		const wrapped = withPasswordResetTransaction(
+		const { factory, adapter } = fakeFactory();
+		const wrapped = withAuthTransaction(
 			() => factory as never,
 			database as never,
-		)({} as never) as unknown as { transaction: typeof plain };
-		await wrapped.transaction(async () => "done");
-		expect(plain).toHaveBeenCalledOnce();
-		expect(database.transaction).not.toHaveBeenCalled();
+		)({} as never) as unknown as {
+			transaction: (
+				run: (tx: typeof adapter) => Promise<unknown>,
+			) => Promise<unknown>;
+		};
+		await expect(
+			wrapped.transaction((tx) =>
+				tx.create({ model: "session", data: { userId: "user-1" } }),
+			),
+		).rejects.toMatchObject({ body: { code: "SESSION_REQUIRED" } });
+		expect(adapter.create).not.toHaveBeenCalled();
 	});
 
 	test.each([
@@ -116,7 +120,7 @@ describe("withPasswordResetTransaction", () => {
 	])("revokes in the reset's own transaction after %s", async (_label, write) => {
 		const { database, statements } = fakeDatabase();
 		const { factory } = fakeFactory();
-		const wrapped = withPasswordResetTransaction(
+		const wrapped = withAuthTransaction(
 			() => factory as never,
 			database as never,
 		)({} as never) as unknown as {
@@ -125,15 +129,21 @@ describe("withPasswordResetTransaction", () => {
 			) => Promise<unknown>;
 		};
 		const response = await runPasswordReset(async () => {
-			await wrapped.transaction((adapter) =>
-				write(adapter as Record<string, (input: Call) => Promise<unknown>>),
-			);
+			bindPasswordResetUser("user-1");
+			await wrapped.transaction((adapter) => {
+				expect(statements).toEqual([
+					'select id from "user" where id = ? for no key update',
+				]);
+				return write(
+					adapter as Record<string, (input: Call) => Promise<unknown>>,
+				);
+			});
 			return Response.json({ status: true });
 		});
 		expect(database.transaction).toHaveBeenCalledOnce();
 		expect(statements).toEqual([
+			'select id from "user" where id = ? for no key update',
 			"select set_config('ditero.user_id', ?, true)",
-			'select id from "user" where id = ? for update',
 			expect.stringContaining("with owned as materialized"),
 			'update "user" set email_verified = true, updated_at = statement_timestamp() where id = ?',
 			"update personal_access_token set revoked_at = statement_timestamp() where user_id = ? and revoked_at is null",
@@ -156,7 +166,7 @@ describe("withPasswordResetTransaction", () => {
 test("a reset transaction without a credential write rolls back", async () => {
 	const { database, statements } = fakeDatabase();
 	const { factory } = fakeFactory();
-	const wrapped = withPasswordResetTransaction(
+	const wrapped = withAuthTransaction(
 		() => factory as never,
 		database as never,
 	)({} as never) as unknown as {
@@ -164,12 +174,15 @@ test("a reset transaction without a credential write rolls back", async () => {
 	};
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	const response = await runPasswordReset(async () => {
+		bindPasswordResetUser("user-1");
 		await expect(wrapped.transaction(async () => "done")).rejects.toThrow(
 			"Password reset is unavailable",
 		);
 		return Response.json({ status: true });
 	});
-	expect(statements).toEqual([]);
+	expect(statements).toEqual([
+		'select id from "user" where id = ? for no key update',
+	]);
 	expect(response.status).toBe(500);
 });
 
@@ -190,9 +203,9 @@ describe("runPasswordReset", () => {
 	});
 
 	test("is the only scope in which a reset may run", async () => {
-		expect(() => assertPasswordResetScope()).toThrow();
+		expect(() => bindPasswordResetUser()).toThrow();
 		await runPasswordReset(async () => {
-			expect(() => assertPasswordResetScope()).not.toThrow();
+			expect(() => bindPasswordResetUser()).not.toThrow();
 			return new Response(null, { status: 400 });
 		});
 	});
@@ -202,7 +215,7 @@ test("a credential update that affects no row cannot complete the reset", async 
 	const { database, statements } = fakeDatabase();
 	const { factory, adapter } = fakeFactory();
 	adapter.updateMany.mockResolvedValue(0);
-	const wrapped = withPasswordResetTransaction(
+	const wrapped = withAuthTransaction(
 		() => factory as never,
 		database as never,
 	)({} as never) as unknown as {
@@ -211,6 +224,7 @@ test("a credential update that affects no row cannot complete the reset", async 
 		) => Promise<unknown>;
 	};
 	await runPasswordReset(async () => {
+		bindPasswordResetUser("user-1");
 		await expect(
 			wrapped.transaction((tx) =>
 				tx.updateMany({
@@ -222,5 +236,7 @@ test("a credential update that affects no row cannot complete the reset", async 
 		).rejects.toThrow("Password reset is unavailable");
 		return new Response(null, { status: 500 });
 	});
-	expect(statements).toEqual([]);
+	expect(statements).toEqual([
+		'select id from "user" where id = ? for no key update',
+	]);
 });
