@@ -374,6 +374,67 @@ test.each([
 	expect(await result(await post(input), 200)).toEqual(original);
 });
 
+async function storedWorkspace(workspaceId: string) {
+	const { rows } = await admin.query(
+		`select
+		 (select to_jsonb(w) from workspace w where w.id = $1) as workspace,
+		 (select jsonb_agg(m order by m.id) from membership m where m.workspace_id = $1) as membership,
+		 (select jsonb_agg(s order by s.id) from workspace_access_scope s where s.workspace_id = $1) as scope,
+		 (select jsonb_agg(wk order by wk.id) from workspace_key wk where wk.workspace_id = $1) as workspace_key,
+		 (select jsonb_agg(mk order by mk.id) from membership_key mk where mk.workspace_id = $1) as membership_key`,
+		[workspaceId],
+	);
+	return rows[0];
+}
+
+test.each([
+	{
+		state: "rotation required",
+		sql: "update workspace set rotation_required = true where id = $1",
+	},
+	{
+		state: "retired key",
+		sql: "update workspace_key set retired_at = now() where workspace_id = $1",
+	},
+	{
+		state: "inactive key",
+		sql: "update workspace_key set active = false where workspace_id = $1",
+	},
+	{
+		state: "foreign minter",
+		sql: "update workspace_key set minted_by = $2 where workspace_id = $1",
+		otherActor: true,
+	},
+	{
+		state: "foreign grantor",
+		sql: `with original as (delete from membership_key where workspace_id = $1 returning *)
+		 insert into membership_key (id, membership_id, user_id, workspace_id, key_version,
+		 enc, ciphertext, recipient_public_key, granted_by, created_at)
+		 select id, membership_id, user_id, workspace_id, key_version,
+		 enc, ciphertext, recipient_public_key, $2, created_at from original`,
+		otherActor: true,
+	},
+	{
+		state: "another active version",
+		sql: `insert into workspace_key (id, workspace_id, version, commitment, minted_by)
+		 select id || '-next', workspace_id, 2, commitment, minted_by
+		 from workspace_key where workspace_id = $1`,
+	},
+])("conflicts on replay with $state and leaves the rows unchanged", async ({
+	sql,
+	otherActor,
+}) => {
+	const input = await material();
+	const original = await result(await post(input), 201);
+	expect(await result(await post(input), 200)).toEqual(original);
+	const params = [input.workspaceId];
+	if (otherActor) params.push((await actor()).userId);
+	expect((await admin.query(sql, params)).rowCount).toBe(1);
+	const stale = await storedWorkspace(input.workspaceId);
+	expect(await result(await post(input), 409)).toEqual(conflict);
+	expect(await storedWorkspace(input.workspaceId)).toEqual(stale);
+});
+
 test("refuses partially stored workspaces without completing them", async () => {
 	const input = await material();
 	await admin.query(
@@ -538,16 +599,42 @@ test("account deletion first makes the queued creation unauthorized", async () =
 });
 
 test.each([
-	"write",
-	"read",
-] as const)("a session revoked after cookie authentication cannot %s", async (operation) => {
+	{ state: "revoked", operation: "write" },
+	{ state: "revoked", operation: "read" },
+	{ state: "expired", operation: "write" },
+	{ state: "expired", operation: "read" },
+	{ state: "linked to a native device", operation: "read" },
+] as const)("a session $state after cookie authentication cannot $operation", async ({
+	state,
+	operation,
+}) => {
 	const input = await material();
-	if (operation === "read") await result(await post(input), 201);
+	if (operation === "read") {
+		const created = await result(await post(input), 201);
+		expect(await result(await get(), 200)).toEqual([created.wrap]);
+	}
 	await withBlocker(async (client, pid) => {
-		await client.query("delete from session where id = $1", [alice.id]);
+		if (state === "revoked") {
+			await client.query("delete from session where id = $1", [alice.id]);
+		} else if (state === "expired") {
+			await client.query(
+				"update session set expires_at = timestamp '2000-01-01' where id = $1",
+				[alice.id],
+			);
+		} else {
+			const deviceId = randomUUID();
+			await client.query(
+				"insert into user_device (id, user_id, label) values ($1, $2, 'Native test')",
+				[deviceId, alice.userId],
+			);
+			await client.query(
+				"insert into native_session_link (session_id, user_id, device_id) values ($1, $2, $3)",
+				[alice.id, alice.userId, deviceId],
+			);
+		}
 		const pending = operation === "write" ? post(input) : get();
 		try {
-			await waitForWaiter(pid, "from session where id = $1");
+			await waitForWaiter(pid, "from session");
 			await client.query("commit");
 			expect(await result(await pending, 401)).toEqual({
 				code: "unauthorized",
@@ -699,6 +786,45 @@ test("bounds UTF-8 bytes and rejects malformed or noncanonical inputs without ec
 	);
 });
 
+async function expectUnknown(response: Response, unknown: Response) {
+	expect(response.status).toBe(404);
+	expect(response.status).toBe(unknown.status);
+	expect(await response.text()).toBe(await unknown.text());
+	expect(response.headers.get("cache-control")).toBe("no-store");
+	expect(Object.fromEntries(response.headers)).toEqual(
+		Object.fromEntries(unknown.headers),
+	);
+}
+
+test.each([
+	"GET",
+	"POST",
+] as const)("registered %s looks absent when the policy closes", async (method) => {
+	let open = true;
+	const gatedApp = new Elysia()
+		.onError(handleServerError)
+		.use(
+			e2eRoutes(runtime, guards, "/api/e2e", () => ({ open, create: true })),
+		);
+	const input = await material();
+	const body = JSON.stringify(input);
+	const created = await result(
+		await gatedApp.handle(request(path, alice, body)),
+		201,
+	);
+	expect(
+		await result(await gatedApp.handle(request(keysPath, alice)), 200),
+	).toEqual([created.wrap]);
+	open = false;
+	const [url, content] =
+		method === "GET" ? [keysPath, undefined] : [path, body];
+	await expectUnknown(
+		await gatedApp.handle(request(url, alice, content)),
+		await gatedApp.handle(request("/api/e2e/unknown", alice, content)),
+	);
+	expect(await counts(input.workspaceId)).toEqual(graph(1));
+});
+
 test("closed production routes look absent before authentication or body parsing", async () => {
 	vi.stubEnv("DITERO_PRIVATE_WORKSPACES", "true");
 	try {
@@ -722,15 +848,7 @@ test("closed production routes look absent before authentication or body parsing
 						{ method },
 					),
 				);
-			const unknown = await send("/api/e2e/unknown");
-			const response = await send(url);
-			expect(response.status).toBe(404);
-			expect(response.status).toBe(unknown.status);
-			expect(await response.text()).toBe(await unknown.text());
-			expect(response.headers.get("cache-control")).toBe("no-store");
-			expect(Object.fromEntries(response.headers)).toEqual(
-				Object.fromEntries(unknown.headers),
-			);
+			await expectUnknown(await send(url), await send("/api/e2e/unknown"));
 		}
 		expect(await counts(input.workspaceId)).toEqual(graph(0));
 	} finally {
