@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import { e2eRoutes } from "../../src/server/e2e/routes.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import {
@@ -53,7 +53,7 @@ beforeAll(async () => {
 	expect(privilege.rows[0]).toEqual({ rolsuper: false, rolbypassrls: false });
 	const adapter = (await auth.$context).internalAdapter;
 	sessions = {
-		createSession: (userId) => adapter.createSession(userId, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	store = new NativeGrantStore(restricted, sessions);

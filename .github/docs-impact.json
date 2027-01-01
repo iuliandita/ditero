@@ -2,8 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "524ad46aba57d03014aacfeabbd791fdca544f8c83012a753e4647ea0657dd3e",
-			"noImpact": "Both export buttons wait for another import or export read of the same account, as import metadata reads already do. The export formats, limits and texts are unchanged."
+			"sourceDigest": "8555f1228a5542dfb6276a1edd0404ae13dab40ed5faddf46d296a0b510d13fe",
+			"docs": ["docs/security.md", "docs/runbooks/sign-in-providers.md"],
+			"note": "Security settings ask for confirmation before passkey and provider changes, explain rate limits and offer to sign out other sessions. Tabs open during the upgrade need a reload, and accounts without a password need a fresh sign-in first. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -37,7 +38,7 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "bc2c5d469e7ca9b4e304571c5144550305bf5fdc95ef534c82976fbea99bd15b",
+			"sourceDigest": "54e4e6d31a7bd46b3bc64441a652772cf77b1d0f6589e357a1d5a54c87f25eb9",
 			"noImpact": "Invite acceptance now locks rows in one fixed order. Sign-in, sessions, invitations and stored credentials behave as documented."
 		},
 		"compatibility": {

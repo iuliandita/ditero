@@ -4,7 +4,9 @@ import { m } from "../../../paraglide/messages.js";
 import type { PublicSsoProvider } from "../../../server/public-config.ts";
 import { authClient } from "../../lib/auth-client.ts";
 import { authErrorMessage } from "../../lib/auth-messages.ts";
+import { withRecentSignIn } from "../../lib/factor-confirmation.ts";
 import { fetchPublicConfig } from "../../lib/public-config.ts";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
 const RETURN_PATH = "/settings/security";
 
@@ -13,8 +15,17 @@ const RETURN_PATH = "/settings/security";
 export function SsoLinkPanel() {
 	const [providers, setProviders] = useState<PublicSsoProvider[]>([]);
 	const [linked, setLinked] = useState<Map<string, string> | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(() =>
+		new URLSearchParams(window.location.search).get("error") ===
+		"SESSION_EXPIRED"
+			? authErrorMessage({ code: "SESSION_EXPIRED" }, m.security_sso_error_link)
+			: null,
+	);
 	const [busy, setBusy] = useState(false);
+	const [confirmation, setConfirmation] = useState<{
+		action: "link-sso" | "unlink-provider";
+		provider: PublicSsoProvider;
+	} | null>(null);
 
 	const loadLinked = useCallback(async () => {
 		const result = await authClient.listAccounts();
@@ -50,13 +61,17 @@ export function SsoLinkPanel() {
 		setBusy(true);
 		setError(null);
 		try {
-			const result = await authClient.signIn.sso({
-				providerId: provider.id,
-				callbackURL: RETURN_PATH,
-				errorCallbackURL: RETURN_PATH,
-				fetchOptions: { query: { link: "1" } },
-			});
-			if (result.error)
+			const result = await withRecentSignIn("link-sso", () =>
+				authClient.signIn.sso({
+					providerId: provider.id,
+					callbackURL: RETURN_PATH,
+					errorCallbackURL: RETURN_PATH,
+					fetchOptions: { query: { link: "1" } },
+				}),
+			);
+			if (result.error?.code === "PASSWORD_CONFIRMATION_REQUIRED")
+				setConfirmation({ action: "link-sso", provider });
+			else if (result.error)
 				setError(authErrorMessage(result.error, m.security_sso_error_link));
 		} catch {
 			setError(m.security_sso_error_link());
@@ -71,7 +86,13 @@ export function SsoLinkPanel() {
 		try {
 			const accountId = linked?.get(provider.id);
 			if (!accountId) return;
-			const result = await authClient.unlinkAccount({ accountId });
+			const result = await withRecentSignIn("unlink-provider", () =>
+				authClient.unlinkAccount({ accountId }),
+			);
+			if (result.error?.code === "PASSWORD_CONFIRMATION_REQUIRED") {
+				setConfirmation({ action: "unlink-provider", provider });
+				return;
+			}
 			if (result.error) {
 				setError(authErrorMessage(result.error, m.security_sso_error_unlink));
 				return;
@@ -123,6 +144,18 @@ export function SsoLinkPanel() {
 					);
 				})}
 			</ul>
+			{confirmation && (
+				<ConfirmSignInFactor
+					action={confirmation.action}
+					onClose={() => setConfirmation(null)}
+					onConfirmed={() => {
+						setConfirmation(null);
+						void (confirmation.action === "link-sso"
+							? link(confirmation.provider)
+							: unlink(confirmation.provider));
+					}}
+				/>
+			)}
 			{error ? (
 				<p role="alert" className="mt-2 text-sm text-destructive">
 					{error}

@@ -1,14 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { BASE_ERROR_CODES } from "@better-auth/core/error";
 import { passkey } from "@better-auth/passkey";
 import { sso } from "@better-auth/sso";
 import { APIError, betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
-import { createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
+import {
+	createAuthMiddleware,
+	getAuthoritativeSessionFromCtx,
+	getSessionFromCtx,
+} from "better-auth/api";
 import { jwt } from "better-auth/plugins";
-import { count } from "drizzle-orm";
+import { and, count, eq, gt } from "drizzle-orm";
 import { validateAuthSecret } from "../config/auth-secret.ts";
 import { db, pool } from "../db/client.ts";
-import { user } from "../db/schema.ts";
+import { session, user } from "../db/schema.ts";
 import { createFieldKeyRing } from "../security/field-encryption.ts";
 import {
 	sanitizeAuthRequest,
@@ -20,8 +25,20 @@ import { zeroJwtOptions } from "../server/zero-auth.ts";
 import { withAccountConflict } from "./account-conflict.ts";
 import { authBaseURL } from "./base-url.ts";
 import { ensurePersonalWorkspace } from "./bootstrap.ts";
+import {
+	bindSignInPasskey,
+	bindVerifiedPassword,
+	lockLiveSession,
+	withCredentialWriteScope,
+	withNativeExchangeSession,
+} from "./credential-write.ts";
 import { normalizeDisplayName, signupDisplayName } from "./display-name.ts";
 import { withFieldEncryption } from "./encrypted-adapter.ts";
+import {
+	factorConfirmation,
+	limitPasswordChecks,
+	requireFactorConfirmation,
+} from "./factor-confirmation.ts";
 import {
 	emailHasRedeemableInvite,
 	emailHasTokenInvite,
@@ -31,13 +48,15 @@ import { assertRegistration } from "./oauth-registration.ts";
 import { trustedAuthOrigins } from "./origins.ts";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "./password-policy.ts";
 import {
-	assertPasswordResetScope,
+	bindPasswordChangeSession,
+	bindPasswordResetUser,
 	CHANGE_PATH,
 	RESET_PATH,
+	requireAuthTransaction,
 	resetLinkWithWebCallback,
 	runPasswordChange,
 	runPasswordReset,
-	withPasswordResetTransaction,
+	withAuthTransaction,
 } from "./password-reset.ts";
 import {
 	acceptedAuthOrigins,
@@ -60,6 +79,7 @@ import {
 	publicSsoProviders,
 	relayStateFromURL,
 	resolveSaml,
+	resolveSamlUser,
 	SAML_ACS_PATH,
 	SAML_BIND_COOKIE,
 	SAML_LINK_QUERY,
@@ -114,7 +134,7 @@ const fieldKeyRing = encryptionKey
 			next: process.env.DITERO_ENCRYPTION_KEY_NEXT,
 		})
 	: null;
-const authDatabase = withPasswordResetTransaction((database) => {
+const authDatabase = withAuthTransaction((database) => {
 	const authAdapter = drizzleAdapter(database, {
 		provider: "pg",
 		transaction: true,
@@ -214,14 +234,78 @@ export const auth = betterAuth({
 	socialProviders: providerOptions.socialProviders,
 	hooks: {
 		before: createAuthMiddleware(async (context) => {
-			if (
-				context.path === "/reset-password" ||
-				context.path === "/change-password"
-			)
-				assertPasswordResetScope();
-			if (context.path === "/unlink-account") {
-				const session = await getSessionFromCtx(context);
+			if (context.path === "/sign-in/email") {
+				const verify = context.context.password.verify;
+				return {
+					context: {
+						context: {
+							password: {
+								verify: async (input: Parameters<typeof verify>[0]) => {
+									const valid = await verify(input);
+									if (valid) bindVerifiedPassword(input.hash);
+									return valid;
+								},
+							},
+						},
+					},
+				};
+			}
+			if (context.path === "/passkey/verify-authentication")
+				bindSignInPasskey(context.body?.response?.id);
+			if (context.path === "/reset-password") {
+				bindPasswordResetUser();
+				const token = context.body?.token || context.query?.token;
+				if (typeof token === "string" && token) {
+					const proof =
+						await context.context.internalAdapter.findVerificationValue(
+							`reset-password:${token}`,
+						);
+					if (proof && proof.expiresAt.getTime() > Date.now())
+						bindPasswordResetUser(proof.value);
+				}
+			}
+			if (context.path === "/change-password") {
+				const session = await getAuthoritativeSessionFromCtx(context);
 				if (!session) throw new APIError("UNAUTHORIZED");
+				const newPassword = context.body?.newPassword;
+				if (typeof newPassword !== "string") return;
+				if (newPassword.length < PASSWORD_MIN_LENGTH)
+					throw APIError.from(
+						"BAD_REQUEST",
+						BASE_ERROR_CODES.PASSWORD_TOO_SHORT,
+					);
+				if (newPassword.length > PASSWORD_MAX_LENGTH)
+					throw APIError.from(
+						"BAD_REQUEST",
+						BASE_ERROR_CODES.PASSWORD_TOO_LONG,
+					);
+				bindPasswordChangeSession(session.session);
+				const passwordCheck = await limitPasswordChecks(
+					context,
+					session.session,
+				);
+				// Better Auth deletes all sessions and issues the replacement cookie.
+				return {
+					context: {
+						...passwordCheck,
+						body: { ...context.body, revokeOtherSessions: true },
+					},
+				};
+			}
+			if (
+				context.path === "/verify-password" ||
+				(context.path === "/delete-user" &&
+					context.context.options.user?.deleteUser?.enabled &&
+					context.body?.password)
+			) {
+				const session = await getAuthoritativeSessionFromCtx(context);
+				if (!session) throw new APIError("UNAUTHORIZED");
+				return { context: await limitPasswordChecks(context, session.session) };
+			}
+			if (context.path === "/unlink-account") {
+				const session = await getAuthoritativeSessionFromCtx(context);
+				if (!session)
+					throw new APIError("UNAUTHORIZED", { code: "SESSION_REQUIRED" });
 				const accounts = await context.context.internalAdapter.findAccounts(
 					session.user.id,
 				);
@@ -237,14 +321,6 @@ export const auth = betterAuth({
 						message: "The password credential cannot be unlinked",
 					});
 			}
-			if (
-				context.path === "/change-password" &&
-				context.body &&
-				typeof context.body === "object"
-			)
-				return {
-					context: { body: { ...context.body, revokeOtherSessions: true } },
-				};
 			if (context.path === "/sign-in/sso") return guardSsoStart(context);
 			if (context.path !== "/sign-up/email") return;
 			if (!context.body || typeof context.body !== "object") return;
@@ -376,16 +452,42 @@ export const auth = betterAuth({
 			},
 		},
 		...providerOptions.plugins,
-		passkey(
-			passkeyOptions({
+		passkey({
+			...passkeyOptions({
 				BETTER_AUTH_URL: baseURL,
 				DITERO_PASSKEY_ORIGIN: process.env.DITERO_PASSKEY_ORIGIN,
 				DITERO_PASSKEY_RP_ID: process.env.DITERO_PASSKEY_RP_ID,
 			}),
-		),
+			// Our hooks require proof and a live session at both endpoints. This
+			// mode lets a confirmed older session enroll and binds the challenge
+			// to that exact session. No sessionless user resolver is configured.
+			registration: { requireSession: false },
+		}),
 		signInTwoFactor(),
+		// The challenge hook clears provisional sessions before we record sign-in proof.
+		factorConfirmation(),
 		jwt({ jwt: zeroJwtOptions() }),
-		...(saml ? [sso(saml.options)] : []),
+		...(saml
+			? [
+					sso({
+						...saml.options,
+						async resolveUser(input, { database }) {
+							const link = samlLinkIntent.getStore();
+							if (link) {
+								const tx = requireAuthTransaction(database);
+								if (
+									!(await lockLiveSession(tx, {
+										id: link.sessionId,
+										userId: link.userId,
+									}))
+								)
+									return { action: "reject", code: "SESSION_EXPIRED" };
+							}
+							return resolveSamlUser(saml, input);
+						},
+					}),
+				]
+			: []),
 	],
 });
 
@@ -415,8 +517,8 @@ async function guardSsoStart(context: HookContext): Promise<void> {
 			});
 	}
 	body.providerId = saml.providerId;
-	if (context.query?.[SAML_LINK_QUERY] && !(await getSessionFromCtx(context)))
-		throw new APIError("UNAUTHORIZED", { code: "SESSION_REQUIRED" });
+	if (context.query?.[SAML_LINK_QUERY])
+		await requireFactorConfirmation(context, "link-sso");
 }
 
 // The callback is a cross-site POST that carries none of the browser's Lax
@@ -438,10 +540,14 @@ async function afterSsoStart(context: HookContext): Promise<void> {
 		});
 	if (!context.query?.[SAML_LINK_QUERY]) return;
 	const session = await getSessionFromCtx(context);
-	if (!session) return;
+	if (!session)
+		throw new APIError("UNAUTHORIZED", { code: "SESSION_REQUIRED" });
 	await context.context.internalAdapter.createVerificationValue({
 		identifier: linkIdentifier(relayState),
-		value: JSON.stringify({ userId: session.user.id }),
+		value: JSON.stringify({
+			userId: session.user.id,
+			sessionId: session.session.id,
+		}),
 		expiresAt: new Date(Date.now() + LINK_INTENT_TTL_MS),
 	});
 }
@@ -452,7 +558,7 @@ async function dispatchAuth(request: Request): Promise<Response> {
 		request.method !== "POST" ||
 		!isSamlAcsPath(new URL(request.url).pathname, saml.providerId)
 	)
-		return auth.handler(request);
+		return withCredentialWriteScope(request, baseURL, auth.handler);
 	// The verifier caps a response at 256 KB; nothing larger needs to be buffered.
 	if (Number(request.headers.get("content-length") ?? 0) > 1_048_576)
 		return Response.json({ message: "Payload too large" }, { status: 413 });
@@ -498,20 +604,42 @@ async function dispatchAuth(request: Request): Promise<Response> {
 			`${new URL(saml.acsURL).origin}/?error=${relayState ? "sso_browser_mismatch" : "sso_missing_relay_state"}`,
 			302,
 		);
+	// Keep link intent until expiry so a repeated callback cannot become a sign-in.
 	const intent = relayState
-		? await (await auth.$context).internalAdapter.consumeVerificationValue(
+		? await (await auth.$context).internalAdapter.findVerificationValue(
 				linkIdentifier(relayState),
 			)
 		: null;
-	let userId: unknown;
+	if (!intent) return withCredentialWriteScope(request, baseURL, auth.handler);
+	let binding: { userId?: unknown; sessionId?: unknown } | null = null;
 	try {
-		userId = intent ? JSON.parse(intent.value).userId : undefined;
-	} catch {
-		userId = undefined;
+		binding = JSON.parse(intent.value);
+	} catch {}
+	const { userId, sessionId } = binding ?? {};
+	if (
+		intent.expiresAt.getTime() > Date.now() &&
+		typeof userId === "string" &&
+		typeof sessionId === "string"
+	) {
+		const [live] = await db
+			.select({ id: session.id })
+			.from(session)
+			.where(
+				and(
+					eq(session.id, sessionId),
+					eq(session.userId, userId),
+					gt(session.expiresAt, new Date()),
+				),
+			);
+		if (live)
+			return samlLinkIntent.run({ userId, sessionId }, () =>
+				withCredentialWriteScope(request, baseURL, auth.handler),
+			);
 	}
-	return typeof userId === "string"
-		? samlLinkIntent.run({ userId }, () => auth.handler(request))
-		: auth.handler(request);
+	return Response.redirect(
+		`${new URL(saml.acsURL).origin}/settings/security?error=SESSION_EXPIRED`,
+		302,
+	);
 }
 
 const SSO_ALLOWED: ReadonlyArray<[method: string, path: string]> = [
@@ -544,6 +672,15 @@ function samlMetadataRequest(request: Request): Request {
 		return request;
 	url.searchParams.set("providerId", saml.providerId);
 	return new Request(url, request);
+}
+
+export async function createNativeExchangeSession(userId: string) {
+	const context = await auth.$context;
+	const session = await withNativeExchangeSession(userId, () =>
+		context.internalAdapter.createSession(userId, false),
+	);
+	if (!session) throw new Error("Native session creation failed");
+	return session;
 }
 
 export async function handleAuthRequest(

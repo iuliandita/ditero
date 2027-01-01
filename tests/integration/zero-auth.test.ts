@@ -26,6 +26,7 @@ const users: string[] = [];
 const spaces: string[] = [];
 const grants: string[] = [];
 let auth: typeof import("../../src/auth/auth.ts").auth;
+let createNativeExchangeSession: typeof import("../../src/auth/auth.ts").createNativeExchangeSession;
 let app: typeof import("../../src/server/index.ts").app;
 let runtime: Pool;
 let verify: ReturnType<
@@ -85,7 +86,9 @@ beforeAll(async () => {
 	restrictedURL.password = password;
 	process.env.DATABASE_URL = restrictedURL.toString();
 	process.env.BETTER_AUTH_URL = origin;
-	({ auth } = await import("../../src/auth/auth.ts"));
+	({ auth, createNativeExchangeSession } = await import(
+		"../../src/auth/auth.ts"
+	));
 	({ app } = await import("../../src/server/index.ts"));
 	({ pool: runtime } = await import("../../src/db/client.ts"));
 	expect(
@@ -173,11 +176,11 @@ async function fixture() {
 		[userId, "Zero Tester", `${userId}@example.test`],
 	);
 	const adapter = (await auth.$context).internalAdapter;
-	const browser = await adapter.createSession(userId, false);
+	const browser = await createNativeExchangeSession(userId);
 	const context = await auth.$context;
 	const cookie = `${context.authCookies.sessionToken.name}=${encodeURIComponent(`${browser.token}.${await makeSignature(browser.token, context.secret)}`)}`;
 	const store = new NativeGrantStore(runtime, {
-		createSession: (id) => adapter.createSession(id, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	});
 	const verifier = "z".repeat(43);
@@ -474,7 +477,7 @@ test.each([
 	else if (change === "wrong-device") {
 		const adapter = (await auth.$context).internalAdapter;
 		const otherStore = new NativeGrantStore(runtime, {
-			createSession: (id) => adapter.createSession(id, false),
+			createSession: createNativeExchangeSession,
 			deleteSession: (token) => adapter.deleteSession(token),
 		});
 		const grant = await otherStore.create(
