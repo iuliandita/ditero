@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { isoDateTimeSchema } from "./iso-datetime.ts";
 import { PublicApiError } from "./public-api.ts";
 
@@ -8,7 +9,7 @@ const text = z
 	.refine((value) => !value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value));
 export const apiCommentIdSchema = text
 	.min(1)
-	.max(256)
+	.max(CONTENT_LIMITS.id)
 	.refine(
 		(value) =>
 			!Array.from(value).some(
@@ -20,11 +21,20 @@ const state = z.string().regex(/^[a-f0-9]{64}$/);
 const instant = isoDateTimeSchema({ offset: true });
 const scope = { workspaceId: apiCommentIdSchema, listId: apiCommentIdSchema };
 export const apiCommentCreateSchema = z
-	.object({ ...scope, expectedTaskState: state, body: text.max(10000) })
+	.object({
+		...scope,
+		expectedTaskState: state,
+		body: text.max(CONTENT_LIMITS.comment),
+	})
 	.strict();
-export const apiCommentUpdateSchema = z
-	.object({ ...scope, expectedState: state, body: text })
-	.strict();
+const apiCommentUpdateReplaySchema = z.strictObject({
+	...scope,
+	expectedState: state,
+	body: text,
+});
+export const apiCommentUpdateSchema = apiCommentUpdateReplaySchema.extend({
+	body: text.max(CONTENT_LIMITS.comment),
+});
 export const apiCommentDeleteSchema = z
 	.object({
 		...scope,
@@ -135,8 +145,16 @@ export function parseApiCommentCreate(value: unknown): ApiCommentCreate {
 	if (!parsed.success) throw invalid();
 	return parsed.data;
 }
-export function parseApiCommentUpdate(value: unknown): ApiCommentUpdate {
-	const parsed = apiCommentUpdateSchema.safeParse(
+export function parseApiCommentUpdate(
+	value: unknown,
+	options?: { allowLegacyReplay: true },
+): ApiCommentUpdate {
+	// The server has to compute the original fingerprint before it knows
+	// whether this is an already-committed edit from before the cap.
+	const schema = options?.allowLegacyReplay
+		? apiCommentUpdateReplaySchema
+		: apiCommentUpdateSchema;
+	const parsed = schema.safeParse(
 		ownFields(value, ["workspaceId", "listId", "expectedState", "body"]),
 	);
 	if (!parsed.success) throw invalid();

@@ -466,12 +466,17 @@ describe("assignment notifications", () => {
 describe("mention notifications", () => {
 	test("an @-mention in a comment enqueues a row for the mentioned user", async () => {
 		await seedChannel(B, "ntfy");
-		const collected = await mutate(mutators.comment.add, A, {
+		const args = {
 			id: "ev-c1",
 			taskId: TASK,
 			body: `hey @${NAMES[B]} look`,
-		});
+		};
+		const collected = await mutate(mutators.comment.add, A, args);
 		expect(await enqueue(collected)).toBe(1);
+		expect(await mutate(mutators.comment.add, A, args)).toEqual([]);
+		await expect(
+			mutate(mutators.comment.add, A, { ...args, body: "Different text" }),
+		).rejects.toThrow("comment creation conflicts");
 		const rows = await outboxFor(B);
 		expect(rows).toHaveLength(1);
 		expect(rows[0].idempotencyKey).toBe(`mention:ev-c1:${B}:ntfy`);

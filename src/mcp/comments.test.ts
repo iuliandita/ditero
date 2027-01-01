@@ -6,6 +6,7 @@ import {
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { afterEach, expect, test, vi } from "vitest";
 import type { Fetcher } from "../cli/client.ts";
+import { CONTENT_LIMITS } from "../domain/content-limits.ts";
 import { encodeCommentCursor } from "../domain/public-api-comments.ts";
 import { createDiteroMcp, mcpConfiguration } from "./server.ts";
 
@@ -151,6 +152,19 @@ test.each([
 	[
 		"create_task_comment",
 		{ ...args, comment: { ...comment, body: "x".repeat(10001) } },
+	],
+	[
+		"update_task_comment",
+		{
+			...args,
+			commentId: "comment",
+			comment: {
+				workspaceId: "ws",
+				listId: "list",
+				expectedState: "b".repeat(64),
+				body: "x".repeat(CONTENT_LIMITS.comment + 1),
+			},
+		},
 	],
 	[
 		"delete_task_comment",

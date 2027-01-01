@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 
 const id = PUBLIC_API_ID.refine(
@@ -30,7 +31,7 @@ export const apiTaskRelationshipsSchema = z
 		listId: id,
 		expectedState: token,
 		assigneeIds: ids(20),
-		labelIds: ids(50),
+		labelIds: ids(CONTENT_LIMITS.taskLabels),
 	})
 	.strict();
 export const apiTaskRelationshipsAckSchema = z

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 import {
 	type ApiFolder,
@@ -8,7 +9,12 @@ import {
 const validText = (value: string) =>
 	!value.includes("\0") && !/[\uD800-\uDFFF]/u.test(value);
 const workspaceId = PUBLIC_API_ID.refine(validText);
-const name = z.string().trim().min(1).max(500).refine(validText);
+const name = z
+	.string()
+	.trim()
+	.min(1)
+	.max(CONTENT_LIMITS.title)
+	.refine(validText);
 const token = z.string().regex(/^[a-f0-9]{64}$/);
 export const apiFolderCreateSchema = z.object({ workspaceId, name }).strict();
 export const apiFolderUpdateSchema = z

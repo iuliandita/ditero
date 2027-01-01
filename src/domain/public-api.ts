@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 
 export const PUBLIC_API_VERSION = 1;
 export const PUBLIC_API_PAGE_SIZE = 50;
@@ -6,7 +7,7 @@ export const PUBLIC_API_MAX_PAGE_SIZE = 100;
 export const PUBLIC_API_ID = z
 	.string()
 	.min(1)
-	.max(256)
+	.max(CONTENT_LIMITS.id)
 	.refine(
 		(value) => !value.split("/").some((part) => part === "." || part === ".."),
 	);

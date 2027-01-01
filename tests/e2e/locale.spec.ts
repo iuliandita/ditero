@@ -9,6 +9,7 @@ import {
 	revealDetails,
 	signUp,
 	uniqueEmail,
+	waitWorkspaceReady,
 } from "./helpers.ts";
 
 // M-i18n language switcher: pre-auth (Login) + post-auth (settings) mounts,
@@ -185,6 +186,77 @@ test("switches to Arabic pre-auth, applies RTL, persists post-auth and round-tri
 	// that assertion was not passing against an element that always rotates.
 	await expect(backGlyph).toHaveCSS("rotate", "none");
 	await expect(disclosureGlyph).toHaveCSS("rotate", "none");
+});
+
+test("declining a language reload keeps drafts and sync usable", async ({
+	page,
+}) => {
+	const user = await signUp(page, uniqueEmail("locale-draft"));
+	await waitWorkspaceReady(page);
+	const list = "Language change list";
+	const taskTitle = "Task with a draft";
+	await page.getByTestId("create-list-open").click();
+	await page.getByTestId("new-list").fill(list);
+	await page.getByTestId("new-list-submit").click();
+	const listLink = page
+		.locator('nav[aria-label="Lists"]')
+		.getByRole("button", { name: list, exact: true });
+	await listLink.click();
+	const addTask = async (title: string) => {
+		await page.getByTestId("new-task").fill(title);
+		await page.getByTestId("new-task-submit").click();
+	};
+	await addTask(taskTitle);
+	await openDetails(page, taskTitle);
+	await page.getByTestId("task-detail-title").fill("");
+	await goToSettings(page);
+	const settings = page.getByTestId("language-switcher");
+	const html = page.locator("html");
+	await selectLanguage(page, "العربية");
+	const confirmation = page.getByTestId("confirm-dialog");
+	await expect(confirmation).toContainText(
+		"Continuing will discard your unsaved task drafts.",
+	);
+	await confirmation.getByTestId("confirm-cancel").click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(settings).toBeEnabled();
+	await expect(html).toHaveAttribute("lang", "en");
+	await expect(html).toHaveAttribute("dir", "ltr");
+	await expect(page.getByTestId("task-draft-notice")).toBeVisible();
+
+	await listLink.click();
+	await addTask("Edit after declining a reload");
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		await expect
+			.poll(
+				async () =>
+					(
+						await pool.query(
+							"select 1 from task join list on list.id = task.list_id where list.owner_id = $1 and task.title = $2",
+							[user, "Edit after declining a reload"],
+						)
+					).rowCount,
+			)
+			.toBe(1);
+	} finally {
+		await pool.end();
+	}
+
+	await goToSettings(page);
+	await selectLanguage(page, "العربية");
+	await expect(confirmation).toBeVisible();
+	const unloadDialogs: string[] = [];
+	page.on("dialog", async (dialog) => {
+		unloadDialogs.push(dialog.type());
+		await dialog.dismiss();
+	});
+	const reloaded = page.waitForEvent("load");
+	await confirmation.getByTestId("confirm-accept").click();
+	await reloaded;
+	await expect(html).toHaveAttribute("lang", "ar");
+	await expect(html).toHaveAttribute("dir", "rtl");
+	expect(unloadDialogs).toEqual([]);
 });
 
 const direction = (locator: Locator) =>

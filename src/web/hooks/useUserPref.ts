@@ -1,10 +1,17 @@
 import type { ReadonlyJSONValue } from "@rocicorp/zero";
 import { useQuery, useZero } from "@rocicorp/zero/react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import {
 	type AutoLockMinutes,
 	isAutoLockMinutes,
 } from "../../domain/e2e/auto-lock.ts";
+import { mutatorContentLimit } from "../../domain/mutator-error.ts";
 import { m } from "../../paraglide/messages.js";
 import { getLocale, setLocale } from "../../paraglide/runtime.js";
 import { mutators } from "../../zero/mutators.ts";
@@ -22,7 +29,13 @@ import {
 	type Locale,
 } from "../lib/locale.ts";
 import { reconcileStoredLocale } from "../lib/locale-reconciliation.ts";
+import { onMutationFailure } from "../lib/mutation-outcome.ts";
+import { contentLimitMessage } from "../lib/mutator-messages.ts";
 import { mutationServerSucceeded } from "../lib/pref-mutation.ts";
+import {
+	hasTaskDrafts,
+	subscribeToTaskDrafts,
+} from "../lib/task-draft-navigation.ts";
 import { timeZoneToDetect } from "../lib/timezone-detection.ts";
 import {
 	isZeroClientOwnerActive,
@@ -216,13 +229,17 @@ export function useUserPref(): {
 						}
 					: {}),
 			};
-			const succeeded = await mutationServerSucceeded(
-				zero.mutate(mutators.userPref.set(arg)),
-			);
+			const mutation = zero.mutate(mutators.userPref.set(arg));
+			onMutationFailure(mutation, ({ message }) => {
+				const limit = mutatorContentLimit(message);
+				if (limit)
+					show({ message: contentLimitMessage(limit.unit, limit.limit) });
+			});
+			const succeeded = await mutationServerSucceeded(mutation);
 			if (!succeeded) console.error("userPref.set failed");
 			return succeeded;
 		},
-		[zero],
+		[zero, show],
 	);
 
 	const loading = details.type !== "complete";
@@ -243,15 +260,21 @@ export function useUserPref(): {
 		void setPref({ timezone: zone });
 	}, [loading, pref, setPref, zero.userID]);
 
+	const draftsExist = useSyncExternalStore(
+		subscribeToTaskDrafts,
+		hasTaskDrafts,
+	);
 	useEffect(() => {
-		if (loading) return;
+		if (loading || draftsExist) return;
 		void reconcileStoredLocale(zero, pref.locale, {
 			currentLocale: getLocale,
 			isOwnerActive: () => isZeroClientOwnerActive(zero),
+			hasDrafts: hasTaskDrafts,
 			retireClients: (retryFailed) => retireZeroClients({ retryFailed }),
 			applyLocale: (locale) => {
 				applyDocumentLocale(locale);
-				setLocale(locale);
+				if (locale === getLocale()) window.location.reload();
+				else setLocale(locale);
 			},
 			onError: (retry, error) =>
 				show({
@@ -259,7 +282,7 @@ export function useUserPref(): {
 					action: { label: m.action_retry(), run: retry },
 				}),
 		});
-	}, [loading, pref.locale, zero, show]);
+	}, [loading, pref.locale, zero, show, draftsExist]);
 
 	return { pref, setPref, loading, timezoneDetected: detectionWrote };
 }

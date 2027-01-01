@@ -11,6 +11,7 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { CONTENT_LIMITS } from "../../../domain/content-limits.ts";
 import { randomId } from "../../../domain/random-id.ts";
 import { type Role, WRITE_ROLES } from "../../../domain/role.ts";
 import { m } from "../../../paraglide/messages.js";
@@ -23,6 +24,7 @@ import {
 	labelColorClass,
 	labelColorName,
 } from "../../lib/label-color.ts";
+import { runMutation } from "../../lib/run-mutation.ts";
 import { NameDialog } from "../shell/NameDialog.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
 import { RowActions } from "../ui/row-actions.tsx";
@@ -70,9 +72,9 @@ export function LabelManager({
 			: null;
 	}
 
-	function submitName(name: string) {
+	async function submitName(name: string, onError: (message: string) => void) {
 		const target = nameTarget;
-		if (!target) return;
+		if (!target) return false;
 		const mutation =
 			target.mode === "create"
 				? mutators.label.create({
@@ -82,9 +84,7 @@ export function LabelManager({
 						color: DEFAULT_LABEL_COLOR,
 					})
 				: mutators.label.update({ id: target.label.id, name });
-		void zero
-			.mutate(mutation)
-			.client.catch((e) => console.error("label write failed", e));
+		return runMutation(zero.mutate(mutation), onError);
 	}
 
 	function recolor(label: Label, color: string) {
@@ -188,6 +188,7 @@ export function LabelManager({
 				}
 				fieldLabel={m.field_name()}
 				testId="label-name"
+				maxLength={CONTENT_LIMITS.labelName}
 				validate={validateName}
 				onSubmit={submitName}
 				onOpenChange={(open) => {

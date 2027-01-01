@@ -12,6 +12,7 @@ import {
 	SyncedDisplayPreferencesProvider,
 } from "./lib/DisplayPreferencesProvider.tsx";
 import { KeyringProvider } from "./lib/e2e/KeyringProvider.tsx";
+import { TaskDraftProvider } from "./lib/TaskDraftProvider.tsx";
 import { AppZeroProvider } from "./lib/zero.tsx";
 import { AcceptInvite } from "./routes/AcceptInvite.tsx";
 import { Login } from "./routes/Login.tsx";
@@ -22,7 +23,7 @@ import { Workspace } from "./routes/Workspace.tsx";
 // The provider sits above every route because Workspace itself calls useConfirm
 // and renders AppShell, so mounting it inside the shell would be out of scope
 // for its own caller.
-export function App() {
+export function App({ children }: { children?: ReactNode }) {
 	return (
 		<ConfirmProvider>
 			<SnackbarProvider>
@@ -44,6 +45,7 @@ export function App() {
 				) : (
 					<Routes />
 				)}
+				{children}
 			</SnackbarProvider>
 		</ConfirmProvider>
 	);
@@ -129,10 +131,12 @@ function KeyringGate({
 	const { pref } = useUserPref();
 	return (
 		<KeyringProvider userId={userId} autoLockMinutes={pref.e2eAutoLockMinutes}>
-			<Workspace
-				initialSetup={window.location.pathname === "/setup"}
-				profileEmail={profileEmail}
-			/>
+			<TaskDraftProvider>
+				<Workspace
+					initialSetup={window.location.pathname === "/setup"}
+					profileEmail={profileEmail}
+				/>
+			</TaskDraftProvider>
 		</KeyringProvider>
 	);
 }

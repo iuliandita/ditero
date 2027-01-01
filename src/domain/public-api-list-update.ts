@@ -1,5 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 import {
 	type ApiList,
@@ -11,7 +12,7 @@ const validText = (value: string) =>
 const validSortKey = (value: string) => {
 	if (
 		value.length < 2 ||
-		value.length > 256 ||
+		value.length > CONTENT_LIMITS.sortKey ||
 		!/^[A-Za-z][A-Za-z0-9]+$/.test(value)
 	)
 		return false;
@@ -41,14 +42,25 @@ export const apiListUpdateSchema = z
 		expectedState: stateToken,
 		patch: z
 			.object({
-				title: z.string().trim().min(1).max(500).refine(validText).optional(),
-				icon: z.string().max(128).refine(validText).nullable().optional(),
+				title: z
+					.string()
+					.trim()
+					.min(1)
+					.max(CONTENT_LIMITS.title)
+					.refine(validText)
+					.optional(),
+				icon: z
+					.string()
+					.max(CONTENT_LIMITS.listIcon)
+					.refine(validText)
+					.nullable()
+					.optional(),
 				completedDisplay: z.enum(["sink", "keep", "hide"]).optional(),
 				folderId: PUBLIC_API_ID.refine(validText).nullable().optional(),
 				sortKey: z
 					.string()
 					.min(2)
-					.max(256)
+					.max(CONTENT_LIMITS.sortKey)
 					.regex(/^[A-Za-z][A-Za-z0-9]+$/)
 					.refine(validSortKey)
 					.optional(),

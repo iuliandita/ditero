@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 import { publicApiResourceSchemas } from "./public-api-resources.ts";
 
@@ -8,9 +9,14 @@ const validText = (value: string) =>
 export const apiListCreateSchema = z
 	.object({
 		workspaceId: PUBLIC_API_ID.refine(validText),
-		title: z.string().trim().min(1).max(500).refine(validText),
+		title: z.string().trim().min(1).max(CONTENT_LIMITS.title).refine(validText),
 		kind: z.enum(["tasks", "shopping", "checklist", "project", "habits"]),
-		icon: z.string().max(128).refine(validText).nullable().default(null),
+		icon: z
+			.string()
+			.max(CONTENT_LIMITS.listIcon)
+			.refine(validText)
+			.nullable()
+			.default(null),
 	})
 	.strict();
 

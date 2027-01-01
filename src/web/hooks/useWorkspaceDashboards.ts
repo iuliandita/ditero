@@ -9,6 +9,7 @@ import { mutators } from "../../zero/mutators.ts";
 import type { Dashboard, Membership, schema } from "../../zero/schema.gen.ts";
 import type { DashboardFormValue } from "../components/dashboard/DashboardManager.tsx";
 import { useConfirm } from "../components/ui/confirm.tsx";
+import { runMutation } from "../lib/run-mutation.ts";
 import { dashboardHomeRef } from "../views/home-ref.ts";
 import type { UserPrefState } from "./useUserPref.ts";
 
@@ -54,15 +55,17 @@ export function useWorkspaceDashboards({
 		);
 	}, [openDashboardRow, memberships, zero.userID]);
 
-	function updateDashboardPanels(id: string, panels: Panel[]) {
-		void zero
-			.mutate(
-				mutators.dashboard.update({
-					id,
-					panels: panels as ReadonlyJSONValue,
-				}),
-			)
-			.client.catch((e) => console.error("dashboard.update failed", e));
+	function updateDashboardPanels(
+		id: string,
+		panels: Panel[],
+		onError: (message: string) => void,
+	) {
+		return runMutation(
+			zero.mutate(
+				mutators.dashboard.update({ id, panels: panels as ReadonlyJSONValue }),
+			),
+			onError,
+		);
 	}
 
 	async function deleteDashboard(dashboard: Dashboard) {
@@ -83,33 +86,45 @@ export function useWorkspaceDashboards({
 		onCloseDashboard(id);
 	}
 
-	function submitDashboard(value: DashboardFormValue) {
+	async function submitDashboard(
+		value: DashboardFormValue,
+		onError: (message: string) => void,
+	) {
 		if (dashboardManager?.mode === "edit") {
-			void zero
-				.mutate(
-					mutators.dashboard.update({
-						id: dashboardManager.id,
-						name: value.name,
-						icon: value.icon,
-					}),
-				)
-				.client.catch((e) => console.error("dashboard.update failed", e));
+			const current = dashboards.find((row) => row.id === dashboardManager.id);
+			if (!current) return;
+			const patch = {
+				...(value.name !== current.name ? { name: value.name } : {}),
+				...(value.icon !== current.icon ? { icon: value.icon } : {}),
+			};
+			if (
+				Object.keys(patch).length > 0 &&
+				!(await runMutation(
+					zero.mutate(mutators.dashboard.update({ id: current.id, ...patch })),
+					onError,
+				))
+			)
+				return;
 		} else {
 			const id = randomId();
 			const lastKey = dashboards.at(-1)?.sortKey ?? null;
-			void zero
-				.mutate(
-					mutators.dashboard.create({
-						id,
-						name: value.name,
-						...(value.icon != null ? { icon: value.icon } : {}),
-						scope: value.scope,
-						workspaceId: value.workspaceId,
-						panels: [],
-						sortKey: keyBetween(lastKey, null),
-					}),
-				)
-				.client.catch((e) => console.error("dashboard.create failed", e));
+			if (
+				!(await runMutation(
+					zero.mutate(
+						mutators.dashboard.create({
+							id,
+							name: value.name,
+							...(value.icon != null ? { icon: value.icon } : {}),
+							scope: value.scope,
+							workspaceId: value.workspaceId,
+							panels: [],
+							sortKey: keyBetween(lastKey, null),
+						}),
+					),
+					onError,
+				))
+			)
+				return;
 			openDashboard(id);
 		}
 		setDashboardManager(null);

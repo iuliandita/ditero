@@ -1,6 +1,11 @@
-import { describe, expect, test, vi } from "vitest";
-import { MutatorError } from "../../domain/mutator-error.ts";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { ContentLimitError, MutatorError } from "../../domain/mutator-error.ts";
 import { m } from "../../paraglide/messages.js";
+import {
+	getLocale,
+	type Locale,
+	overwriteGetLocale,
+} from "../../paraglide/runtime.js";
 import { mutationErrorMessage } from "./mutator-messages.ts";
 
 describe("mutationErrorMessage", () => {
@@ -33,4 +38,20 @@ test("guardian rejection names the managed accounts in a translated action", () 
 	expect(mutationErrorMessage(error.message, m.mutation_failed)).toBe(
 		"Remove these managed accounts from this workspace first: Maya and Alex. Then remove their guardian or leave.",
 	);
+});
+
+const originalGetLocale = getLocale;
+afterEach(() => overwriteGetLocale(originalGetLocale));
+
+test.each<[Locale, string]>([
+	["en", "Use at most 50 characters."],
+	["de", "Verwende höchstens 50 Zeichen."],
+	["es", "Usa como máximo 50 caracteres."],
+	["fr", "Utilise au maximum 50 caractères."],
+	["ro", "Folosește cel mult 50 de caractere."],
+	["ar", `الحد الأقصى ${new Intl.NumberFormat("ar").format(50)} حرفًا.`],
+])("renders a wire size error in %s", (locale, expected) => {
+	overwriteGetLocale(() => locale);
+	const error = new ContentLimitError("characters", 50);
+	expect(mutationErrorMessage(error.message, m.mutation_failed)).toBe(expected);
 });

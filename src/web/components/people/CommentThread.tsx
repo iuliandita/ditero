@@ -1,7 +1,9 @@
+import type { Connection } from "@rocicorp/zero";
 import { useQuery, useZero } from "@rocicorp/zero/react";
 import { Copy, Paperclip, Pencil, Send, Trash2 } from "lucide-react";
 import {
 	type ComponentProps,
+	useCallback,
 	useId,
 	useLayoutEffect,
 	useMemo,
@@ -10,14 +12,24 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { runMutation } from "@/lib/run-mutation";
+import {
+	type MutationFailure,
+	mutationFailureMessage,
+	mutationResultFailure,
+	runMutation,
+} from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
+import {
+	CONTENT_LIMITS,
+	exceedsContentLength,
+} from "../../../domain/content-limits.ts";
 import type { InviteMailStatus } from "../../../domain/invite.ts";
 import {
 	parseMentionEmails,
 	parseMentions,
 	personMatchesHandle,
 } from "../../../domain/mention.ts";
+import { mutatorErrorCode } from "../../../domain/mutator-error.ts";
 import { randomId } from "../../../domain/random-id.ts";
 import { ADMIN_ROLES, WRITE_ROLES } from "../../../domain/role.ts";
 import { m } from "../../../paraglide/messages.js";
@@ -33,8 +45,10 @@ import {
 } from "../../lib/e2e/KeyringProvider.tsx";
 import { uploadAttachment } from "../../lib/e2e/upload.ts";
 import { formatBytes, formatList } from "../../lib/intl-format.ts";
-import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
-import { mutationServerSucceeded } from "../../lib/pref-mutation.ts";
+import {
+	contentLimitMessage,
+	mutationErrorMessage,
+} from "../../lib/mutator-messages.ts";
 import {
 	AttachmentDropzone,
 	type AttachmentDropzoneHandle,
@@ -53,15 +67,37 @@ const INVITE_ROLES = new Set(["owner", "admin", "member"]);
 type Person = { name: string; userId?: string; image?: string | null };
 type MentionInvite = { name: string; email?: string };
 type MentionLookup = { email: string; seen: Set<string> };
+type AttachmentParent = { id: string; queuedBody?: string; seen?: true };
 type PendingCommentFile = {
 	id: string;
 	file: File;
 	selectionController: AbortController;
-	commentId?: string;
+	parent?: AttachmentParent;
 	controller?: AbortController;
 	progress?: AttachmentProgress;
 	error?: string;
 };
+
+const CONNECTION_LOST: MutationFailure = { kind: "zero", message: "" };
+
+async function waitForCommentParent(
+	state: Connection["state"],
+	server: Promise<MutationFailure | null>,
+) {
+	if (state.current.name !== "connected") return CONNECTION_LOST;
+
+	let unsubscribe: (() => void) | undefined;
+	const disconnected = new Promise<MutationFailure>((resolve) => {
+		unsubscribe = state.subscribe((next) => {
+			if (next.name !== "connected") resolve(CONNECTION_LOST);
+		});
+	});
+	try {
+		return await Promise.race([server, disconnected]);
+	} finally {
+		unsubscribe?.();
+	}
+}
 
 // Built per call: a cached formatter would freeze the import-time locale. No
 // timeZone pin -- a comment stamp is a real instant, read in the viewer's zone.
@@ -105,7 +141,7 @@ function CommentComposer({
 }) {
 	const zero = useZero<typeof schema>();
 	const me = zero.userID ?? "";
-	const [comments] = useQuery(queries.comments.mine());
+	const [comments, commentsResult] = useQuery(queries.comments.mine());
 	const [memberships] = useQuery(queries.memberships.mine());
 	const [attachments] = useQuery(queries.attachments.mine());
 	const gate = useAttachmentGate(workspaceId, task.id);
@@ -207,10 +243,20 @@ function CommentComposer({
 		};
 	}, [zero, me, task.id, workspaceId]);
 
-	function setBody(value: string) {
+	const setBody = useCallback((value: string) => {
 		bodyRef.current = value;
 		setBodyState(value);
-	}
+	}, []);
+
+	const recoverBody = useCallback(
+		(text: string) => {
+			const current = bodyRef.current;
+			if (text && current.trim() !== text)
+				setBody(current ? `${text}\n\n${current}` : text);
+			setError(m.mutation_failed());
+		},
+		[setBody],
+	);
 
 	const thread = useMemo(
 		() =>
@@ -220,6 +266,39 @@ function CommentComposer({
 				.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0)),
 		[comments, task.id],
 	);
+	const ownCommentIds = useMemo(
+		() => new Set(thread.filter((c) => c.authorId === me).map((c) => c.id)),
+		[thread, me],
+	);
+	const retry = useRef({ files: pendingFiles, ownCommentIds });
+	const commentsReady = commentsResult.type === "complete";
+	useLayoutEffect(() => {
+		function reconcile(file: PendingCommentFile): PendingCommentFile {
+			const parent = file.parent;
+			if (!parent) return file;
+			if (ownCommentIds.has(parent.id))
+				return parent.seen
+					? file
+					: { ...file, parent: { ...parent, seen: true } };
+			return parent.seen && commentsReady
+				? { ...file, parent: undefined }
+				: file;
+		}
+		const files = pendingFiles.map(reconcile);
+		retry.current = { files, ownCommentIds };
+		if (files.some((file, index) => file !== pendingFiles[index])) {
+			setPendingFiles((current) =>
+				current === pendingFiles ? files : current.map(reconcile),
+			);
+			const removed = new Map<string, string>();
+			for (const [index, file] of pendingFiles.entries()) {
+				const parent = file.parent;
+				if (parent?.queuedBody != null && !files[index]?.parent)
+					removed.set(parent.id, parent.queuedBody);
+			}
+			for (const text of removed.values()) recoverBody(text);
+		}
+	}, [pendingFiles, ownCommentIds, commentsReady, recoverBody]);
 
 	const members = useMemo(
 		() => memberships.filter((mem) => mem.workspaceId === workspaceId),
@@ -408,7 +487,6 @@ function CommentComposer({
 			if (pending.selectionController.signal.aborted) continue;
 			const controller = new AbortController();
 			updatePendingFile(pending.id, {
-				commentId,
 				controller,
 				error: undefined,
 			});
@@ -447,7 +525,6 @@ function CommentComposer({
 				console.error("attachments: comment upload failed", caught);
 				gate.reportUploadFailure(caught);
 				updatePendingFile(pending.id, {
-					commentId,
 					error: m.attachment_error_upload_failed(),
 					progress: undefined,
 				});
@@ -474,33 +551,97 @@ function CommentComposer({
 		setBusy(true);
 		try {
 			setError(null);
-			const existingCommentId = files.find((file) => file.commentId)?.commentId;
-			const commentId = existingCommentId ?? randomId();
-			if (!existingCommentId) {
-				const mutation = zero.mutate(
-					mutators.comment.add({ id: commentId, taskId: task.id, body: text }),
+			const parent = files.find((file) => file.parent)?.parent;
+			if (!parent && exceedsContentLength(text, CONTENT_LIMITS.comment)) {
+				setError(contentLimitMessage("characters", CONTENT_LIMITS.comment));
+				return;
+			}
+			const commentId = parent?.id ?? randomId();
+			const target = { id: commentId, taskId: task.id };
+			const mutation = zero.mutate(
+				parent
+					? mutators.comment.confirmAttachmentParent(target)
+					: mutators.comment.add({ ...target, body: text }),
+			);
+			const local = mutationResultFailure(await mutation.client);
+			if (local) {
+				setError(
+					parent?.queuedBody != null && local.kind === "zero"
+						? m.comment_attachments_waiting_for_sync()
+						: mutationFailureMessage(local, m.mutation_failed),
 				);
-				await mutation.client;
-				// Attachments use a direct HTTP transaction. Wait for the Zero
-				// mutation's server result so reserve cannot race the parent row.
-				if (!(await mutationServerSucceeded(mutation))) {
-					throw new Error("comment.add did not reach the server");
+				return;
+			}
+			// A direct upload can only reserve against a server-confirmed parent.
+			const server = mutation.server.then(mutationResultFailure);
+			const failure = await waitForCommentParent(zero.connection.state, server);
+			if (failure?.kind === "app") {
+				if (
+					parent &&
+					mutatorErrorCode(failure.message) === "comment_parent_missing"
+				) {
+					const queuedBody = retry.current.files.find(
+						(file) => file.parent?.id === parent.id,
+					)?.parent?.queuedBody;
+					if (queuedBody) recoverBody(queuedBody);
+					setPendingFiles((current) =>
+						current.map((file) =>
+							file.parent?.id === parent.id
+								? { ...file, parent: undefined }
+								: file,
+						),
+					);
 				}
-				// A draft typed while access was pending is not this comment.
-				if (bodyRef.current.trim() === text) {
-					setBody("");
-					setCaret(0);
-				}
+				setError(mutationFailureMessage(failure, m.mutation_failed));
+				return;
+			}
+			if (!parent && bodyRef.current.trim() === text) {
+				setBody("");
+				setCaret(0);
+			}
+			if (!parent || !failure) {
+				const next: AttachmentParent = {
+					id: commentId,
+					seen:
+						parent?.seen ||
+						(retry.current.ownCommentIds.has(commentId) ? true : undefined),
+					queuedBody: failure ? text : undefined,
+				};
 				setPendingFiles((current) =>
 					current.map((file) =>
 						files.some((candidate) => candidate.id === file.id)
-							? { ...file, commentId }
+							? { ...file, parent: next }
 							: file,
 					),
 				);
 			}
+			if (failure) {
+				// A send can finish locally before Zero receives the acknowledgement.
+				if (failure === CONNECTION_LOST) {
+					void server.then((result) => {
+						if (result) return;
+						setPendingFiles((current) =>
+							current.map((file) =>
+								file.parent?.id === commentId && file.parent.queuedBody != null
+									? {
+											...file,
+											parent: { ...file.parent, queuedBody: undefined },
+										}
+									: file,
+							),
+						);
+					});
+				}
+				setError(
+					!parent || parent.queuedBody != null
+						? m.comment_attachments_waiting_for_sync()
+						: mutationFailureMessage(failure, m.mutation_failed),
+				);
+				if (!parent) void resolveNonMemberInvites(text);
+				return;
+			}
 			await uploadCommentFiles(files, commentId, key);
-			if (!existingCommentId) await resolveNonMemberInvites(text);
+			if (!parent) await resolveNonMemberInvites(text);
 		} catch (caught) {
 			setError(mutationErrorMessage(caught, m.mutation_failed));
 		} finally {
@@ -510,8 +651,14 @@ function CommentComposer({
 		}
 	}
 
-	async function submit() {
-		const text = body.trim();
+	const hasFileParent = pendingFiles.some((file) => file.parent);
+
+	async function submit(retryFiles = false) {
+		const text = retryFiles ? "" : body.trim();
+		if (exceedsContentLength(text, CONTENT_LIMITS.comment)) {
+			setError(contentLimitMessage("characters", CONTENT_LIMITS.comment));
+			return;
+		}
 		if (
 			(!text && pendingFiles.length === 0) ||
 			busy ||
@@ -543,22 +690,32 @@ function CommentComposer({
 		setBusy(true);
 		let restoreFocus = false;
 		try {
-			if (pendingFiles.length > 0) {
-				const snapshot = [...pendingFiles];
+			if (pendingFiles.length > 0 && (!hasFileParent || !text)) {
+				const selectedIds = new Set(pendingFiles.map((file) => file.id));
+				const retryingParent = pendingFiles.find((file) => file.parent)?.parent
+					?.id;
 				let callbackStarted = false;
 				await gate.runWithFiles(
-					snapshot.map((file) => file.file),
+					pendingFiles.map((file) => file.file),
 					(key, _files, automatic) => {
 						if (callbackStarted) return;
 						callbackStarted = true;
-						const selected = snapshot.filter(
-							(file) => !file.selectionController.signal.aborted,
+						// Sync can resolve or delete the queued parent during the key wait.
+						const selected = retry.current.files.filter(
+							(file) =>
+								selectedIds.has(file.id) &&
+								!file.selectionController.signal.aborted,
 						);
-						if (selected.length === 0) return;
+						if (
+							selected.length === 0 ||
+							(retryingParent &&
+								!selected.some((file) => file.parent?.id === retryingParent))
+						)
+							return;
 						// The wait's own retry posts what was sent; a resume the user triggers
 						// (rotation dialog) posts the draft as it stands.
 						return submitWithFiles(
-							automatic ? text : bodyRef.current.trim(),
+							retryingParent || automatic ? text : bodyRef.current.trim(),
 							selected,
 							key,
 						);
@@ -656,10 +813,11 @@ function CommentComposer({
 		if (await copyText(link)) setCopied(link);
 	}
 
-	function saveEdit(id: string) {
+	async function saveEdit(id: string) {
 		const text = editBody.trim();
 		if (!text) return;
-		void run(zero.mutate(mutators.comment.edit({ id, body: text })));
+		if (!(await run(zero.mutate(mutators.comment.edit({ id, body: text })))))
+			return;
 		setEditing(null);
 		setEditBody("");
 	}
@@ -1005,6 +1163,18 @@ function CommentComposer({
 							/>
 						))}
 					</ul>
+				)}
+				{hasFileParent && body.trim() && (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy || checkingFiles}
+						data-testid="comment-retry-files"
+						onClick={() => void submit(true)}
+					>
+						{m.comment_retry_file_upload()}
+					</Button>
 				)}
 				<div className="relative flex items-end gap-1.5">
 					<div className="relative flex-1">

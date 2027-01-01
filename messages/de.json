@@ -465,6 +465,7 @@
 	"quickadd_failed": "Die Aufgabe konnte nicht hinzugefügt werden.",
 	"quickadd_chip_remove": "{token} entfernen",
 	"list_add_chip_keep": "{token} als Text behalten",
+	"list_add_refused": "Der Eintrag konnte nicht hinzugefügt werden.",
 	"group_assigned_to_me": "Mir zugewiesen",
 	"group_unassigned": "Nicht zugewiesen",
 	"group_unknown_user": "Jemand",
@@ -596,6 +597,20 @@
 	"subtasks_collapse": "Teilaufgaben einklappen",
 	"task_detail_title": "Aufgabendetails",
 	"task_detail_title_field": "Aufgabentitel",
+	"task_unsaved_drafts": "Nicht gespeicherte Aufgabenentwürfe",
+	"task_drafts_sign_out_warning": "Wenn du dich abmeldest, gehen deine nicht gespeicherten Aufgabenentwürfe verloren.",
+	"task_drafts_leave_warning": "Wenn du fortfährst, gehen deine nicht gespeicherten Aufgabenentwürfe verloren.",
+	"task_title_required": "Gib einen Aufgabentitel ein.",
+	"task_title_discard_draft": "Titelentwurf verwerfen",
+	"task_title_unsaved": "Du hast einen ungespeicherten Titel.",
+	"task_title_conflict": "Der gespeicherte Titel wurde während der Bearbeitung geändert.",
+	"task_title_replace": "Gespeicherten Titel ersetzen",
+	"task_title_saved": "Gespeicherter Titel",
+	"task_notes_discard_draft": "Notizentwurf verwerfen",
+	"task_notes_unsaved": "Du hast ungespeicherte Notizen.",
+	"task_notes_conflict": "Die gespeicherten Notizen haben sich beim Bearbeiten geändert.",
+	"task_notes_replace": "Gespeicherte Notizen ersetzen",
+	"task_notes_saved": "Gespeicherte Notizen",
 	"task_field_notes": "Notizen",
 	"task_field_due": "Fällig",
 	"task_field_priority": "Priorität",
@@ -1444,6 +1459,8 @@
 	"comment_edit_label": "Kommentar bearbeiten",
 	"comment_delete_action": "Kommentar löschen",
 	"comment_save": "Speichern",
+	"comment_attachments_waiting_for_sync": "Dein Kommentar wartet auf die Synchronisierung. Stell die Verbindung wieder her und drücke auf Senden, um die Dateien hochzuladen.",
+	"comment_retry_file_upload": "Datei-Upload erneut versuchen",
 	"comment_cancel": "Abbrechen",
 	"comment_input_label": "Kommentar hinzufügen",
 	"comment_send_action": "Kommentar senden",
@@ -1586,6 +1603,53 @@
 	],
 	"mutator_error_denied": "Dazu hast du keine Berechtigung.",
 	"mutator_error_label_name_taken": "Ein Label mit diesem Namen gibt es schon.",
+	"template_list_title_limit": "Der Listentitel ist zu lang. {limit}",
+	"template_list_rows_limit": "Diese Listenvorlage enthält zu viele Aufgaben und Unteraufgaben. {limit}",
+	"template_task_subtasks_limit": "Die Aufgabe „{task}“ hat zu viele Unteraufgaben. {limit}",
+	"template_task_title_limit": "Der Titel von „{task}“ ist zu lang. {limit}",
+	"template_task_content_limit": "Der Inhalt von „{task}“ ist zu lang. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Verwende höchstens {countNum} Zeichen.",
+				"plural=other": "Verwende höchstens {countNum} Zeichen."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Wähle höchstens {countNum} Eintrag.",
+				"plural=other": "Wähle höchstens {countNum} Einträge."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Diese Änderung darf höchstens {countNum} Byte groß sein. Kürze den Inhalt und versuche es erneut.",
+				"plural=other": "Diese Änderung darf höchstens {countNum} Byte groß sein. Kürze den Inhalt und versuche es erneut."
+			}
+		}
+	],
 	"modal_close_label": "Schließen",
 	"action_close": "Schließen",
 	"action_undo": "Rückgängig",

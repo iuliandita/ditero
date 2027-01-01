@@ -24,11 +24,13 @@ import { m } from "../../../paraglide/messages.js";
 import { useSyncStatus } from "../../hooks/useSyncStatus.ts";
 import { syncEndpointDetail } from "../../lib/sync-endpoint.ts";
 import type { SyncPhase } from "../../lib/sync-status.ts";
+import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
 import { useSyncEndpoint } from "../../lib/zero.tsx";
 import {
 	retirementErrorMessage,
 	retireZeroClients,
 } from "../../lib/zero-lifecycle.ts";
+import { useConfirm } from "../ui/confirm.tsx";
 
 // Distinct shapes per state so color is never the only carrier.
 export const PHASE: Record<
@@ -131,6 +133,7 @@ export function SyncIndicator({
 	placement: "sidebar" | "header";
 }) {
 	const { phase, pending, sessionExpired, dismissRejection } = useSyncStatus();
+	const confirm = useConfirm();
 	const endpoint = useSyncEndpoint();
 	const endpointDetail = endpoint
 		? syncEndpointDetail(endpoint, window.location.href)
@@ -176,8 +179,13 @@ export function SyncIndicator({
 		setSigningIn(true);
 		setSaveFailed(null);
 		try {
+			const navigate = await confirmDraftDeparture(confirm, {
+				body: m.task_drafts_leave_warning(),
+				confirmLabel: m.sync_reauth_action(),
+			});
+			if (!navigate) return;
 			await retireZeroClients();
-			window.location.reload();
+			navigate(() => window.location.reload());
 		} catch (error) {
 			setSaveFailed(retirementErrorMessage(error));
 		} finally {

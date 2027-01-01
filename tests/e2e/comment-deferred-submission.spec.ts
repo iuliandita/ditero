@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import { Pool } from "pg";
 import type { PortableExportV2 } from "../../src/domain/portability/v2.ts";
 import { m } from "../../src/paraglide/messages.js";
@@ -117,6 +117,82 @@ async function seed(page: Page) {
 	).toBeVisible();
 	return { task, composer, send, pendingFile };
 }
+
+test("a comment queued while sync is offline releases its composer before reconnect", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	let loseSync = false;
+	let socket: WebSocketRoute | undefined;
+	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (route) => {
+		if (loseSync) return route.close();
+		socket = route;
+		route.connectToServer();
+	});
+	const { task, composer, send, pendingFile } = await seed(page);
+	const indicator = page.getByTestId("sync-indicator");
+	await expect(indicator).toHaveAttribute("data-phase", "synced");
+	if (!socket) throw new Error("Missing connected sync socket");
+	// Keep HTTP available for file access checks while Zero cannot reach its cache.
+	loseSync = true;
+	await socket.close();
+	await expect(indicator).toHaveAttribute("data-phase", "offline", {
+		timeout: 20_000,
+	});
+	await send.click();
+	const thread = page.getByTestId("comment-thread");
+	await expect(
+		thread.getByText(m.comment_attachments_waiting_for_sync(), { exact: true }),
+	).toBeVisible();
+	await expect(composer).toBeEnabled();
+	await expect(composer).toHaveValue("");
+	await expect(thread.getByText(COMMENT_TEXT, { exact: true })).toHaveCount(1);
+	await expect(
+		pendingFile.getByRole("button", {
+			name: m.attachment_cancel_upload(),
+			exact: true,
+		}),
+	).toBeEnabled();
+	expect(
+		(await exported(page)).data.comments.filter(
+			(row) => row.taskId === task.id,
+		),
+	).toEqual([]);
+
+	const second = "A second comment while the file waits";
+	await composer.fill(second);
+	await send.click();
+	await expect(composer).toHaveValue("");
+	await expect(thread.getByText(second, { exact: true })).toHaveCount(1);
+	await expect(pendingFile).toHaveCount(1);
+	expect(
+		(await exported(page)).data.comments.filter(
+			(row) => row.taskId === task.id,
+		),
+	).toEqual([]);
+
+	loseSync = false;
+	await expect(indicator).toHaveAttribute("data-phase", "synced", {
+		timeout: 30_000,
+	});
+	const committed = page.waitForResponse("**/api/attachments/finalize");
+	await send.click();
+	expect((await committed).ok()).toBe(true);
+	await expect(pendingFile).toHaveCount(0);
+	const after = await exported(page);
+	const comments = after.data.comments.filter((row) => row.taskId === task.id);
+	expect(comments.map((row) => row.body).sort()).toEqual(
+		[COMMENT_TEXT, second].sort(),
+	);
+	const first = comments.find((comment) => comment.body === COMMENT_TEXT);
+	const next = comments.find((comment) => comment.body === second);
+	expect(
+		after.data.attachments.filter((row) => row.parentId === first?.id),
+	).toHaveLength(1);
+	expect(
+		after.data.attachments.filter((row) => row.parentId === next?.id),
+	).toHaveLength(0);
+});
 
 test("comment config refusal restores focus and preserves selection before one real retry", async ({
 	page,

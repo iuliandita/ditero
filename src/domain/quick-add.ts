@@ -1,4 +1,6 @@
 import * as chrono from "chrono-node";
+import { CONTENT_LIMITS, exceedsContentLength } from "./content-limits.ts";
+import { ContentLimitError } from "./mutator-error.ts";
 import { isValidQuantity, isValidUnit } from "./quantity.ts";
 
 // chrono ships parsers for some locales and not others. Where one exists the
@@ -122,6 +124,23 @@ export function shiftKeptSpans(
  * the user turned back into plain words. A span whose characters no longer
  * match the input is ignored.
  */
+export function quickAddLabels(labels: readonly string[]): string[] {
+	const byName = new Map<string, string>();
+	for (const label of labels) {
+		const key = label.toLowerCase();
+		if (!byName.has(key)) byName.set(key, label);
+	}
+	if (byName.size > CONTENT_LIMITS.taskLabels)
+		throw new ContentLimitError("items", CONTENT_LIMITS.taskLabels);
+	if (
+		[...byName.values()].some((label) =>
+			exceedsContentLength(label, CONTENT_LIMITS.labelName),
+		)
+	)
+		throw new ContentLimitError("characters", CONTENT_LIMITS.labelName);
+	return [...byName.values()];
+}
+
 export function parseQuickAdd(
 	input: string,
 	now: Date = new Date(),

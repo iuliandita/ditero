@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { CONTENT_LIMITS } from "../../domain/content-limits.ts";
 import {
 	PublicApiError,
 	publicApiProblem,
@@ -426,11 +427,11 @@ test("comments declare five strict operations, compact observations and exact tr
 	expect(
 		collection.post.requestBody?.content["application/json"].schema.properties
 			?.body.maxLength,
-	).toBe(10000);
+	).toBe(CONTENT_LIMITS.comment);
 	expect(
 		item.patch.requestBody?.content["application/json"].schema.properties?.body
 			.maxLength,
-	).toBeUndefined();
+	).toBe(CONTENT_LIMITS.comment);
 	expect(
 		item.delete.requestBody?.content["application/json"].schema.properties
 			?.deleteScope,

@@ -705,7 +705,7 @@ export function publicApiOpenApi() {
 		[
 			"patch",
 			apiCommentUpdateSchema,
-			"Edit requires current write membership and the original native author. Imported comments cannot be edited. Supply original workspace/list and expectedState from comment observation. Exact untrimmed body is bounded by the 64 KiB transport envelope; native edit has no character cap. No mention event is emitted.",
+			"Edit requires current write membership and the original native author. Imported comments cannot be edited. Supply original workspace/list and expectedState from comment observation. Exact untrimmed body has the native 10000-character limit and the 64 KiB transport envelope. No mention event is emitted.",
 		],
 		[
 			"delete",

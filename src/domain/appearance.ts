@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
 	BUILTIN_THEME_DOCUMENTS,
 	type ThemeDocument,
+	themeDocumentSchema,
 	validateThemeDocument,
 } from "./theme-document.ts";
 
@@ -140,8 +141,13 @@ export function migrateLegacyAppearance(
 	return validateAppearance({ ...next, documents });
 }
 
-export const appearanceSchema = z
-	.custom<Appearance>()
+export const appearanceSchema = librarySchema
+	.extend({
+		accentTheme: z.enum(ACCENT_THEMES),
+		documents: z
+			.array(z.strictObject({ id: identity, document: themeDocumentSchema }))
+			.max(MAX_CUSTOM_THEMES),
+	})
 	.transform((value, context): Appearance => {
 		try {
 			return validateAppearance(value);

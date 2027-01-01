@@ -9,6 +9,7 @@ import { mutators } from "../../zero/mutators.ts";
 import type { schema } from "../../zero/schema.gen.ts";
 import { useConfirm } from "../components/ui/confirm.tsx";
 import type { ViewFormValue } from "../components/views/ViewManager.tsx";
+import { runMutation } from "../lib/run-mutation.ts";
 import { type BuiltinViewId, getBuiltin } from "../views/builtins.ts";
 import type { UserPrefState } from "./useUserPref.ts";
 import type { SavedView } from "./useViews.ts";
@@ -114,39 +115,55 @@ export function useWorkspaceViews({
 		onCloseView(id);
 	}
 
-	function submitView(value: ViewFormValue) {
+	async function submitView(
+		value: ViewFormValue,
+		onError: (message: string) => void,
+	) {
 		if (viewManager?.mode === "edit") {
-			void zero
-				.mutate(
-					mutators.view.update({
-						id: viewManager.id,
-						name: value.name,
-						icon: value.icon,
-						filter: value.filter as ReadonlyJSONValue,
-						display: value.display as ReadonlyJSONValue,
-					}),
-				)
-				.client.catch((e) => console.error("view.update failed", e));
+			const current = savedViews.find((row) => row.id === viewManager.id);
+			if (!current) return;
+			const patch = {
+				...(value.name !== current.name ? { name: value.name } : {}),
+				...(value.icon !== current.icon ? { icon: value.icon } : {}),
+				...(JSON.stringify(value.filter) !== JSON.stringify(current.filter)
+					? { filter: value.filter as ReadonlyJSONValue }
+					: {}),
+				...(JSON.stringify(value.display) !== JSON.stringify(current.display)
+					? { display: value.display as ReadonlyJSONValue }
+					: {}),
+			};
+			if (
+				Object.keys(patch).length > 0 &&
+				!(await runMutation(
+					zero.mutate(mutators.view.update({ id: current.id, ...patch })),
+					onError,
+				))
+			)
+				return;
 		} else {
 			const id = randomId();
 			const lastKey = pinnedViews.reduce<string | null>(
 				(max, v) => (max == null || v.sortKey > max ? v.sortKey : max),
 				null,
 			);
-			void zero
-				.mutate(
-					mutators.view.create({
-						id,
-						name: value.name,
-						...(value.icon != null ? { icon: value.icon } : {}),
-						scope: value.scope,
-						workspaceId: value.workspaceId,
-						filter: value.filter as ReadonlyJSONValue,
-						display: value.display as ReadonlyJSONValue,
-						sortKey: keyBetween(lastKey, null),
-					}),
-				)
-				.client.catch((e) => console.error("view.create failed", e));
+			if (
+				!(await runMutation(
+					zero.mutate(
+						mutators.view.create({
+							id,
+							name: value.name,
+							...(value.icon != null ? { icon: value.icon } : {}),
+							scope: value.scope,
+							workspaceId: value.workspaceId,
+							filter: value.filter as ReadonlyJSONValue,
+							display: value.display as ReadonlyJSONValue,
+							sortKey: keyBetween(lastKey, null),
+						}),
+					),
+					onError,
+				))
+			)
+				return;
 			// Pin so it appears in the sidebar, and land on it.
 			setPref({ pinnedViews: [...pref.pinnedViews, id] });
 			openView(id);

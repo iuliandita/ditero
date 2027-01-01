@@ -1,5 +1,6 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 import { publicApiResourceSchemas } from "./public-api-resources.ts";
 import { apiTaskChildrenStateSchema } from "./public-api-task-deletion.ts";
@@ -15,7 +16,7 @@ const token = z.string().regex(/^[a-f0-9]{64}$/);
 export const placementSortKeySchema = z
 	.string()
 	.min(2)
-	.max(256)
+	.max(CONTENT_LIMITS.sortKey)
 	.regex(/^[A-Za-z][A-Za-z0-9]+$/)
 	.refine((value) => {
 		try {
@@ -29,7 +30,7 @@ export const apiTaskPlacementSnapshotSchema = z
 	.object({
 		version: z.literal(1),
 		task: apiTaskSnapshotSchema,
-		sortKey: z.string().max(256),
+		sortKey: z.string().max(CONTENT_LIMITS.sortKey),
 		parentId: PUBLIC_API_ID.nullable(),
 		list: publicApiResourceSchemas.lists,
 	})

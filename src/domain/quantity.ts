@@ -3,9 +3,11 @@
 // offline writes queued before this rule and a legacy "2 boxes" must not be
 // dropped on reconnect. Quantities stored as free text still display as-is.
 
+import { CONTENT_LIMITS } from "./content-limits.ts";
+
 export const QUANTITY_MAX_LENGTH = 10;
-export const QUANTITY_STORED_MAX_LENGTH = 32;
-export const UNIT_MAX_LENGTH = 16;
+export const QUANTITY_STORED_MAX_LENGTH = CONTENT_LIMITS.quantity;
+export const UNIT_MAX_LENGTH = CONTENT_LIMITS.unit;
 
 // Up to six integer digits and three decimals, with either separator so "1,5"
 // works in the locales that write it that way. Stored as typed, not

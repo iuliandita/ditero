@@ -453,8 +453,8 @@ one GET without stdin or UUID. Comment observation contains compact body evidenc
 hidden provenance and precise timestamps. It is neither a lock nor durable
 incarnation identity. Oversized native comments can still be observed and deleted.
 
-Writes preserve exact whitespace, including empty bodies. Creation follows the
-native 10,000-character limit; editing has no character cap. Both JSON envelopes
+Writes preserve exact whitespace, including empty bodies. Creation and editing
+share the native 10,000-character limit. Both JSON envelopes
 are bounded to 64 KiB with fatal UTF-8 validation. Deletion is bounded to 4 KiB
 and requires explicit comment-and-attachments scope; committed files retire for
 garbage collection. Only the native author with current write membership may edit.

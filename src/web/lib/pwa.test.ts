@@ -197,3 +197,22 @@ describe("public PWA shell", () => {
 		);
 	});
 });
+
+it("asks about drafts before a PWA update retires the client", async () => {
+	const events = Object.assign(new EventTarget(), {
+		controller: null as ServiceWorker | null,
+	});
+	const retire = vi.fn(async () => {});
+	const postMessage = vi.fn();
+	const reload = vi.fn();
+	const worker = { postMessage, state: "activated" } as const;
+	await activatePwaUpdate(worker, retire, events, reload, async () => null);
+	expect(retire).not.toHaveBeenCalled();
+	expect(postMessage).not.toHaveBeenCalled();
+	expect(reload).not.toHaveBeenCalled();
+
+	const confirm = vi.fn(async () => (navigate: () => void) => navigate());
+	await activatePwaUpdate(worker, retire, events, reload, confirm);
+	expect(confirm).toHaveBeenCalledBefore(retire);
+	expect(retire).toHaveBeenCalledBefore(reload);
+});

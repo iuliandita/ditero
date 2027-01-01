@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { isoDateTimeSchema } from "./iso-datetime.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 
@@ -13,8 +14,8 @@ const uniqueIds = (maximum: number) =>
 export const apiTaskCreateSchema = z
 	.object({
 		listId: PUBLIC_API_ID,
-		title: z.string().trim().min(1).max(500),
-		notes: z.string().max(32_768).nullable().default(null),
+		title: z.string().trim().min(1).max(CONTENT_LIMITS.title),
+		notes: z.string().max(CONTENT_LIMITS.notes).nullable().default(null),
 		dueAt: isoDateTimeSchema({ offset: true })
 			.transform((value) => new Date(value).toISOString())
 			.nullable()
@@ -22,7 +23,7 @@ export const apiTaskCreateSchema = z
 		dueAllDay: z.boolean().default(false),
 		priority: z.number().int().min(0).max(3).default(0),
 		assigneeIds: uniqueIds(20),
-		labelIds: uniqueIds(50),
+		labelIds: uniqueIds(CONTENT_LIMITS.taskLabels),
 	})
 	.strict()
 	.refine(
