@@ -295,85 +295,145 @@ test("desktop: memory fallback retirement waits for server acknowledgement", asy
 	await expect(page.getByTestId("signin")).toBeVisible();
 });
 
-test("desktop: a corrupt local database is kept for its unsent edit until deleted", async ({
+for (const damage of ["reference count", "list of edits"] as const)
+	test(`desktop: a corrupt local database is kept for its unsent edit until deleted (${damage})`, async ({
+		page,
+	}) => {
+		test.setTimeout(120_000);
+		let holding = false;
+		await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+			const server = socket.connectToServer();
+			server.onMessage((message) => socket.send(message));
+			socket.onMessage((message) => {
+				const data: unknown = JSON.parse(message.toString());
+				if (holding && Array.isArray(data) && data[0] === "push") return;
+				server.send(message);
+			});
+		});
+		await signUp(page, uniqueEmail("corrupt-replica"));
+		await openStorageList(page);
+		holding = true;
+		const title = `Unsent ${crypto.randomUUID()}`;
+		await addTask(page, title);
+		await expect(page.getByText(title)).toBeVisible();
+
+		// The replicas whose chunks contain the unsent task; `corrupt` also breaks
+		// the reference count of their client table or their list of client groups.
+		const holders = (corrupt = false) =>
+			page.evaluate(
+				async ({ saved, corrupt, damage }) => {
+					const done = <T>(request: IDBRequest<T>) =>
+						new Promise<T>((resolve, reject) => {
+							request.onsuccess = () => resolve(request.result);
+							request.onerror = () => reject(request.error);
+						});
+					const found: string[] = [];
+					for (const { name } of await indexedDB.databases()) {
+						if (!name?.startsWith("rep:zero-")) continue;
+						const db = await done(indexedDB.open(name));
+						const chunks = db
+							.transaction("chunks", "readwrite")
+							.objectStore("chunks");
+						if (JSON.stringify(await done(chunks.getAll())).includes(saved)) {
+							found.push(name);
+							if (corrupt)
+								await done(
+									damage === "reference count"
+										? chunks.put(
+												-1,
+												`c/${await done(chunks.get("h/clients"))}/r`,
+											)
+										: chunks.put(
+												"damaged",
+												`c/${await done(chunks.get("h/client-groups"))}/d`,
+											),
+								);
+						}
+						db.close();
+					}
+					return found;
+				},
+				{ saved: title, corrupt, damage },
+			);
+		const url = page.url();
+		await expect.poll(() => holders(), { timeout: 20_000 }).toHaveLength(1);
+		// No client may be running when the database is damaged.
+		await page.goto(new URL("/api/config", url).href);
+		const damaged = await holders(true);
+		expect(damaged).toHaveLength(1);
+
+		holding = false;
+		await page.goto(url);
+		const notice = page.getByTestId("earlier-unsynced-edits");
+		await expect(notice).toBeVisible({ timeout: 30_000 });
+		await waitWorkspaceReady(page);
+		// The fresh replica syncs, without the edit and without sending it.
+		const next = `Synced ${crypto.randomUUID()}`;
+		await addTask(page, next);
+		await expect.poll(() => serverHasTask(next)).toBe(true);
+		await expect(page.getByText(title)).toHaveCount(0);
+		expect(await serverHasTask(title)).toBe(false);
+		expect(await holders()).toEqual(damaged);
+
+		await notice.getByRole("button", { name: "Delete damaged copy" }).click();
+		await page.getByTestId("confirm-accept").click();
+		await expect(notice).toHaveCount(0);
+		expect(await holders()).toEqual([]);
+		await page.reload();
+		await waitWorkspaceReady(page);
+		await expect(page.getByText(next)).toBeVisible();
+		await expect(notice).toHaveCount(0);
+	});
+
+test("desktop: a damaged list of local databases is kept, explained and reported at sign-out", async ({
 	page,
 }) => {
 	test.setTimeout(120_000);
-	let holding = false;
-	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
-		const server = socket.connectToServer();
-		server.onMessage((message) => socket.send(message));
-		socket.onMessage((message) => {
-			const data: unknown = JSON.parse(message.toString());
-			if (holding && Array.isArray(data) && data[0] === "push") return;
-			server.send(message);
-		});
-	});
-	await signUp(page, uniqueEmail("corrupt-replica"));
+	await signUp(page, uniqueEmail("damaged-list"));
 	await openStorageList(page);
-	holding = true;
-	const title = `Unsent ${crypto.randomUUID()}`;
-	await addTask(page, title);
-	await expect(page.getByText(title)).toBeVisible();
-
-	// The replicas whose chunks contain the unsent task; `corrupt` also breaks
-	// the reference count of their client table.
-	const holders = (corrupt = false) =>
-		page.evaluate(
-			async ({ saved, corrupt }) => {
-				const done = <T>(request: IDBRequest<T>) =>
-					new Promise<T>((resolve, reject) => {
-						request.onsuccess = () => resolve(request.result);
-						request.onerror = () => reject(request.error);
-					});
-				const found: string[] = [];
-				for (const { name } of await indexedDB.databases()) {
-					if (!name?.startsWith("rep:zero-")) continue;
-					const db = await done(indexedDB.open(name));
-					const chunks = db
-						.transaction("chunks", "readwrite")
-						.objectStore("chunks");
-					if (JSON.stringify(await done(chunks.getAll())).includes(saved)) {
-						found.push(name);
-						if (corrupt)
-							await done(
-								chunks.put(-1, `c/${await done(chunks.get("h/clients"))}/r`),
-							);
-					}
-					db.close();
-				}
-				return found;
-			},
-			{ saved: title, corrupt },
-		);
 	const url = page.url();
-	await expect.poll(() => holders(), { timeout: 20_000 }).toHaveLength(1);
-	// No client may be running when the database is damaged.
+	// Returns the stored list, after replacing it if `damage` is set.
+	const list = (damage = false) =>
+		page.evaluate(async (damage) => {
+			const done = <T>(request: IDBRequest<T>) =>
+				new Promise<T>((resolve, reject) => {
+					request.onsuccess = () => resolve(request.result);
+					request.onerror = () => reject(request.error);
+				});
+			const db = await done(indexedDB.open("replicache-dbs-v0"));
+			const store = db.transaction("chunks", "readwrite").objectStore("chunks");
+			if (damage) await done(store.put([], "dbs"));
+			const value: unknown = await done(store.get("dbs"));
+			db.close();
+			return value;
+		}, damage);
+	// No client may be running when the list is damaged.
 	await page.goto(new URL("/api/config", url).href);
-	const damaged = await holders(true);
-	expect(damaged).toHaveLength(1);
+	expect(await list(true)).toEqual([]);
 
-	holding = false;
 	await page.goto(url);
 	const notice = page.getByTestId("earlier-unsynced-edits");
-	await expect(notice).toBeVisible({ timeout: 30_000 });
+	await expect(notice).toContainText("Local data is damaged", {
+		timeout: 30_000,
+	});
+	await expect(notice).toContainText("Clear Ditero's site or app data");
 	await waitWorkspaceReady(page);
-	// The fresh replica syncs, without the edit and without sending it.
-	const next = `Synced ${crypto.randomUUID()}`;
-	await addTask(page, next);
-	await expect.poll(() => serverHasTask(next)).toBe(true);
-	await expect(page.getByText(title)).toHaveCount(0);
-	expect(await serverHasTask(title)).toBe(false);
-	expect(await holders()).toEqual(damaged);
+	const banner = page.getByTestId("sync-notice");
+	await expect(banner).toHaveAttribute("data-phase", "storage-damaged");
+	await expect(banner).not.toContainText("Free up storage");
+	const title = `Synced ${crypto.randomUUID()}`;
+	await addTask(page, title);
+	await expect.poll(() => serverHasTask(title)).toBe(true);
+	expect(await list()).toEqual([]);
 
-	await notice.getByRole("button", { name: "Delete damaged copy" }).click();
-	await page.getByTestId("confirm-accept").click();
-	await expect(notice).toHaveCount(0);
-	expect(await holders()).toEqual([]);
-	await page.reload();
-	await waitWorkspaceReady(page);
-	await expect(page.getByText(next)).toBeVisible();
-	await expect(notice).toHaveCount(0);
+	await notice.getByRole("button", { name: "Dismiss" }).click();
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect(page.getByTestId("snackbar")).toContainText(
+		"some of your synced data is still on this device",
+	);
+	expect(await list()).toEqual([]);
 });
 
 test("desktop: an edit made offline reaches the server after an update changes the mutators", async ({

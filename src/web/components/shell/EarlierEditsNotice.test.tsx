@@ -11,7 +11,13 @@ const UNREADABLE = "not all of them can be read";
 const READABLE = "make them again";
 const UNOPENED = "Restart the app so it can try again";
 const DELETE = "Delete damaged copy";
-const texts = [TITLE, UNCHECKED, EARLIER, UNREADABLE, READABLE, UNOPENED];
+const LIST = "Local data is damaged";
+const REPAIR = "Clear Ditero&#x27;s site or app data to repair it";
+const KEEP = "Keep Ditero&#x27;s data";
+const texts = [
+	...[TITLE, UNCHECKED, EARLIER, UNREADABLE, READABLE, UNOPENED],
+	...[LIST, REPAIR, KEEP],
+];
 
 it.each<[string, Partial<EarlierEditsScan>, string[]]>([
 	["an earlier database", { found: ["a"] }, [TITLE, EARLIER]],
@@ -34,6 +40,16 @@ it.each<[string, Partial<EarlierEditsScan>, string[]]>([
 		"a damaged copy next to an earlier database",
 		{ found: ["a", "b"], damaged: { names: ["a"], unreadable: [] } },
 		[TITLE, EARLIER, READABLE],
+	],
+	[
+		"a database that could not be checked",
+		{ incomplete: true },
+		[UNCHECKED, KEEP],
+	],
+	[
+		"a damaged list of databases",
+		{ incomplete: true, listDamaged: true },
+		[LIST, REPAIR],
 	],
 	[
 		"a database that did not open",

@@ -12,6 +12,7 @@ const URGENT: ReadonlySet<SyncPhase> = new Set([
 	"storage-offline",
 	"storage-reauth",
 	"storage-failed",
+	"storage-damaged",
 ]);
 
 export function SyncNotice() {

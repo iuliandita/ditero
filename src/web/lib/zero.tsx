@@ -280,7 +280,9 @@ export function AppZeroProvider({
 							created.zero,
 							created.storageFailure,
 							(scan) => {
-								if (!cancelled) setEarlierEdits({ zero: created.zero, scan });
+								if (cancelled) return;
+								if (scan.listDamaged) created.tracker.setListDamaged();
+								setEarlierEdits({ zero: created.zero, scan });
 							},
 							{ alone },
 						),

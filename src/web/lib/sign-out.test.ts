@@ -257,6 +257,14 @@ const damageCases: [string, boolean, (name: string) => Promise<void>][] = [
 		true,
 		(name) => changeChunks(name, (rows) => rows.delete("h/client-groups")),
 	],
+	[
+		"whose list of edits is not valid",
+		true,
+		(name) =>
+			changeChunks(name, (rows) =>
+				rows.set(`c/${rows.get("h/client-groups")}/d`, "x"),
+			),
+	],
 	["holding nothing unsent", false, confirmEdits],
 ];
 
@@ -302,16 +310,16 @@ async function leaveDamagedCopy(userID: string): Promise<string> {
 	await changeChunks(name, (rows) =>
 		rows.set(`c/${rows.get("h/clients")}/r`, -1),
 	);
-	const reload = vi.fn();
-	vi.stubGlobal("location", { reload, host: "localhost" });
-	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
-	new Zero<typeof schema>({
-		userID,
-		cacheURL: null,
-		schema,
-		logSink: { log: () => {} },
+	await new Promise<void>((resolve) => {
+		// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
+		new Zero<typeof schema>({
+			userID,
+			cacheURL: null,
+			schema,
+			logSink: { log: () => {} },
+			onClientStateNotFound: resolve,
+		});
 	});
-	await vi.waitFor(() => expect(reload).toHaveBeenCalled(), 15_000);
 	return name;
 }
 
