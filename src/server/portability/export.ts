@@ -455,7 +455,7 @@ async function exportPortableJsonVersion(
 		for await (const row of cursorRows<{ workspaceId: string }>(
 			query,
 			signal,
-			'select workspace_id as "workspaceId" from membership where user_id = $1 order by id for share',
+			'select workspace_id as "workspaceId" from membership where user_id = $1 order by id collate "C" for share',
 			[userId],
 		)) {
 			workspaceIds.push(row.workspaceId);

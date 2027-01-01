@@ -165,7 +165,7 @@ export async function freezeImportTargets(
 						user_id: string;
 						workspace_id: string;
 					}>(
-						`select m.id, m.user_id, m.workspace_id from membership m where exists (select 1 from jsonb_to_recordset($1::jsonb) as p("user" text, workspace text) where m.user_id = p."user" and m.workspace_id = p.workspace) order by m.id for share of m`,
+						`select m.id, m.user_id, m.workspace_id from membership m where exists (select 1 from jsonb_to_recordset($1::jsonb) as p("user" text, workspace text) where m.user_id = p."user" and m.workspace_id = p.workspace) order by m.id collate "C" for share of m`,
 						[JSON.stringify(pairs)],
 					);
 		const byPair = new Map(
@@ -212,7 +212,7 @@ export async function freezeImportTargets(
 	for (let offset = 0; offset < keys.length; offset += 256) {
 		checkpoint();
 		const result = await client.query<SourceMap>(
-			`select source_key, collection, source_row_id, target_id, target_workspace_id, content_digest, last_target_digest, version from import_source_map where owner_user_id = $1 and source_id = $2 and source_key = any($3::text[]) order by source_key for share`,
+			`select source_key, collection, source_row_id, target_id, target_workspace_id, content_digest, last_target_digest, version from import_source_map where owner_user_id = $1 and source_id = $2 and source_key = any($3::text[]) order by source_key collate "C" for share`,
 			[ownerId, sourceId, keys.slice(offset, offset + 256)],
 		);
 		for (const map of result.rows) maps.set(map.source_key, map);
@@ -306,7 +306,7 @@ export async function freezeImportTargets(
 				throw new ImportFreezeLimitError();
 		}
 		const found = await client.query<{ id: string }>(
-			`select r.id from "${table}" r where ${predicate} order by r.id for share`,
+			`select r.id from "${table}" r where ${predicate} order by r.id collate "C" for share`,
 			parameters,
 		);
 		const rows = new Map<string, Record<string, unknown>>();

@@ -42,6 +42,7 @@ import {
 } from "../../src/server/notifications/email-budget.ts";
 import { loadChannels } from "../../src/server/notifications/recipients.ts";
 import { warnNotificationChannelState } from "../../src/server/notifications/startup.ts";
+import type { OutboxRow } from "../../src/server/notifications/worker.ts";
 import { startSmtpSink } from "../support/smtp-sink.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -91,6 +92,27 @@ function stubAdapter(
 	};
 }
 
+// A row as the worker holds it while it sends.
+async function claimedRow(
+	id: string,
+	channelKind: ChannelKind,
+	taskTitle: string,
+): Promise<OutboxRow> {
+	const row: OutboxRow = {
+		id,
+		reminderStateId: null,
+		recipientUserId: USER,
+		channelKind,
+		payload: { kind: "assign", taskId: TASK, taskTitle },
+		attempts: 0,
+		claimedBy: "ch-worker",
+	};
+	await db
+		.insert(tables.notificationOutbox)
+		.values({ ...row, idempotencyKey: id, status: "sending" });
+	return row;
+}
+
 // The raw token exists only inside the message the adapter was handed; nothing
 // persists it (only its hash).
 function tokenFrom(ackUrl: string | null | undefined): string {
@@ -114,6 +136,9 @@ beforeEach(async () => {
 	await db
 		.delete(tables.notificationChannel)
 		.where(inArray(tables.notificationChannel.userId, [...userIds]));
+	await db
+		.delete(tables.notificationOutbox)
+		.where(inArray(tables.notificationOutbox.recipientUserId, [...userIds]));
 	// The test-send budget is DB-backed and per user, so it carries across tests
 	// in this file; the budget test owns its own capacity via the deps seam.
 	await db.execute(
@@ -227,17 +252,7 @@ describe("channel config at rest", () => {
 			adapters: { ntfy: adapter },
 		});
 		const result = await send(
-			{
-				id: "ch-outbox",
-				reminderStateId: null,
-				recipientUserId: USER,
-				channelKind: "ntfy",
-				payload: {
-					kind: "assign",
-					taskTitle: "Walk the dog",
-				},
-				attempts: 0,
-			} as never,
+			await claimedRow("ch-outbox", "ntfy", "Walk the dog"),
 			new AbortController().signal,
 		);
 
@@ -278,14 +293,7 @@ describe("channel config at rest", () => {
 				ackBaseUrl: null,
 			});
 			const result = await send(
-				{
-					id: "ch-outbox-email",
-					reminderStateId: null,
-					recipientUserId: USER,
-					channelKind: "email",
-					payload: { kind: "assign", taskTitle: "Walk the dog" },
-					attempts: 0,
-				} as never,
+				await claimedRow("ch-outbox-email", "email", "Walk the dog"),
 				new AbortController().signal,
 			);
 
@@ -993,14 +1001,11 @@ describe("email recipient proof and mail budget", () => {
 		DITERO_SMTP_FROM: "ditero@example.test",
 	};
 	const body = { kind: "email", config: { address: "recipient@example.test" } };
-	const queued = {
-		id: "email-queued",
-		reminderStateId: null,
-		recipientUserId: USER,
-		channelKind: "email" as const,
-		payload: { kind: "assign", taskTitle: "Task content" },
-		attempts: 0,
-	};
+	let queued: OutboxRow;
+
+	beforeEach(async () => {
+		queued = await claimedRow("email-queued", "email", "Task content");
+	});
 
 	it("keeps mail pending until the recipient redeems verification and resets proof on address change", async () => {
 		await saveChannel(db, USER, body, env);
@@ -1201,14 +1206,7 @@ describe("notification upgrade and save safeguards", () => {
 			adapters: { email: failed.adapter },
 		});
 		await send(
-			{
-				id: "failed-mail",
-				reminderStateId: null,
-				recipientUserId: USER,
-				channelKind: "email",
-				payload: { kind: "assign", taskTitle: "Task" },
-				attempts: 0,
-			},
+			await claimedRow("failed-mail", "email", "Task"),
 			new AbortController().signal,
 		);
 		expect(

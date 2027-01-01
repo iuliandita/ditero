@@ -6,6 +6,7 @@ import { and, eq, gt, isNull, lt, or, sql } from "drizzle-orm";
 import { db as defaultDb } from "../db/client.ts";
 import { invite, taskAssignee, workspace } from "../db/schema.ts";
 import { canRedeem, type InviteRow, inviteState } from "../domain/invite.ts";
+import { queueGrantNotice } from "../server/e2e/grants.ts";
 import {
 	InviteTaskUnavailable,
 	inviteActivationClientFromDrizzle,
@@ -215,11 +216,7 @@ export async function acceptInvite(
 			current.workspaceId,
 		);
 
-		// Returned rather than notified from in here: the outbox write must land
-		// AFTER this transaction commits, or a rolled-back acceptance announces a
-		// grant nobody is waiting for. Same boundary events.ts settled on, and
-		// the same trade -- a crash between commit and enqueue loses a
-		// notification, which is recoverable in a way a phantom one is not.
+		if (grantRequestId) await queueGrantNotice(tx, grantRequestId, userId);
 		return { workspaceId: current.workspaceId, grantRequestId };
 	});
 }

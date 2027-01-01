@@ -272,9 +272,9 @@ are up to 50 unique IDs from the same workspace. Unknown fields and duplicate ID
 are rejected. Names, invitations, and access grants are not accepted implicitly.
 
 Creation appends a top-level task to the list and returns the task envelope with
-201. The task, assignments, labels, and request receipt commit together. Assignment
-notification intents enqueue after commit, using the same semantics as browser
-mutations; a crash between commit and enqueue can lose a notification.
+201. The task, assignments, labels, request receipt, and queued assignment
+notifications commit together, as they do for browser mutations. If a notification
+cannot be queued, the request fails and nothing is saved; retry it with the same key.
 
 Keep the UUID with the intended request until the result is known. Retrying the
 same key and canonical payload returns 200 with the current authorized task,
@@ -461,8 +461,8 @@ desired sets are required; empty arrays clear them. At most 20 unique active
 workspace members and 50 unique same-workspace labels are supported. ID ordering
 canonicalizes; duplicates, extra fields, stale observations, and cross-workspace
 references are rejected. Pending import activation refuses assignment editing.
-Native assignment/removal updates notification recipients; notices are collected
-and enqueued after commit. Relationships and receipt commit atomically.
+Native assignment/removal updates notification recipients. Relationships, receipt
+and queued notices commit atomically.
 
 Success returns `task-relationships-update-ack` with the immutable original target
 scope and sets. It does not claim that those sets remain current. After an uncertain
@@ -486,6 +486,19 @@ Configure reverse proxies, ingress controllers, access logs and telemetry to
 redact the entire calendar-feed secret segment before recording request URLs.
 Do not log raw feed paths, even for errors. Restrict existing log access and
 rotate a feed if its URL has already been recorded or shared unintentionally.
+
+For example, in an nginx `server` block, disable access logging for feed paths
+and forward them to the same upstream used by the rest of the app:
+
+```nginx
+location ^~ /api/v1/calendar-feeds/ {
+    access_log off;
+    proxy_pass http://ditero;
+}
+```
+
+Also prevent error logs and upstream telemetry from recording the path; this
+access-log setting alone does not cover them.
 
 Metadata responses retain only its hint and never recover the URL. Listings return
 up to 100 records, placing all active feeds before the newest expired/revoked history.
@@ -638,8 +651,8 @@ Account deletion removes receipts.
 
 Creation reuses native lexical mention parsing and matches current members by name
 or explicit `@email`, including all name collisions and excluding the author. Mentions grant no access
-and create no invitation. Creation events enqueue after commit on the existing
-best-effort path; a crash in that gap may lose a notice. Edits, deletes, matching
+and create no invitation. Mention notices are queued in the same transaction as the
+comment, so a comment that cannot queue them is not saved. Edits, deletes, matching
 replays and rolled-back mutations emit no mention event. Acknowledgments do not
 claim notification delivery.
 

@@ -1,13 +1,11 @@
 import { Elysia } from "elysia";
 import type { Pool } from "pg";
-import type { db as defaultDb } from "../../db/client.ts";
 import { UserContextError } from "../../db/user-context.ts";
 import { type E2EGuards, e2eRoutes } from "../e2e/routes.ts";
 import { authenticateNative } from "./session.ts";
 
 export type NativeE2EDependencies = {
 	pool: Pool;
-	database: typeof defaultDb;
 	rateLimit: (request: Request, peerAddress?: string) => Promise<boolean>;
 };
 
@@ -73,7 +71,6 @@ export function nativeE2ERoutes(deps: NativeE2EDependencies) {
 		.use(
 			e2eRoutes(
 				deps.pool,
-				deps.database,
 				{ guardedGet: guard, guardedPost: guard },
 				"/api/native/e2e",
 			),

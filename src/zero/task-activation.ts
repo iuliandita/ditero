@@ -325,20 +325,22 @@ export async function lockZeroTaskWrite(
 	const observedMembers = await members(tx, userIds, workspaceIds);
 	if (observedMembers.length !== memberProbe.rows)
 		throw new Error("Task activation memberships changed");
-	for (const id of userIds) {
-		const rows = await query(
-			tx,
-			'select id, deleted_at from "user" where id = $1 for update',
-			[id],
-		);
-		if (
-			rows.length !== 1 ||
-			rows[0].id !== id ||
-			((id === actorId || options.extraUserIds?.includes(id)) &&
-				rows[0].deleted_at !== null)
+	// One statement per table, so a mention of many people stays cheap. "C" is
+	// the order of the sorted ids that other writers lock one by one.
+	const lockedUsers = await query(
+		tx,
+		`select id, deleted_at from "user" where id = any($1::text[])
+		order by id collate "C" for update`,
+		[userIds],
+	);
+	const required = new Set([actorId, ...(options.extraUserIds ?? [])]);
+	if (
+		lockedUsers.length !== userIds.length ||
+		lockedUsers.some(
+			(row) => row.deleted_at !== null && required.has(field(row, "id")),
 		)
-			throw new Error("Task activation user authority changed");
-	}
+	)
+		throw new Error("Task activation user authority changed");
 	for (const id of workspaceIds) {
 		if (
 			(
@@ -347,16 +349,17 @@ export async function lockZeroTaskWrite(
 		)
 			throw new Error("Task activation workspace changed");
 	}
-	for (const member of observedMembers) {
-		if (
-			(
-				await ids(tx, "select id from membership where id = $1 for share", [
-					member.id,
-				])
-			)[0] !== member.id
-		)
-			throw new Error("Task activation membership changed");
-	}
+	const memberIds = observedMembers.map((member) => member.id);
+	if (
+		(
+			await ids(
+				tx,
+				'select id from membership where id = any($1::text[]) order by id collate "C" for share',
+				[memberIds],
+			)
+		).length !== memberIds.length
+	)
+		throw new Error("Task activation membership changed");
 	for (const id of listIds) {
 		if (
 			(
@@ -655,8 +658,8 @@ export async function lockZeroContainerWrite(
 		while (true) {
 			const page = await ids(
 				tx,
-				`select id from list where folder_id = $1 and ($2::text is null or id > $2)
-				order by id limit 4096 for update`,
+				`select id from list where folder_id = $1 and ($2::text is null or id collate "C" > $2)
+				order by id collate "C" limit 4096 for update`,
 				[options.folderId, cursor],
 			);
 			if (page.length === 0) break;
@@ -671,7 +674,7 @@ export async function lockZeroContainerWrite(
 			const page = await ids(
 				tx,
 				`select id from task
-				where list_id = $1 and ($2::text is null or id > $2) order by id limit 256 for update`,
+				where list_id = $1 and ($2::text is null or id collate "C" > $2) order by id collate "C" limit 256 for update`,
 				[options.listId, cursor],
 			);
 			if (page.length === 0) break;
@@ -758,8 +761,8 @@ export async function lockZeroTaskDeletion(
 		const page = await ids(
 			tx,
 			`select id from task
-			where (id = $1 or parent_id = $1) and ($2::text is null or id > $2)
-			order by id limit 256 for update`,
+			where (id = $1 or parent_id = $1) and ($2::text is null or id collate "C" > $2)
+			order by id collate "C" limit 256 for update`,
 			[taskId, cursor],
 		);
 		if (page.length === 0) break;

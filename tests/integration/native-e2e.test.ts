@@ -1,10 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
-import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
-import * as schema from "../../src/db/schema.ts";
 import { e2eRoutes } from "../../src/server/e2e/routes.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import {
@@ -59,15 +57,12 @@ beforeAll(async () => {
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	store = new NativeGrantStore(restricted, sessions);
-	const database = drizzle(restricted, { schema });
 	routes = nativeE2ERoutes({
 		pool: restricted,
-		database,
 		rateLimit: async () => allowRequests,
 	});
 	browserRoutes = e2eRoutes(
 		restricted,
-		database,
 		makeGuards([origin], (headers) => auth.api.getSession({ headers })),
 		"/api/e2e",
 	);

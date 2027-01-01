@@ -2,17 +2,17 @@ import { Elysia } from "elysia";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { e2eEnabled } from "../../config/e2e.ts";
-import type { db as defaultDb } from "../../db/client.ts";
 import { withLiveUserContext, withUserContext } from "../../db/user-context.ts";
 import { KDF_PARAMS } from "../../domain/e2e/kdf.ts";
 import { isWellFormedCommitment } from "../../domain/e2e/wdk-commitment.ts";
+import { joinTransaction } from "../notifications/join-transaction.ts";
 import {
 	type GrantFailure,
 	markGrantFailed,
 	myGrants,
 	myWorkspaceKeys,
-	notifyGrantCapable,
 	pendingGrants,
+	queueGrantNotice,
 	requestWorkspaceKey,
 	submitGrant,
 } from "./grants.ts";
@@ -235,7 +235,6 @@ export type E2EBasePath = "/api/e2e" | "/api/native/e2e";
 
 export function e2eRoutes<const BasePath extends E2EBasePath>(
 	pool: Pool,
-	database: typeof defaultDb,
 	guards: E2EGuards,
 	basePath: BasePath,
 ) {
@@ -646,23 +645,22 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 				const result = await withLiveUserContext(
 					pool,
 					session.user.id,
-					async (client) =>
-						await requestWorkspaceKey(
+					async (client) => {
+						const requested = await requestWorkspaceKey(
 							client,
 							session.user.id,
 							parsed.workspaceId,
-						),
+						);
+						if (requested?.state === "pending")
+							await queueGrantNotice(
+								joinTransaction(client),
+								requested.requestId,
+								session.user.id,
+							);
+						return requested;
+					},
 				);
 				if (!result) return new Response("Not Found", { status: 404 });
-				if (result.state === "pending") {
-					await notifyGrantCapable(
-						database,
-						result.requestId,
-						session.user.id,
-					).catch((error: unknown) => {
-						console.error("e2e: grant notification failed:", error);
-					});
-				}
 				return result;
 			}),
 		)

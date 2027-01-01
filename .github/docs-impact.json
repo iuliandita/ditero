@@ -38,17 +38,16 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "5fb6848f8eec2c61de057be76c73ff8745a7398c60d731fcaa3c9f5685fd01b9",
-			"docs": ["docs/runbooks/native-authentication.md"],
-			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
+			"sourceDigest": "54e4e6d31a7bd46b3bc64441a652772cf77b1d0f6589e357a1d5a54c87f25eb9",
+			"noImpact": "Invite acceptance now locks rows in one fixed order. Sign-in, sessions, invitations and stored credentials behave as documented."
 		},
 		"compatibility": {
-			"sourceDigest": "1a86b607121459d04cce845f970e5477d5202af1f16e8e8fb01c82040f030130",
+			"sourceDigest": "eb3ee80e9cc7b498df749f1bdf8d5d5895d5cdf7383db88344783b4b2f2b6574",
 			"docs": ["docs/runbooks/backup-restore.md"],
-			"note": "Migration 0098 creates the ditero_sync publication with exactly the synced tables and grants an existing ditero_zero role SELECT on them. No row, table or client format changes. Zero rebuilds its replica once; its client records stay in place, so queued edits are still accepted. Sign-out and account deletion delete the browser's local replica after the session ends. It is rebuilt from the server at the next sign-in, and unsynced edits are kept unless the user discards them.",
-			"upgrade": "Back up first, stop the app and Zero, add DITERO_ZERO_DB_PASSWORD for bundled Compose or apply the CloudNativePG manifests, then start the new release. Migrations run before Zero, which then resyncs once. External deployments create ditero_zero or keep their current login.",
-			"backup": "The coordinated PostgreSQL, attachment and secret backup stays sufficient. Zero replica snapshots and Litestream backups from earlier releases still contain session, account and key tables; delete them when no longer needed or protect them like a database dump.",
-			"rollback": "Set ZERO_APP_PUBLICATIONS=ditero_sync on Zero before starting the previous release, for bundled Compose also DITERO_ZERO_DATABASE_URL, and leave the migration and role in place. Without it the previous release drops Zero's shard schema and rejects queued edits. The all-in-one bundle rolls back only by restoring the backup taken before the upgrade.",
+			"note": "Migration 0098 creates the ditero_sync publication with exactly the synced tables and grants an existing ditero_zero role SELECT on them. No row, table or client format changes. Zero rebuilds its replica once; its client records stay in place, so queued edits are still accepted. Migration 0099 adds the server-only key_grant_notice table and the native_push_targets function and queues notices for key requests still waiting. The publication is unchanged. Sign-out and account deletion delete the browser's local replica after the session ends. It is rebuilt from the server at the next sign-in, and unsynced edits are kept unless the user discards them.",
+			"upgrade": "Back up first, stop the app and Zero, add DITERO_ZERO_DB_PASSWORD for bundled Compose or apply the CloudNativePG manifests, then start the new release. Migrations run before Zero, which then resyncs once. External deployments create ditero_zero or keep their current login. Apply migration 0099 with the migration role before starting the updated app; starting the app first makes key requests and invite acceptance fail.",
+			"backup": "The coordinated PostgreSQL, attachment and secret backup stays sufficient. Zero replica snapshots and Litestream backups from earlier releases still contain session, account and key tables; delete them when no longer needed or protect them like a database dump. PostgreSQL dumps include key_grant_notice; no new secret or file is stored.",
+			"rollback": "Set ZERO_APP_PUBLICATIONS=ditero_sync on Zero before starting the previous release, for bundled Compose also DITERO_ZERO_DATABASE_URL, and leave the migration and role in place. Without it the previous release drops Zero's shard schema and rejects queued edits. The all-in-one bundle rolls back only by restoring the backup taken before the upgrade. Keep migration 0099 in place: an earlier app ignores its table, and its queued notices wait for the updated app.",
 			"clientVersions": "Web, Android and desktop clients keep their version, local database format and queued edits. No reload or client update is required. Clients remove their local copy at sign-out only once they run the updated web code."
 		},
 		"clients": {
@@ -57,9 +56,9 @@
 			"note": "Comment editing now shares the 10,000-character limit of comment creation in the CLI and MCP server. Commands, tool names and output formats are unchanged."
 		},
 		"public-api": {
-			"sourceDigest": "8fbc34a11b118f236e563b785d8110fed91de9ce00183cc139b92aa0d23c2fd4",
-			"docs": ["docs/runbooks/public-api.md"],
-			"note": "Titles, notes and other text fields use the same length limits as the app, and comment editing gains the 10,000-character limit. Restored longer text stays readable, and existing receipts still replay earlier edits."
+			"sourceDigest": "ab0e1742ff643b6ba9a0fe2e8c2ca3530b804e50e1b6331eeed493e713ccb3f6",
+			"docs": ["docs/runbooks/public-api.md", "docs/cli.md", "docs/mcp.md"],
+			"note": "Assignment and mention notices are queued in the same transaction as the task, relationship or comment write. A write whose notice cannot be queued fails, saves nothing and can be retried with the same key. Requests, responses, idempotency and access rules are unchanged; no migration."
 		}
 	}
 }

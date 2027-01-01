@@ -64,7 +64,7 @@ import { admittedAuthRequest, enforceRequestBodyLimit } from "./body-limit.ts";
 import { resolveClientRateKey, trustedProxyCIDRsFromEnv } from "./client-ip.ts";
 import { ctxFromAuthHeader } from "./ctx.ts";
 import { lookupUsers, resolveDiscoveryMode } from "./discovery.ts";
-import { notifyGrantCapable } from "./e2e/grants.ts";
+import { startGrantNoticeRetry } from "./e2e/grants.ts";
 import { e2eInviteRoutes } from "./e2e/invite-routes.ts";
 import { e2eRoutes } from "./e2e/routes.ts";
 import { makeGuards } from "./guards.ts";
@@ -94,10 +94,7 @@ import {
 } from "./notifications/channels.ts";
 import { discordInteractionRoutes } from "./notifications/discord-interactions.ts";
 import { createSendFn } from "./notifications/dispatch.ts";
-import {
-	eventMutateSession,
-	startOverdueSweep,
-} from "./notifications/events.ts";
+import { startOverdueSweep, withQueuedEvents } from "./notifications/events.ts";
 import { ackRoutes } from "./notifications/routes.ts";
 import { startScheduler } from "./notifications/scheduler.ts";
 import { slackInteractionRoutes } from "./notifications/slack-interactions.ts";
@@ -267,7 +264,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		}),
 	)
 	.use(nativePushRoutes({ pool, rateLimit: nativeRateLimit }))
-	.use(nativeE2ERoutes({ pool, database: db, rateLimit: nativeRateLimit }))
+	.use(nativeE2ERoutes({ pool, rateLimit: nativeRateLimit }))
 	.use(
 		nativeAttachmentRoutes({
 			pool,
@@ -310,8 +307,8 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.use(slackInteractionRoutes(db))
 	// Authenticated E2E key endpoints. Mounted unconditionally; each handler
 	// checks DITERO_E2E_ENABLED per request and answers 404 when it is off.
-	.use(e2eRoutes(pool, db, { guardedPost, guardedGet }, "/api/e2e"))
-	.use(e2eInviteRoutes(pool, db, { guardedPost, guardedGet, foreignOrigin }))
+	.use(e2eRoutes(pool, { guardedPost, guardedGet }, "/api/e2e"))
+	.use(e2eInviteRoutes(pool, { guardedPost, guardedGet, foreignOrigin }))
 	.use(
 		attachmentRoutes(pool, { guardedPost, guardedGet }, attachmentStore, {
 			quotaBytes: attachmentConfig.quotaBytes,
@@ -497,18 +494,6 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					session.user.email,
 					db,
 				);
-				if (accepted.grantRequestId) {
-					// After the accept has committed, and never fatal to it: an
-					// unsent notification costs a granter a nudge, while a failed
-					// acceptance would cost the newcomer their membership.
-					await notifyGrantCapable(
-						db,
-						accepted.grantRequestId,
-						session.user.id,
-					).catch((error: unknown) => {
-						console.error("e2e: grant notification failed:", error);
-					});
-				}
 				return { workspaceId: accepted.workspaceId };
 			} catch (error) {
 				if (error instanceof InviteMailboxError)
@@ -657,15 +642,10 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.post("/api/zero/mutate", async ({ request }) => {
 		const ctx = await ctxFromAuthHeader(request.headers.get("Authorization"));
 		if (!ctx) return new Response("Unauthorized", { status: 401 });
-		// Notification events are collected per mutation and enqueued only after
-		// the whole request resolves -- outside the mutator transaction, and only
-		// for mutations that actually committed. notifications/events.ts owns both
-		// halves and the non-atomicity they accept.
-		const events = eventMutateSession(db);
 		const result = await handleMutateRequest({
 			dbProvider: retryMutations(zdb),
 			handler: (transact) =>
-				events.run(transact, async (tx, name, args) => {
+				transact(async (tx, name, args) => {
 					const m = mustGetMutator(mutators, name) as {
 						fn: (a: {
 							tx: unknown;
@@ -673,14 +653,15 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 							args: unknown;
 						}) => Promise<void>;
 					};
-					await withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
-						m.fn({ tx, ctx, args }),
+					await withQueuedEvents(tx.dbTransaction.wrappedTransaction, () =>
+						withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
+							m.fn({ tx, ctx, args }),
+						),
 					);
 				}),
 			request,
 			userID: ctx.id,
 		});
-		await events.flush();
 		return result instanceof Response ? result : Response.json(result);
 	});
 
@@ -758,6 +739,7 @@ if (import.meta.main) {
 		// Leader-elected like the scan: a periodic table sweep, not a
 		// request-driven event.
 		jobs.push(startOverdueSweep(db, pool));
+		jobs.push(startGrantNoticeRetry(db));
 		// Leader-elected too, under its own key: Telegram hands an update to
 		// whichever poller asks first, so a second one consumes acks away. In
 		// webhook mode it registers the listener with each bot instead of polling.

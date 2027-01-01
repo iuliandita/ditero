@@ -133,7 +133,7 @@ async function transitionRecipients(
 	const pairRows = await rows(
 		query,
 		`select user_id from task_assignee
-		where task_id = $1 order by user_id for share`,
+		where task_id = $1 order by user_id collate "C" for share`,
 		[taskId],
 	);
 	if (pairRows.length !== pairCount)
@@ -185,7 +185,7 @@ async function transitionRecipients(
 		query,
 		`select user_id, active, generation, cutoff,
 		overdue_suppressed_due_at from task_notification_recipient
-		where task_id = $1 order by user_id for update`,
+		where task_id = $1 order by user_id collate "C" for update`,
 		[taskId],
 	);
 	if (recipients.length !== recipientCount)

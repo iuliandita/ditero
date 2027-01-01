@@ -28,14 +28,12 @@ import { createSendFn } from "../../src/server/notifications/dispatch.ts";
 import {
 	type CollectedEvent,
 	enqueueEvents,
-	eventMutateSession,
 	OVERDUE_LOOKBACK_MS,
 	overdueSweep,
 	withEventCollector,
 } from "../../src/server/notifications/events.ts";
 import { scanTick } from "../../src/server/notifications/scheduler.ts";
 import { workerTick } from "../../src/server/notifications/worker.ts";
-import { collectEvent } from "../../src/zero/event-sink.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { type Schema, schema } from "../../src/zero/schema.gen.ts";
 
@@ -197,9 +195,8 @@ async function setPref(
 
 type MutCtx = { id: string };
 
-// Exercises the collector seam only. The commit boundary and the post-request
-// drain -- the parts /api/zero/mutate actually wires -- are covered against the
-// production `eventMutateSession` in their own describe block below.
+// Exercises the collector seam only. The routes that queue inside the mutation's
+// transaction are covered in durable-event-notifications.test.ts.
 async function mutate<Args>(
 	mutator: {
 		fn: (a: {
@@ -825,108 +822,6 @@ describe("overdue sweep", () => {
 			.onConflictDoNothing();
 		expect((await sweep(SWEEP_AT)).enqueued).toBe(0);
 		expect(await outboxFor(A)).toEqual([]);
-	});
-});
-
-// The production wiring /api/zero/mutate calls, driven directly. Driving the
-// mounted route itself is not possible in this suite: handleMutateRequest
-// records last-mutation IDs in Zero's own upstream tables, which this app's
-// migrations do not create, so the route needs zero-cache standing up.
-// eventMutateSession is therefore the boundary under test, and index.ts holds
-// nothing but the two calls to it.
-describe("eventMutateSession", () => {
-	// Stands in for Zero's transact: runs the mutation callback, then reports the
-	// outcome the real one would.
-	const transactWith =
-		(result: object, onRun?: () => void) =>
-		async (
-			callback: (tx: unknown, name: string, args: unknown) => Promise<void>,
-		) => {
-			onRun?.();
-			await callback(null, "task|assign", {});
-			return { result };
-		};
-
-	// A mutator's whole contribution is one collectEvent call, so recording the
-	// intent directly is the mutator's half without dragging in task.assign's own
-	// idempotence (a second call would no-op and hide a retry regression).
-	async function recordAssign() {
-		collectEvent({
-			recipientUserId: B,
-			event: {
-				kind: "assign",
-				taskId: TASK,
-				taskTitle: `Task ${TASK}`,
-				actorUserId: A,
-			},
-		});
-	}
-
-	test("enqueues after a mutation that committed", async () => {
-		await seedChannel(B, "ntfy");
-		const session = eventMutateSession(db);
-		await session.run(transactWith({ data: undefined }), recordAssign);
-		// Nothing is written until the request is done.
-		expect(await outboxFor(B)).toEqual([]);
-		await session.flush();
-		expect(await outboxFor(B)).toHaveLength(1);
-	});
-
-	test("discards events when the transaction reports an error result", async () => {
-		await seedChannel(B, "ntfy");
-		const session = eventMutateSession(db);
-		// Zero catches an error raised at COMMIT and retries with the mutator
-		// skipped: the body ran, the write did not land. Announcing it would be a
-		// phantom notification.
-		await session.run(
-			transactWith({ error: "app", message: "boom" }),
-			recordAssign,
-		);
-		await session.flush();
-		expect(await outboxFor(B)).toEqual([]);
-	});
-
-	test("discards events when transact itself rejects", async () => {
-		await seedChannel(B, "ntfy");
-		const session = eventMutateSession(db);
-		await expect(
-			session.run(async (callback) => {
-				await callback(null, "task|assign", {});
-				throw new Error("commit failed");
-			}, recordAssign),
-		).rejects.toThrow("commit failed");
-		await session.flush();
-		expect(await outboxFor(B)).toEqual([]);
-	});
-
-	test("a retried transaction notifies once, not twice", async () => {
-		await seedChannel(B, "ntfy");
-		const session = eventMutateSession(db);
-		let attempts = 0;
-		await session.run(async (callback) => {
-			// Re-entering the callback must replace the buffer, not append to it.
-			await callback(null, "task|assign", {});
-			attempts++;
-			await callback(null, "task|assign", {});
-			attempts++;
-			return { result: { data: undefined } };
-		}, recordAssign);
-		expect(attempts).toBe(2);
-		await session.flush();
-		expect(await outboxFor(B)).toHaveLength(1);
-	});
-
-	test("flush swallows an enqueue failure rather than failing the request", async () => {
-		await seedChannel(B, "ntfy");
-		// A pool that is closed makes every statement throw. The mutation has
-		// already committed and the client already applied it, so the request must
-		// still succeed.
-		const brokenPool = new Pool({ connectionString: databaseURL });
-		await brokenPool.end();
-		const session = eventMutateSession(drizzle(brokenPool, { schema: tables }));
-		await session.run(transactWith({ data: undefined }), recordAssign);
-		await expect(session.flush()).resolves.toBeUndefined();
-		expect(await outboxFor(B)).toEqual([]);
 	});
 });
 

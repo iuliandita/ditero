@@ -249,10 +249,9 @@ test("a comment creator cannot delete another creator's replacement between disc
 				.mockImplementation(async (...args) => {
 					if (
 						!paused &&
-						(args[0] ===
-							'select id, deleted_at from "user" where id = $1 for update' ||
-							args[0] ===
-								"select id from comment where id = $1 and task_id = $2 for update")
+						/^select id(, deleted_at from "user"| from comment) where id = .* for update$/s.test(
+							String(args[0]),
+						)
 					) {
 						paused = true;
 						discovered.resolve();
