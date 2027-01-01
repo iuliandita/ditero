@@ -18,6 +18,7 @@ import {
 	createAfterZeroRetirement,
 	duringReplicaRemoval,
 	liveClientIDs,
+	onlyPageWithReplica,
 	registerZeroClient,
 	replicaLockName,
 	retireZeroClients,
@@ -248,6 +249,211 @@ it("leaves other accounts and other servers alone", async () => {
 	expect(await holdsData(current.name)).toBe(false);
 	expect(await holdsData(otherServer.name)).toBe(true);
 });
+
+const damageCases: [string, boolean, (name: string) => Promise<void>][] = [
+	["holding an unsent edit", true, async () => {}],
+	[
+		"whose edits cannot be read",
+		true,
+		(name) => changeChunks(name, (rows) => rows.delete("h/client-groups")),
+	],
+	["holding nothing unsent", false, confirmEdits],
+];
+
+async function changeChunks(
+	name: string,
+	change: (rows: Map<string, unknown>) => void,
+) {
+	const db = await openRaw(name);
+	const tx = db.transaction("chunks", "readwrite");
+	const store = tx.objectStore("chunks");
+	const keys = store.getAllKeys();
+	const values = store.getAll();
+	values.onsuccess = () => {
+		const rows = new Map(
+			keys.result.map((key, i) => [key as string, values.result[i] as unknown]),
+		);
+		change(rows);
+		store.clear();
+		for (const [key, value] of rows) store.put(value, key);
+	};
+	await new Promise((resolve) => {
+		tx.oncomplete = resolve;
+	});
+	db.close();
+}
+
+function confirmEdits(name: string) {
+	return changeChunks(name, (rows) => {
+		const groups = rows.get(`c/${rows.get("h/client-groups")}/d`) as Record<
+			string,
+			{ mutationIDs: object; lastServerAckdMutationIDs: object }
+		>;
+		for (const group of Object.values(groups))
+			group.lastServerAckdMutationIDs = group.mutationIDs;
+	});
+}
+
+// Leaves a copy that Zero set aside as corrupt, with one unsent edit.
+async function leaveDamagedCopy(userID: string): Promise<string> {
+	const { name, edit } = await openClient(userID);
+	await edit("a");
+	await retireZeroClients();
+	await changeChunks(name, (rows) =>
+		rows.set(`c/${rows.get("h/clients")}/r`, -1),
+	);
+	const reload = vi.fn();
+	vi.stubGlobal("location", { reload, host: "localhost" });
+	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
+	new Zero<typeof schema>({
+		userID,
+		cacheURL: null,
+		schema,
+		logSink: { log: () => {} },
+	});
+	await vi.waitFor(() => expect(reload).toHaveBeenCalled(), 15_000);
+	return name;
+}
+
+it.each(damageCases)(
+	"treats a damaged copy %s like a healthy one",
+	async (_, unsynced, prepare) => {
+		const userID = randomUUID();
+		const damaged = await leaveDamagedCopy(userID);
+		await prepare(damaged);
+		const current = await openClient(userID);
+		expect(
+			(await accountDatabases(userID)).map(({ name }) => name).sort(),
+		).toEqual([damaged, `${damaged}~1`]);
+		await current.ack(0);
+		expect(await hasUnsyncedReplicas(userID)).toBe(unsynced);
+		expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+			dataKept: unsynced,
+		});
+		expect(await holdsData(damaged)).toBe(unsynced);
+		expect(await holdsData(`${damaged}~1`)).toBe(false);
+		expect((await databases()).includes(damaged)).toBe(unsynced);
+
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: false,
+		});
+		expect(await databases()).not.toContain(damaged);
+		// Nothing left counts as unsynced, and the name is not used again.
+		expect(await hasUnsyncedReplicas(userID)).toBe(false);
+		expect((await openClient(userID)).name).toBe(`${damaged}~1`);
+		await retireZeroClients();
+	},
+	30_000,
+);
+
+it.each([
+	"h/client-groups",
+	"its chunk",
+])("keeps a copy whose list of edits is missing: %s", async (lost) => {
+	const userID = randomUUID();
+	const { name } = await openClient(userID);
+	await retireZeroClients();
+	await changeChunks(name, (rows) =>
+		rows.delete(
+			lost.startsWith("h/") ? lost : `c/${rows.get("h/client-groups")}/d`,
+		),
+	);
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
+	expect(await holdsData(name)).toBe(true);
+});
+
+it("knows whether another page runs a client of the account", async () => {
+	const userID = randomUUID();
+	await openClient(userID);
+	await openClient(randomUUID());
+	expect(await onlyPageWithReplica(userID)).toBe(true);
+	let leave!: () => void;
+	const otherPage = locks.request(
+		replicaLockName(userID),
+		{ mode: "shared" },
+		() =>
+			new Promise<void>((resolve) => {
+				leave = resolve;
+			}),
+	);
+	await vi.waitFor(async () => expect(await locksHeld(userID)).toHaveLength(2));
+	expect(await onlyPageWithReplica(userID)).toBe(false);
+	leave();
+	await otherPage;
+	// Nobody else is here now, but a browser that cannot tell never says so.
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	for (const query of [undefined, () => Promise.reject(new Error("denied"))]) {
+		vi.stubGlobal("navigator", { locks: { ...locks, query } });
+		expect(await onlyPageWithReplica(userID)).toBe(false);
+	}
+	vi.stubGlobal("navigator", {});
+	expect(await onlyPageWithReplica(userID)).toBe(false);
+	vi.stubGlobal("navigator", { locks });
+	await retireZeroClients();
+});
+
+it.each([
+	["does not answer", true],
+	["cannot be noticed without Web Locks", false],
+])(
+	"empties a damaged copy but does not delete it under a tab that %s",
+	async (_, withLocks) => {
+		const userID = randomUUID();
+		const damaged = await leaveDamagedCopy(userID);
+		let close!: () => void;
+		const silentTab = locks.request(
+			replicaLockName(userID),
+			{ mode: "shared" },
+			() =>
+				new Promise<void>((resolve) => {
+					close = resolve;
+				}),
+		);
+		if (!withLocks) vi.stubGlobal("navigator", {});
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: withLocks,
+		});
+		expect(await holdsData(damaged)).toBe(false);
+		expect(await databases()).toContain(damaged);
+		close();
+		await silentTab;
+		vi.stubGlobal("navigator", { locks });
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: false,
+		});
+		expect(await databases()).not.toContain(damaged);
+	},
+	30_000,
+);
+
+it("signs out after another tab deleted the database", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await client.edit("a");
+	await client.ack(1);
+	await new Promise((resolve) => {
+		indexedDB.deleteDatabase(client.name).onsuccess = resolve;
+	});
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: false,
+	});
+});
+
+it("leaves another account's damaged copy alone", async () => {
+	const other = randomUUID();
+	const damaged = await leaveDamagedCopy(other);
+	const userID = randomUUID();
+	const current = await openClient(userID);
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(current.name)).toBe(false);
+	expect(await holdsData(damaged)).toBe(true);
+	expect(await hasUnsyncedReplicas(other)).toBe(true);
+}, 30_000);
 
 it("offers edits a closed tab saved in the replica this page still has open", async () => {
 	const userID = randomUUID();

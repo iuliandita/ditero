@@ -3,6 +3,7 @@ import {
 	accountDatabases,
 	databaseScope,
 	eraseDatabase,
+	forgetDamagedCopy,
 	mayHoldUnsyncedEdits,
 } from "./earlier-edits.ts";
 import { withPeersClosed } from "./replica-peers.ts";
@@ -57,12 +58,22 @@ export async function removeLocalReplicas(
 			withPeersClosed(userID, async (closed) => {
 				if (!closed && !discardEdits) return { dataKept: true };
 				const erased = await Promise.all(
-					(await replicasOf(userID)).map((database) =>
-						eraseDatabase(database, discardEdits).catch((error: unknown) => {
+					(await replicasOf(userID)).map(async (database) => {
+						try {
+							const erased = await eraseDatabase(database, discardEdits);
+							// Zero leaves these alone, and no client opens one again. Only
+							// holding the lock proves that no tab still has it open.
+							if (erased && database.damaged)
+								await forgetDamagedCopy(
+									database.name,
+									closed && Boolean(globalThis.navigator?.locks),
+								);
+							return erased;
+						} catch (error) {
 							console.error("Removing local synced data failed", error);
 							return false;
-						}),
-					),
+						}
+					}),
 				);
 				return { dataKept: !closed || erased.includes(false) };
 			}),

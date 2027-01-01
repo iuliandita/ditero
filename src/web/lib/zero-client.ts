@@ -24,7 +24,7 @@ export function createZeroClient({
 	token: string;
 	cacheURL: string;
 	storageKey?: string;
-	onStorageFailure: (failure: StorageFailureError) => void;
+	onStorageFailure: (failure: StorageFailureError, inMemory: boolean) => void;
 	kvStore?: ZeroOptions["kvStore"];
 }) {
 	return new Zero({

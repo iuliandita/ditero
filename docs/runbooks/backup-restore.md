@@ -424,6 +424,22 @@ Restoring an older server backup resets sync on devices that are ahead of it.
 They load the restored data and show the same notice if they held unsent edits;
 those edits stay on the device but are not sent.
 
+If the browser's local database is damaged, Ditero keeps it, starts a fresh one
+and loads the data from the server again. Unsent edits in the damaged copy are
+not sent, except by a tab that already had it open. The same notice appears,
+says when some of them cannot be read, and offers to delete the copy. It can
+also report edits that such a tab sends later. A copy is deleted without asking
+only if its list of edits can be read, all of them reached the server and no tab
+has used it for two days. If Ditero cannot read when it was last used, the two
+days start when the damage was found. After three damaged databases within an
+hour Ditero stops creating new ones. The damaged copies stay, but new edits are
+kept only once they reach the server. It tries again at a later start, when an
+hour has passed or a copy was deleted.
+
+If Ditero cannot open the local database or set a damaged one aside, it also runs
+without one. The notice then says if unsent edits are in it, and the next start
+tries again.
+
 Clients up to 0.1.0-beta.5 did not do this: any upgrade that added, removed or
 renamed an action left unsent edits behind without a notice, and a local database
 unused for two days was deleted even if it held some.

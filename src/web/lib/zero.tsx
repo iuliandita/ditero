@@ -14,7 +14,12 @@ import { ShellSkeleton } from "../components/shell/AppSkeleton.tsx";
 import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { ConnectionRequiredError } from "./connection-required.ts";
-import { scanEarlierUnsyncedEdits } from "./earlier-edits.ts";
+import {
+	discardDamagedCopy,
+	type EarlierEditsScan,
+	scanOnceOpen,
+	withoutCopies,
+} from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
@@ -28,6 +33,7 @@ import { watchZeroAuth } from "./zero-auth.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
 import {
 	createAfterZeroRetirement,
+	onlyPageWithReplica,
 	registerZeroClient,
 	retirementErrorMessage,
 	retireZeroClients,
@@ -78,9 +84,10 @@ export function AppZeroProvider({
 	} | null>(null);
 	const [earlierEdits, setEarlierEdits] = useState<{
 		zero: ZeroClient;
-		found: string[];
-		incomplete: boolean;
+		scan: EarlierEditsScan;
 	} | null>(null);
+	// Kept apart from the scan, which may still be adding to its result.
+	const [deletedCopies, setDeletedCopies] = useState<string[]>([]);
 	const [startupFailed, setStartupFailed] = useState(false);
 	const [connectionFailed, setConnectionFailed] = useState(false);
 	const initializing = useRef(false);
@@ -135,12 +142,14 @@ export function AppZeroProvider({
 				userID,
 				() => {
 					const tracker = createSyncTracker();
+					let storageFailure: { inMemory: boolean } | undefined;
 					const instance = createZeroClient({
 						userID,
 						token,
 						cacheURL: config.zeroURL,
 						storageKey: storageScope,
-						onStorageFailure: (failure) => {
+						onStorageFailure: (failure, inMemory) => {
+							storageFailure = { inMemory };
 							console.error("Zero local storage failed", failure);
 							tracker.setStorageFailed();
 						},
@@ -222,6 +231,7 @@ export function AppZeroProvider({
 					);
 					return {
 						zero: instance,
+						storageFailure: () => storageFailure,
 						tracker,
 						exportBoundary: boundary,
 						endpoint: config.zeroURL,
@@ -233,11 +243,20 @@ export function AppZeroProvider({
 				setStartupFailed(false);
 				setConnectionFailed(false);
 				setClient(created);
-				void scanEarlierUnsyncedEdits(created.zero.idbName, (snapshot) => {
-					if (!cancelled) setEarlierEdits({ zero: created.zero, ...snapshot });
-				}).catch((error: unknown) => {
-					console.error("Checking earlier unsynced edits failed", error);
-				});
+				void onlyPageWithReplica(userID)
+					.then((alone) =>
+						scanOnceOpen(
+							created.zero,
+							created.storageFailure,
+							(scan) => {
+								if (!cancelled) setEarlierEdits({ zero: created.zero, scan });
+							},
+							{ alone },
+						),
+					)
+					.catch((error: unknown) => {
+						console.error("Checking earlier unsynced edits failed", error);
+					});
 			}
 		})()
 			.catch(async (error: unknown) => {
@@ -290,16 +309,29 @@ export function AppZeroProvider({
 			</main>
 		);
 	if (!client) return <ShellSkeleton />;
+	const scan =
+		earlierEdits?.zero === client.zero
+			? withoutCopies(earlierEdits.scan, deletedCopies)
+			: undefined;
+	const damaged = scan?.damaged?.names;
 	return (
 		<ZeroProvider zero={client.zero}>
-			{earlierEdits?.zero === client.zero &&
-				(earlierEdits.found.length > 0 || earlierEdits.incomplete) && (
-					<EarlierEditsNotice
-						found={earlierEdits.found.length > 0}
-						incomplete={earlierEdits.incomplete}
-						onDismiss={() => setEarlierEdits(null)}
-					/>
-				)}
+			{scan && (scan.found.length > 0 || scan.incomplete || damaged) && (
+				<EarlierEditsNotice
+					scan={scan}
+					onDiscardDamaged={
+						damaged &&
+						(async () => {
+							const alone = await onlyPageWithReplica(userID);
+							for (const name of damaged) {
+								await discardDamagedCopy(name, alone);
+								setDeletedCopies((current) => [...current, name]);
+							}
+						})
+					}
+					onDismiss={() => setEarlierEdits(null)}
+				/>
+			)}
 			<SyncTrackerContext.Provider value={client.tracker}>
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>

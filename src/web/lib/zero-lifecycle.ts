@@ -53,6 +53,15 @@ export function retirementErrorMessage(error: unknown): string {
 	return m.sync_save_pending_failed();
 }
 
+// Zero's errors for data the browser no longer has. Edits lost with it can never
+// be sent, so waiting for them would only keep the user from leaving.
+function isGone(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		["ChunkNotFoundError", "IDBNotFoundError"].includes(error.name)
+	);
+}
+
 function retire(entry: Entry, retry = false): Promise<void> {
 	if (entry.completion && !(retry && entry.failed)) return entry.completion;
 	entry.retiring = true;
@@ -70,7 +79,12 @@ function retire(entry: Entry, retry = false): Promise<void> {
 		// storage failed. Reconnecting alone does not prove those edits reached the server.
 		await Promise.all(entry.commits);
 		if (entry.storage?.storageFailed()) {
-			const pending = await entry.storage.pendingMutations();
+			const pending = await entry.storage
+				.pendingMutations()
+				.catch((error: unknown) => {
+					if (isGone(error)) return 0;
+					throw error;
+				});
 			if (pending > 0) throw new ZeroRetirementBlockedError(pending);
 		}
 		closeStarted = true;
@@ -107,6 +121,24 @@ function retire(entry: Entry, retry = false): Promise<void> {
 }
 
 export const replicaLockName = (userID: string) => `ditero:replica:${userID}`;
+
+// Whether no other page in this browser runs a client of this account. False
+// when that cannot be told: on plain HTTP there are no locks.
+export async function onlyPageWithReplica(userID: string): Promise<boolean> {
+	const locks = globalThis.navigator?.locks;
+	if (!locks) return false;
+	try {
+		const { held = [] } = await locks.query();
+		const ours = [...clients].filter(({ zero }) => zero.userID === userID);
+		return (
+			held.filter(({ name }) => name === replicaLockName(userID)).length <=
+			ours.length
+		);
+	} catch (error) {
+		console.error("Looking for other tabs failed", error);
+		return false;
+	}
+}
 
 type ReplicaLock = { granted: Promise<void>; unlock: () => void };
 
@@ -267,13 +299,16 @@ export async function runAfterZeroRetirement<T>(
 
 // Whether the running clients still hold edits the server has not confirmed,
 // after giving ones just made a moment to sync. Clients whose storage failed are
-// left to retirement, which refuses to close them.
+// left to retirement, which refuses to close them. Edits that cannot be counted
+// may be unsynced.
 export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 	const deadline = Date.now() + graceMs;
 	for (;;) {
 		const counts = await Promise.all(
 			[...clients].map(({ storage }) =>
-				storage && !storage.storageFailed() ? storage.pendingMutations() : 0,
+				storage && !storage.storageFailed()
+					? storage.pendingMutations().catch(() => 1)
+					: 0,
 			),
 		);
 		if (counts.every((count) => count === 0)) return false;
