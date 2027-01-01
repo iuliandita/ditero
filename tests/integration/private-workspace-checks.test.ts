@@ -272,6 +272,25 @@ test.each([
 	);
 });
 
+test.each([
+	["membership", "id = $1, workspace_id = $1", workspace],
+	["list", "id = $1", list],
+	["list", "workspace_id = $1", list],
+	["task", "id = $1", child],
+	["task", "list_id = $1", child],
+	["task", "parent_id = $1", child],
+	["habit_log", "id = $1", log],
+	["habit_log", "habit_id = $1", log],
+	["karma_event", "id = $1", award],
+	["karma_event", "task_id = $1", award],
+] as const)("%s rejects an incomplete reserved ID in %s", async (table, assignment, id) => {
+	await rejectWrite(
+		`${table}_scope_ids`,
+		`update ${table} set ${assignment} where id = $2`,
+		["dpriv1-incomplete", id],
+	);
+});
+
 test("the projection check rejects mixed or mismatched IDs when written by its maintainer", async () => {
 	// The application role can see its projection but only the owner can write it.
 	const {
@@ -292,6 +311,11 @@ test("the projection check rejects mixed or mismatched IDs when written by its m
 				"update workspace_access_scope set workspace_id = $1 where id = $2",
 				[moveTo, id],
 			);
+		await rejectWrite(
+			"workspace_access_scope_scope_ids",
+			"update workspace_access_scope set id = $1, workspace_id = $1 where id = $2",
+			["dpriv1-incomplete", workspace],
+		);
 	} finally {
 		await client.query("set local role ditero_runtime");
 	}
@@ -318,9 +342,14 @@ test.each([
 		`${boundary}A`,
 	])
 		await rejectWrite(`${table}_scope_ids`, update, [invalid, id]);
-	await probe(async () => {
-		expect((await client.query(update, [boundary, id])).rowCount).toBe(1);
-	});
+	const latestKey = "dtxt1.2147483647.";
+	for (const valid of [
+		boundary,
+		latestKey + "A".repeat(limit - latestKey.length),
+	])
+		await probe(async () => {
+			expect((await client.query(update, [valid, id])).rowCount).toBe(1);
+		});
 });
 
 test("unknown from a required field evaluates to false in the deployed CHECK", async () => {

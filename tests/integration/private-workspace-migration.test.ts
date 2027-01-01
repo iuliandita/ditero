@@ -26,7 +26,8 @@ const password = randomBytes(24).toString("hex");
 const migrationsFolder = fileURLToPath(
 	new URL("../../drizzle", import.meta.url),
 );
-const tag = "0102_reserve_private_workspace_ids";
+const reservationTag = "0102_reserve_private_workspace_ids";
+const scopeTag = "0103_allow_private_workspace_rows";
 
 function connect(role?: string) {
 	const url = new URL(databaseURL as string);
@@ -42,7 +43,7 @@ const owner = connect(ownerRole);
 const runtime = connect(runtimeRole);
 const reserved = `${PRIVATE_ID_PREFIX}reserved`;
 
-async function migrate0102(includeReservation: boolean) {
+async function migrateTo(tag: string, inclusive = true) {
 	const journal = JSON.parse(
 		readFileSync(join(migrationsFolder, "meta/_journal.json"), "utf8"),
 	) as {
@@ -53,10 +54,7 @@ async function migrate0102(includeReservation: boolean) {
 	const baseline = mkdtempSync(join(tmpdir(), "ditero-private-ids-"));
 	try {
 		mkdirSync(join(baseline, "meta"));
-		const entries = journal.entries.slice(
-			0,
-			index + Number(includeReservation),
-		);
+		const entries = journal.entries.slice(0, index + Number(inclusive));
 		writeFileSync(
 			join(baseline, "meta/_journal.json"),
 			JSON.stringify({ ...journal, entries }),
@@ -82,7 +80,7 @@ beforeAll(async () => {
 	await owner.query(
 		`alter default privileges in schema public grant select, insert, update, delete on tables to "${runtimeRole}"`,
 	);
-	await migrate0102(false);
+	await migrateTo(reservationTag, false);
 	await runtime.query(`
 		insert into "user" (id, name, email) values ('owner', 'Owner', 'owner@example.test');
 		insert into workspace (id, name, owner_id) values ('legacy-space', 'Shared', 'owner');
@@ -135,7 +133,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 		"update workspace_access_scope set workspace_id = $1 where id = 'legacy-seat'",
 		[reserved],
 	);
-	await expect(migrate0102(true)).rejects.toMatchObject({
+	await expect(migrateTo(reservationTag)).rejects.toMatchObject({
 		cause: {
 			message: expect.stringContaining(
 				"existing IDs in public.workspace_access_scope",
@@ -150,7 +148,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 		"update workspace_access_scope set workspace_id = 'legacy-space' where id = 'legacy-seat'",
 	);
 
-	await migrate0102(true);
+	await migrateTo(reservationTag);
 	const count = await constraintCount();
 	expect(count).toBe(19);
 	const journal = async () =>
@@ -160,7 +158,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 			)
 		).rows;
 	const applied = await journal();
-	await migrate0102(true);
+	await migrateTo(reservationTag);
 	expect(await constraintCount()).toBe(count);
 	expect(await journal()).toEqual(applied);
 	expect(await data()).toEqual(legacyTask);
@@ -223,7 +221,7 @@ test("plain SQL cannot write a reserved ID under the runtime role", async () => 
 });
 
 test("the scope upgrade times out on a writer, rolls back, and preserves legacy writes", async () => {
-	const migrateLatest = () => migrate(drizzle(owner), { migrationsFolder });
+	const migrateScope = () => migrateTo(scopeTag);
 	const beforePublication = await publication();
 	const checkState = async () =>
 		(
@@ -273,7 +271,7 @@ test("the scope upgrade times out on a writer, rolls back, and preserves legacy 
 			).rowCount,
 		).toBe(1);
 		await owner.query("set statement_timeout = '8s'");
-		await expect(migrateLatest()).rejects.toMatchObject({
+		await expect(migrateScope()).rejects.toMatchObject({
 			query: expect.stringMatching(/^\s*LOCK TABLE\b/),
 			cause: { code: "55P03" },
 		});
@@ -290,7 +288,7 @@ test("the scope upgrade times out on a writer, rolls back, and preserves legacy 
 		"alter table workspace_access_scope rename constraint workspace_access_scope_standard_ids to drifted_check",
 	);
 	try {
-		await expect(migrateLatest()).rejects.toMatchObject({
+		await expect(migrateScope()).rejects.toMatchObject({
 			cause: { code: "42704" },
 		});
 		expect(await checkState()).toEqual(
@@ -305,7 +303,7 @@ test("the scope upgrade times out on a writer, rolls back, and preserves legacy 
 		);
 	}
 
-	await migrateLatest();
+	await migrateScope();
 	const migratedChecks = await checkState();
 	expect(migratedChecks).toHaveLength(19);
 	expect(

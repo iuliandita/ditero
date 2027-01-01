@@ -608,10 +608,11 @@ and preserve the existing account and keys.
 ### Private workspace row checks (migration 0103)
 
 Apply migration 0103 with the migration role. It replaces seven ID checks to
-allow the sealed row format for future private workspaces. If the migration
-times out waiting for a lock, stop writers and retry. The usual coordinated
-backup still applies, and the Zero schema and client queues stay compatible.
-No released feature creates private rows yet.
+allow the sealed row format for future private workspaces. If it stops with
+`canceling statement due to lock timeout` (`55P03`), the database is unchanged:
+stop the old app, Zero and long-running queries or dumps, then run it again. The
+usual coordinated backup still applies, and the Zero schema and client queues
+stay compatible. No released feature creates private rows yet.
 
 While the database has no private rows, keep migration 0103 in place and use
 the existing application rollback procedure. Once private rows exist, roll
