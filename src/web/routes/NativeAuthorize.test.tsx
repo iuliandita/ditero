@@ -11,6 +11,10 @@ vi.mock("../../paraglide/runtime.js", async (original) => ({
 }));
 vi.mock("../lib/auth-client.ts", () => ({ authClient: {} }));
 vi.mock("../lib/zero-lifecycle.ts", () => ({}));
+vi.mock("../lib/sign-out.ts", () => ({}));
+vi.mock("../components/ui/snackbar.tsx", () => ({
+	useSnackbar: () => ({ show: vi.fn() }),
+}));
 vi.mock("./Login.tsx", () => ({
 	AuthShell: ({ children }: { children: unknown }) => children,
 	Login: () => null,

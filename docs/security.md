@@ -332,6 +332,22 @@ from export, not the identity it decrypts. It avoids repeated mobile passphrase 
 users to choose weaker secrets. Sign-out and account deletion clear the record in the browser
 performing the action, but the server cannot remotely erase IndexedDB on another offline browser.
 
+The browser also keeps a plaintext copy of the account's synced data (tasks, notes, comments,
+lists, member names) in IndexedDB so the app works offline. Signing out from Settings, switching
+accounts from an invite or a device approval, and deleting the account remove that copy from the
+current browser and close the account's other open tabs. In a native app only the copy for the
+connected server is removed.
+
+Some data can stay behind. If edits have not reached the server, signing out from Settings asks
+whether to keep or delete them; keeping them leaves the copy on the device, readable to anyone who
+can use that browser profile, until the account signs in there again. The invite and device-approval
+switches do not ask and always keep unsynced edits. Edits left by an older version of Ditero can
+be kept but no longer sync. The copy also stays if another tab does not save and close in time, or if
+the browser refuses the removal; Ditero shows a notice when that happens. Over plain HTTP the browser
+cannot tell whether a tab that does not respond is still open, so close other tabs first. An expired or
+remotely revoked session removes nothing, because the edits may still need to sync. Clear the site
+data on a shared device you can no longer sign in to.
+
 A device-registry entry or session revocation is not cryptographic revocation. A compromised E2E
 identity must be replaced and every held workspace-key wrap moved to the new identity. Rotation
 after workspace-member removal protects future uploads only. A removed member may retain old keys

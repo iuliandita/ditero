@@ -370,3 +370,154 @@ test("desktop: an edit made offline reaches the server after an update changes t
 	await waitWorkspaceReady(page);
 	await expect.poll(() => serverHasTask(title), { timeout: 20_000 }).toBe(true);
 });
+
+// Names of this origin's Zero databases whose stored chunks contain `text`.
+function replicasContaining(page: Page, text: string): Promise<string[]> {
+	return page.evaluate(async (needle) => {
+		const found: string[] = [];
+		for (const { name } of await indexedDB.databases()) {
+			if (!name?.startsWith("rep:zero-")) continue;
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open(name);
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			const rows = await new Promise<unknown[]>((resolve, reject) => {
+				const request = db.transaction("chunks").objectStore("chunks").getAll();
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			db.close();
+			if (JSON.stringify(rows).includes(needle)) found.push(name);
+		}
+		return found;
+	}, text);
+}
+
+test("desktop: sign-out removes synced data and asks before dropping unsynced edits", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	let holding = false;
+	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => {
+			const data: unknown = JSON.parse(message.toString());
+			if (holding && Array.isArray(data) && data[0] === "push") return;
+			server.send(message);
+		});
+	});
+	const email = uniqueEmail("replica-removal");
+	const signIn = async () => {
+		await page.getByTestId("email").fill(email);
+		await page.getByTestId("password").fill("pw-123456");
+		await page.getByTestId("signin").click();
+	};
+	await signUp(page, email);
+	await openStorageList(page);
+	const synced = `Synced ${crypto.randomUUID()}`;
+	await addTask(page, synced);
+	await expect.poll(() => serverHasTask(synced)).toBe(true);
+	// Positive control: the title is readable on disk before signing out.
+	await expect
+		.poll(() => replicasContaining(page, synced), { timeout: 20_000 })
+		.not.toEqual([]);
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect.poll(() => replicasContaining(page, synced)).toEqual([]);
+
+	await signIn();
+	await openStorageList(page);
+	holding = true;
+	const unsynced = `Unsynced ${crypto.randomUUID()}`;
+	await addTask(page, unsynced);
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	const dialog = page.getByTestId("sign-out-unsynced");
+	await expect(dialog).toBeVisible();
+	expect(
+		await dialog.evaluate((element) => {
+			const { right } = element.getBoundingClientRect();
+			return [...element.querySelectorAll("button")].every(
+				(button) => button.getBoundingClientRect().right < right,
+			);
+		}),
+	).toBe(true);
+	await page.getByTestId("sign-out-keep-changes").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect.poll(() => replicasContaining(page, unsynced)).not.toEqual([]);
+
+	// Kept edits are still waiting after signing back in.
+	await signIn();
+	await waitWorkspaceReady(page);
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	await expect(dialog).toBeVisible();
+	await page.getByTestId("sign-out-delete-changes").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect.poll(() => replicasContaining(page, unsynced)).toEqual([]);
+	expect(await serverHasTask(unsynced)).toBe(false);
+});
+
+test("desktop: signing out closes the account's other tab and keeps its unsynced edit", async ({
+	page,
+	context,
+}) => {
+	test.setTimeout(120_000);
+	const email = uniqueEmail("replica-tabs");
+	await signUp(page, email);
+	await openStorageList(page);
+	const listUrl = page.url();
+	const synced = `Synced ${crypto.randomUUID()}`;
+	await addTask(page, synced);
+	await expect.poll(() => serverHasTask(synced)).toBe(true);
+
+	const other = await context.newPage();
+	let holding = false;
+	await other.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => {
+			const data: unknown = JSON.parse(message.toString());
+			if (holding && Array.isArray(data) && data[0] === "push") return;
+			server.send(message);
+		});
+	});
+	await other.goto(listUrl);
+	await expect(other.getByText(synced)).toBeVisible();
+
+	// Nothing is waiting in the other tab, so signing out does not ask.
+	const alsoSynced = `Synced ${crypto.randomUUID()}`;
+	await addTask(other, alsoSynced);
+	await expect.poll(() => serverHasTask(alsoSynced)).toBe(true);
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect(other.getByTestId("signin")).toBeVisible();
+	await expect.poll(() => replicasContaining(page, synced)).toEqual([]);
+
+	await page.getByTestId("email").fill(email);
+	await page.getByTestId("password").fill("pw-123456");
+	await page.getByTestId("signin").click();
+	await expect(page.getByTestId("signin")).toHaveCount(0);
+	holding = true;
+	await other.goto(listUrl);
+	await expect(other.getByText(synced)).toBeVisible();
+	const unsynced = `Unsynced ${crypto.randomUUID()}`;
+	await addTask(other, unsynced);
+	// Signing out asks only about edits another tab has saved to disk.
+	await expect
+		.poll(() => replicasContaining(page, unsynced), { timeout: 20_000 })
+		.not.toEqual([]);
+
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	await page.getByTestId("sign-out-keep-changes").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+	await expect(other.getByTestId("signin")).toBeVisible();
+	await expect(other.getByText(synced)).toHaveCount(0);
+	await expect.poll(() => replicasContaining(page, unsynced)).not.toEqual([]);
+	expect(await serverHasTask(unsynced)).toBe(false);
+});

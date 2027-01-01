@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { useSnackbar } from "@/components/ui/snackbar";
 import {
 	DISPLAY_NAME_MAX_LENGTH,
 	signupDisplayName,
@@ -24,6 +25,7 @@ import {
 	useKeyring,
 } from "../lib/e2e/KeyringProvider.tsx";
 import { signInEmail } from "../lib/email-sign-in.ts";
+import { signOutAndRemoveReplicas } from "../lib/sign-out.ts";
 import {
 	retirementErrorMessage,
 	runAfterZeroRetirement,
@@ -267,6 +269,7 @@ function AcceptInvitePage({
 	isPending: boolean;
 	keyring: KeyringContextValue | null;
 }) {
+	const { show } = useSnackbar();
 	const [token] = useState(tokenFromLocation);
 	const [fastInvite] = useState(() => captureFastInvite(tokenFromLocation()));
 	const [preview, setPreview] = useState<Preview>({ state: "loading" });
@@ -712,7 +715,14 @@ function AcceptInvitePage({
 									return;
 								}
 								setBusy(true);
-								void runAfterZeroRetirement(async () => keyring?.signOut())
+								void signOutAndRemoveReplicas(
+									async () => keyring?.signOut(),
+									userId,
+								)
+									.then(({ dataKept }) => {
+										// This form is gone once the session ends.
+										if (dataKept) show({ message: m.sign_out_data_kept() });
+									})
 									.catch((error: unknown) =>
 										setError(
 											error instanceof ZeroRetirementError

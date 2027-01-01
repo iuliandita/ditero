@@ -31,6 +31,7 @@ export type WorkspaceKeyMaterial = {
 };
 
 export type KeyringContextValue = {
+	userId: string;
 	runtime: E2eRuntime;
 	state: KeyringState;
 	/** False until the first identity fetch settles, so callers do not flash. */
@@ -443,6 +444,7 @@ export function KeyringProvider({
 			},
 			privateKey: keyring.privateKey,
 			refresh,
+			userId,
 		}),
 		[
 			available,

@@ -87,7 +87,7 @@ describe("Zero retirement", () => {
 		expect(navigate).not.toHaveBeenCalled();
 		const create = vi.fn(client);
 		await expect(
-			lifecycle.createAfterZeroRetirement(create, () => false),
+			lifecycle.createAfterZeroRetirement("user", create, () => false),
 		).rejects.toMatchObject({ cause: { count: 3 } });
 		expect(create).not.toHaveBeenCalled();
 		pending = 0;
@@ -218,7 +218,7 @@ describe("Zero retirement", () => {
 		await expect(lifecycle.retireZeroClients()).rejects.toBe(failure);
 		const create = vi.fn(client);
 		await expect(
-			lifecycle.createAfterZeroRetirement(create, () => false),
+			lifecycle.createAfterZeroRetirement("user", create, () => false),
 		).rejects.toMatchObject({ cause: failure });
 		expect(create).not.toHaveBeenCalled();
 		expect(zero.close).toHaveBeenCalledTimes(1);
@@ -231,7 +231,7 @@ describe("Zero retirement", () => {
 		]);
 		expect(zero.close).toHaveBeenCalledTimes(2);
 		await expect(
-			lifecycle.createAfterZeroRetirement(create, () => false),
+			lifecycle.createAfterZeroRetirement("user", create, () => false),
 		).resolves.toMatchObject({ userID: "a" });
 		expect(create).toHaveBeenCalledTimes(1);
 	});
@@ -243,7 +243,11 @@ describe("Zero retirement", () => {
 		lifecycle.registerZeroClient("a", zero, () => {});
 		const retiring = lifecycle.retireZeroClients();
 		const create = vi.fn(() => ({ userID: "b" }));
-		const next = lifecycle.createAfterZeroRetirement(create, () => false);
+		const next = lifecycle.createAfterZeroRetirement(
+			"user",
+			create,
+			() => false,
+		);
 		await Promise.resolve();
 		expect(create).not.toHaveBeenCalled();
 		durable.resolve();
@@ -259,7 +263,11 @@ describe("Zero retirement", () => {
 		const retiring = lifecycle.retireZeroClients();
 		let cancelled = false;
 		const create = vi.fn(client);
-		const next = lifecycle.createAfterZeroRetirement(create, () => cancelled);
+		const next = lifecycle.createAfterZeroRetirement(
+			"user",
+			create,
+			() => cancelled,
+		);
 		cancelled = true;
 		durable.resolve();
 		await retiring;

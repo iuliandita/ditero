@@ -1,5 +1,14 @@
 import { LogOut } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import {
+	AlertDialog,
+	AlertDialogCancel,
+	AlertDialogContent,
+	AlertDialogDescription,
+	AlertDialogFooter,
+	AlertDialogHeader,
+	AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
 	DISPLAY_NAME_MAX_LENGTH,
@@ -9,14 +18,18 @@ import { m } from "../../../paraglide/messages.js";
 import { authClient } from "../../lib/auth-client.ts";
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
 import { useNativeAccount } from "../../lib/native-account.tsx";
+import {
+	hasUnsyncedReplicas,
+	signOutAndRemoveReplicas,
+} from "../../lib/sign-out.ts";
 import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
 import {
 	retirementErrorMessage,
-	runAfterZeroRetirement,
 	ZeroRetirementError,
 } from "../../lib/zero-lifecycle.ts";
 import { useConfirm } from "../ui/confirm.tsx";
 import { Input } from "../ui/input.tsx";
+import { useSnackbar } from "../ui/snackbar.tsx";
 import { LinkedProvidersPanel } from "./LinkedProvidersPanel.tsx";
 
 export function AccountPanel() {
@@ -44,24 +57,19 @@ function AccountContent({
 }: {
 	profile?: { name?: string; email?: string };
 }) {
-	const { signOut } = useKeyring();
+	const { signOut, userId } = useKeyring();
 	const confirm = useConfirm();
 	const native = useNativeAccount();
+	const { show } = useSnackbar();
 	const [signingOut, setSigningOut] = useState(false);
+	const [choosing, setChoosing] = useState(false);
+	const signOutButton = useRef<HTMLButtonElement>(null);
 	const [error, setError] = useState<string | null>(null);
 
-	async function leave(
-		action: () => Promise<void>,
-		body: string,
-		label: string,
-	) {
+	async function attempt(action: () => Promise<void>) {
 		setSigningOut(true);
 		setError(null);
 		try {
-			if (
-				!(await confirmDraftDeparture(confirm, { body, confirmLabel: label }))
-			)
-				return;
 			await action();
 		} catch (error) {
 			setError(
@@ -72,6 +80,29 @@ function AccountContent({
 		} finally {
 			setSigningOut(false);
 		}
+	}
+
+	function leave(action: () => Promise<void>, body: string, label: string) {
+		return attempt(async () => {
+			if (await confirmDraftDeparture(confirm, { body, confirmLabel: label }))
+				await action();
+		});
+	}
+
+	// Drafts are settled before this runs, so the choice below does not ask again.
+	async function endSession(unsynced?: "keep" | "delete") {
+		setChoosing(false);
+		if (!unsynced && (await hasUnsyncedReplicas(userId))) {
+			setChoosing(true);
+			return;
+		}
+		const { dataKept } = await signOutAndRemoveReplicas(
+			signOut,
+			userId,
+			unsynced === "delete",
+		);
+		if (dataKept && unsynced !== "keep")
+			show({ message: m.sign_out_data_kept() });
 	}
 
 	return (
@@ -91,13 +122,14 @@ function AccountContent({
 					)}
 				</div>
 				<Button
+					ref={signOutButton}
 					data-testid="sign-out"
 					variant="outline"
 					className="pointer-coarse:h-11"
 					disabled={signingOut}
 					onClick={() =>
 						void leave(
-							() => runAfterZeroRetirement(signOut),
+							() => endSession(),
 							m.task_drafts_sign_out_warning(),
 							m.security_sign_out(),
 						)
@@ -133,6 +165,39 @@ function AccountContent({
 					{error}
 				</p>
 			)}
+			<AlertDialog open={choosing} onOpenChange={setChoosing}>
+				<AlertDialogContent
+					data-testid="sign-out-unsynced"
+					className="sm:max-w-lg"
+					onCloseAutoFocus={(event) => {
+						event.preventDefault();
+						signOutButton.current?.focus();
+					}}
+				>
+					<AlertDialogHeader>
+						<AlertDialogTitle>{m.sign_out_unsynced_title()}</AlertDialogTitle>
+						<AlertDialogDescription>
+							{m.sign_out_unsynced_body()}
+						</AlertDialogDescription>
+					</AlertDialogHeader>
+					<AlertDialogFooter className="sm:flex-wrap">
+						<AlertDialogCancel>{m.confirm_cancel()}</AlertDialogCancel>
+						<Button
+							variant="destructive"
+							data-testid="sign-out-delete-changes"
+							onClick={() => void attempt(() => endSession("delete"))}
+						>
+							{m.sign_out_delete_changes()}
+						</Button>
+						<Button
+							data-testid="sign-out-keep-changes"
+							onClick={() => void attempt(() => endSession("keep"))}
+						>
+							{m.sign_out_keep_changes()}
+						</Button>
+					</AlertDialogFooter>
+				</AlertDialogContent>
+			</AlertDialog>
 		</div>
 	);
 }
