@@ -489,6 +489,11 @@ function attachmentEnv(env, secret) {
 
 // ---- postgres files -------------------------------------------------------
 
+// REPLICATION opens the change stream; BYPASSRLS keeps the initial copy of the
+// synced tables under row security complete. Table access comes from a migration.
+const ZERO_ATTRIBUTES =
+	"NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT REPLICATION BYPASSRLS";
+
 export function renderPostgresConf() {
 	return `${[
 		`data_directory = '${PG_DATA}'`,
@@ -505,12 +510,13 @@ export function renderPostgresConf() {
 
 // Local socket: peer, and only the postgres OS user mapped to the bootstrap
 // admin. App roles get no local entry. TCP: SCRAM on the internal network, database
-// `ditero` only. Anything unmatched is denied.
+// `ditero` and the three app roles only, since migrate, api and zero are separate
+// containers. The admin has no TCP entry. Anything unmatched is denied.
 export function renderPgHba() {
 	return `${[
 		"# TYPE  DATABASE  USER            ADDRESS         METHOD",
 		`local   all       ${ADMIN_ROLE}  peer map=ditero_os`,
-		`host    ${DATABASE}    all             samenet         scram-sha-256`,
+		`host    ${DATABASE}    ${MIGRATOR_ROLE},${RUNTIME_ROLE},${ZERO_ROLE}  samenet  scram-sha-256`,
 	].join("\n")}\n`;
 }
 
@@ -522,7 +528,7 @@ export function renderPgIdent() {
 // Passwords arrive through psql \getenv from the owner-local bootstrap
 // environment; they are never in argv or in this text.
 // Same grants as the previous init script, except the zero shard schema is now
-// owned by the dedicated ditero_zero superuser, so default privileges are
+// owned by the dedicated ditero_zero role, so default privileges are
 // scoped FOR ROLE ditero_zero (the role that will create the tables).
 export function roleBootstrapSql() {
 	return `\\set ON_ERROR_STOP on
@@ -578,7 +584,7 @@ $ditero_logging$;
 BEGIN;
 CREATE ROLE ${MIGRATOR_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD :'migration_password';
 CREATE ROLE ${RUNTIME_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD :'runtime_password';
-CREATE ROLE ${ZERO_ROLE} LOGIN SUPERUSER PASSWORD :'zero_password';
+CREATE ROLE ${ZERO_ROLE} LOGIN ${ZERO_ATTRIBUTES} PASSWORD :'zero_password';
 COMMIT;
 CREATE DATABASE ${DATABASE} OWNER ${MIGRATOR_ROLE};
 \\connect ${DATABASE}
@@ -597,6 +603,19 @@ ALTER DEFAULT PRIVILEGES FOR ROLE ${ZERO_ROLE} IN SCHEMA :"zero_shard_schema"
 	GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO ${RUNTIME_ROLE}, ${MIGRATOR_ROLE};
 ALTER DEFAULT PRIVILEGES FOR ROLE ${ZERO_ROLE} IN SCHEMA :"zero_shard_schema"
 	GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO ${RUNTIME_ROLE}, ${MIGRATOR_ROLE};
+COMMIT;
+`;
+}
+
+// A retained cluster may predate the least-privilege Zero role. Its event
+// triggers run functions that role owns, so they must not outlive its superuser.
+export function roleReuseSql() {
+	return `\\set ON_ERROR_STOP on
+\\connect ${DATABASE}
+BEGIN;
+ALTER ROLE ${ZERO_ROLE} ${ZERO_ATTRIBUTES};
+DROP EVENT TRIGGER IF EXISTS zero_ddl_start_0;
+DROP EVENT TRIGGER IF EXISTS zero_ddl_end_0;
 COMMIT;
 `;
 }
@@ -751,6 +770,7 @@ export function buildConfiguration(
 			ZERO_UPSTREAM_DB: dbUrl(ZERO_ROLE, values.ZERO_DATABASE_PASSWORD),
 			ZERO_CVR_DB: dbUrl(ZERO_ROLE, values.ZERO_DATABASE_PASSWORD),
 			ZERO_CHANGE_DB: dbUrl(ZERO_ROLE, values.ZERO_DATABASE_PASSWORD),
+			ZERO_APP_PUBLICATIONS: "ditero_sync",
 			ZERO_REPLICA_FILE: `${ZERO_TOP}/replica.db`,
 			ZERO_QUERY_URL: `http://api:${API_PORT}/api/zero/query`,
 			ZERO_MUTATE_URL: `http://api:${API_PORT}/api/zero/mutate`,
@@ -952,6 +972,8 @@ function prepare(config) {
 				`${config.env.POSTGRES_PASSWORD}\n`,
 			);
 			writePrivate(`${RUN}/postgres/role-init.sql`, roleBootstrapSql());
+		} else {
+			writePrivate(`${RUN}/postgres/role-reuse.sql`, roleReuseSql());
 		}
 	} else if (role === "api" || role === "zero") {
 		validateVolumeTopdir(
@@ -960,13 +982,19 @@ function prepare(config) {
 		);
 	}
 }
-export function health(config, execute = spawnSync) {
+export function health(
+	config,
+	execute = spawnSync,
+	initState = () => readOptionalSmallFile(PG_STATE_FILE),
+) {
 	const call = (command, args, env = config.env) =>
 		execute(command, args, { env, stdio: "ignore", timeout: 5000 }).status ===
 		0;
 	if (config.role === "postgres")
 		return (
-			readOptionalSmallFile(PG_STATE_FILE) === "roles-complete\n" &&
+			initState() === "roles-complete\n" &&
+			// The bootstrap server answers on the socket too, but never on TCP.
+			call("pg_isready", ["-q", "-h", "127.0.0.1", "-p", String(PG_PORT)]) &&
 			call("psql", ["-X", "-Atqc", "SELECT 1"])
 		);
 	if (config.role === "zero")
@@ -1074,7 +1102,11 @@ function run(config) {
 		postgres: ["/usr/local/lib/ditero-aio/bootstrap.sh"],
 		migrate: ["bun", "run", "/app/aio/migrate-locked.ts"],
 		api: ["bun", "run", "src/server/index.ts"],
-		zero: ["zero-cache"],
+		zero: [
+			"/bin/sh",
+			"-c",
+			"node /usr/local/lib/ditero/zero-database.mjs prepare && exec zero-cache",
+		],
 	};
 	const [command, ...args] = commands[config.role];
 	const child = spawn(command, args, {

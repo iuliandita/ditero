@@ -13,10 +13,16 @@ its environment or secret mount. These names do not create or mount secrets.
 | `DITERO_ZERO_DATABASE_URL_FILE` | `ZERO_UPSTREAM_DB_FILE`, `ZERO_CVR_DB_FILE`, `ZERO_CHANGE_DB_FILE` | Direct Zero database connection. |
 | `DITERO_RUNTIME_DB_PASSWORD_FILE` | `DITERO_RUNTIME_DB_PASSWORD_FILE` | Bundled runtime-role password used by initialization and the app entrypoint. |
 | `DITERO_MIGRATION_DB_PASSWORD_FILE` | `DITERO_MIGRATION_DB_PASSWORD_FILE` | Bundled migration-role password used by initialization and the app entrypoint. |
+| `DITERO_ZERO_DB_PASSWORD_FILE` | `DITERO_ZERO_DB_PASSWORD_FILE` | Bundled Zero-role password used by the `zero-db-role` service and the Zero entrypoint. |
 | `DITERO_ENCRYPTION_KEY_NEXT_FILE` | `DITERO_ENCRYPTION_KEY_NEXT_FILE` | Next server field-encryption key during an operator-planned rotation. |
 
 Retain the existing database roles and encryption keys during recovery. Changing
-password inputs does not rotate an already initialized PostgreSQL role. Follow
+password inputs does not rotate an already initialized PostgreSQL role. The
+exception is `DITERO_ZERO_DB_PASSWORD`, which `zero-db-role` applies on every
+start using the administrator login in `DITERO_ADMIN_DB`. The Zero entrypoint
+builds that DSN, and Compose sets `DITERO_EXTERNAL_DATABASE` when you supply
+`DITERO_DATABASE_URL`, so that `zero-db-role` leaves an external database alone.
+Do not set either yourself. Follow
 the [database role procedure](database-roles.md) and
 [credential encryption procedure](encryption.md) rather than replacing
 existing values to repair a failed startup.

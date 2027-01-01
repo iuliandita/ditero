@@ -6,6 +6,7 @@ export BETTER_AUTH_SECRET=compose-test-secret
 export DITERO_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 export DITERO_MIGRATION_DB_PASSWORD=compose-migration-password
 export DITERO_RUNTIME_DB_PASSWORD=compose-runtime-password
+export DITERO_ZERO_DB_PASSWORD=compose-zero-password
 export POSTGRES_PASSWORD=compose-postgres-password
 export ZERO_ADMIN_PASSWORD=compose-test-secret
 
@@ -21,7 +22,7 @@ if printf '%s\n' "$external_services" | grep -qx upstream-db; then
 fi
 
 bundled_services=$(docker compose --file "$compose_file" --profile bundled config --services)
-for service in upstream-db app zero-cache; do
+for service in upstream-db zero-db-role app zero-cache; do
   if ! printf '%s\n' "$bundled_services" | grep -qx "$service"; then
     echo "bundled mode is missing $service" >&2
     exit 1
@@ -59,7 +60,7 @@ dry_run=$(
     docker compose --file "$compose_file" --dry-run up --no-build app zero-cache 2>&1
 )
 if printf '%s\n' "$dry_run" | grep -q upstream-db; then
-  echo "external database dry-run creates upstream-db" >&2
+  echo "external database dry-run creates the bundled database" >&2
   exit 1
 fi
 

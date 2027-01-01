@@ -56,6 +56,7 @@ COPY --from=build /app/package.json /app/bun.lock /app/
 COPY --from=build /app/apps/push-relay/src/contracts.ts /app/apps/push-relay/src/proof.ts /app/apps/push-relay/src/
 COPY deploy/docker/aio/rootfs/app/ /app/
 COPY deploy/docker/aio/rootfs/usr/local/lib/ditero-aio/config.mjs deploy/docker/aio/rootfs/usr/local/lib/ditero-aio/bootstrap.sh deploy/docker/aio/rootfs/usr/local/lib/ditero-aio/healthcheck.sh /usr/local/lib/ditero-aio/
+COPY --chmod=644 deploy/docker/zero-database.mjs /usr/local/lib/ditero/zero-database.mjs
 COPY deploy/docker/aio/role-entrypoint.sh /usr/local/bin/ditero-role
 RUN test "$(id -u app)" = 1000 && test "$(id -u postgres)" = 1001 && test "$(id -u zero)" = 1002 \
  && mkdir -p /var/lib/ditero/pg18 /var/lib/ditero/zero /var/lib/ditero/attachments \

@@ -5,6 +5,7 @@
 #   POSTGRES_PASSWORD=$(openssl rand -hex 24) \
 #     DITERO_MIGRATION_DB_PASSWORD=$(openssl rand -hex 24) \
 #     DITERO_RUNTIME_DB_PASSWORD=$(openssl rand -hex 24) \
+#     DITERO_ZERO_DB_PASSWORD=$(openssl rand -hex 24) \
 #     BETTER_AUTH_SECRET=$(openssl rand -hex 32) \
 #     DITERO_ENCRYPTION_KEY=$(openssl rand -base64 32) \
 #     ZERO_ADMIN_PASSWORD=$(openssl rand -hex 32) \
@@ -18,13 +19,24 @@
 #   DITERO_DATABASE_URL=postgres://runtime:pass@db.example.com:5432/ditero \
 #   DITERO_MIGRATION_DATABASE_URL=postgres://owner:pass@db.example.com:5432/ditero \
 #   DITERO_ZERO_DATABASE_URL=postgres://zero:pass@db.example.com:5432/ditero \
-#     docker compose -f deploy/docker/docker-compose.yml up app zero-cache
+#     docker compose -f deploy/docker/docker-compose.yml up --build app zero-cache
 # The `bundled` profile is omitted in external-database mode.
+
+# Stable zero-cache with patched dependencies and a secret-file entrypoint. Published
+# alongside the app image so the stack runs without a checkout; `up --build`
+# builds it from this tree instead.
+x-zero-image: &zero-image
+  image: ghcr.io/iuliandita/ditero:${DITERO_ZERO_IMAGE_TAG:-${DITERO_IMAGE_TAG:-0.1.0-beta.5}-zero}
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+    target: zero-runtime
 
 services:
   app:
-    # Published images are used as-is; `up --build` rebuilds from this tree
-    # instead. Set DITERO_IMAGE_TAG to nightly to opt into development builds.
+    # This file needs images of its own version. `up --build` builds them from
+    # this tree; a release's Compose archive names that release's images. Set
+    # DITERO_IMAGE_TAG to nightly to opt into development builds.
     image: ghcr.io/iuliandita/ditero:${DITERO_IMAGE_TAG:-0.1.0-beta.5}
     build:
       context: ../..
@@ -122,6 +134,9 @@ services:
       upstream-db:
         condition: service_healthy
         required: false
+      # Required, so a failure stops the stack before the app migrates.
+      zero-db-role:
+        condition: service_completed_successfully
     healthcheck:
       test: ["CMD", "bun", "-e", "const r = await fetch('http://localhost:3000/health'); if (!r.ok) process.exit(1)"]
       interval: 5s
@@ -159,15 +174,40 @@ services:
       - ./postgres-healthcheck.sh:/usr/local/lib/ditero/postgres-healthcheck.sh:ro
     restart: unless-stopped
 
+  # Creates or repairs the ditero_zero login, then exits. It is the only
+  # service besides the database that receives the administrator password.
+  # It has no profile because Compose lets the app require it only then; with an
+  # external database it changes nothing and exits successfully.
+  zero-db-role:
+    <<: *zero-image
+    # An image from before this service would only say "not found".
+    entrypoint:
+      - sh
+      - -euc
+      - |
+        entrypoint=/usr/local/bin/ditero-zero-entrypoint
+        if ! grep -q provision-role "$$entrypoint"; then
+          echo "ditero: these images are older than this Compose file, so nothing was changed. Build matching images from the same checkout with 'up --build', or use the Compose file published with the release you want to run." >&2
+          exit 1
+        fi
+        exec "$$entrypoint" provision-role
+    environment:
+      ZERO_UPSTREAM_DB: ${DITERO_ZERO_DATABASE_URL:-}
+      ZERO_UPSTREAM_DB_FILE: ${DITERO_ZERO_DATABASE_URL_FILE:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_PASSWORD_FILE: ${POSTGRES_PASSWORD_FILE:-}
+      DITERO_ZERO_DB_PASSWORD: ${DITERO_ZERO_DB_PASSWORD:-}
+      DITERO_ZERO_DB_PASSWORD_FILE: ${DITERO_ZERO_DB_PASSWORD_FILE:-}
+      DITERO_ZERO_SHARD_SCHEMA: ${DITERO_ZERO_SHARD_SCHEMA:-zero_0}
+      DITERO_EXTERNAL_DATABASE: ${DITERO_DATABASE_URL:+true}${DITERO_DATABASE_URL_FILE:+true}
+    depends_on:
+      upstream-db:
+        condition: service_healthy
+        required: false
+    restart: "no"
+
   zero-cache:
-    # Stable zero-cache with patched dependencies and a secret-file entrypoint. Published
-    # alongside the app image so the stack runs without a checkout; `up --build`
-    # builds it from this tree instead.
-    image: ghcr.io/iuliandita/ditero:${DITERO_ZERO_IMAGE_TAG:-${DITERO_IMAGE_TAG:-0.1.0-beta.5}-zero}
-    build:
-      context: ../..
-      dockerfile: deploy/docker/Dockerfile
-      target: zero-runtime
+    <<: *zero-image
     environment:
       ZERO_UPSTREAM_DB: ${DITERO_ZERO_DATABASE_URL:-}
       ZERO_UPSTREAM_DB_FILE: ${DITERO_ZERO_DATABASE_URL_FILE:-}
@@ -175,8 +215,8 @@ services:
       ZERO_CVR_DB_FILE: ${DITERO_ZERO_DATABASE_URL_FILE:-}
       ZERO_CHANGE_DB: ${DITERO_ZERO_DATABASE_URL:-}
       ZERO_CHANGE_DB_FILE: ${DITERO_ZERO_DATABASE_URL_FILE:-}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-      POSTGRES_PASSWORD_FILE: ${POSTGRES_PASSWORD_FILE:-}
+      DITERO_ZERO_DB_PASSWORD: ${DITERO_ZERO_DB_PASSWORD:-}
+      DITERO_ZERO_DB_PASSWORD_FILE: ${DITERO_ZERO_DB_PASSWORD_FILE:-}
       ZERO_REPLICA_FILE: /data/replica.db
       # zero-cache reaches the app by service name over the shared network.
       ZERO_QUERY_URL: http://app:3000/api/zero/query

@@ -15,7 +15,7 @@ Secrets with `username` and `password` keys:
 | --- | --- | --- |
 | `ditero-db-migrator` | `ditero_migrator` | Database/schema owner, application migrations |
 | `ditero-db-runtime` | `ditero_runtime` | Restricted application traffic |
-| `ditero-db-zero` | `ditero_zero` | Zero replication and schema detection |
+| `ditero-db-zero` | `ditero_zero` | Zero replication, read access to the synced columns |
 
 Label each Secret `cnpg.io/reload: "true"` for password reconciliation. Keep
 credentials in your secret manager. Bootstrap creates runtime and Zero roles
@@ -23,14 +23,14 @@ without login; the operator reconciles their login/passwords after bootstrap.
 The runtime role has no ownership, owner membership, superuser or RLS bypass.
 Its default privileges cover application tables and the Zero shard only.
 
-The dedicated Zero login is a database superuser. PostgreSQL requires this for
-Zero's schema publications and event triggers; the existing bundled Compose
-deployment also connects Zero with administrative database privileges. Treat
-the Zero credential and process as database administration. Do not reuse this
-cluster for unrelated applications. The reserved `postgres` login remains
-disabled for remote access through `enableSuperuserAccess: false`; that setting
-does not restrict the separate Zero login. A non-superuser Zero deployment
-requires a separately qualified publication/schema-change workflow.
+The Zero login is not a superuser. It has `REPLICATION` and `BYPASSRLS`, owns
+Zero's schemas, and can read only the columns in the `ditero_sync` publication,
+which an application migration creates. `REPLICATION` still lets its holder
+stream changes of the whole database, so protect the credential and do not reuse
+this cluster for unrelated applications. On an existing cluster, applying these
+manifests removes the superuser attribute and Zero resyncs once; read
+[the upgrade and rollback notes](../../../docs/runbooks/database-roles.md#zero-login-upgrade-and-rollback)
+first.
 
 Also provision the base's existing `ditero-secrets` Secret. Use the matching
 passwords above for its runtime, migration and Zero DSNs. Connect directly to

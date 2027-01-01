@@ -17,6 +17,9 @@ import {
 	defaultReadSecretFile,
 	health,
 	parseSecretFileContent,
+	renderPgHba,
+	roleBootstrapSql,
+	roleReuseSql,
 	startHealthMonitor,
 	validateClusterState,
 	validateVolumeTopdir,
@@ -185,6 +188,48 @@ check(() => {
 			assert.deepEqual(visited, ["health", "query", "mutate"]);
 	}
 });
+// A retained volume starts a private, socket-only server first. It answers the
+// administrator check with the same state file, so only TCP tells them apart.
+check(() => {
+	const config = buildConfiguration("postgres", pg);
+	const probe = (up, state = "roles-complete\n") =>
+		health(
+			config,
+			(command, args) => ({
+				status: up.includes(command === "psql" ? "socket" : args[2]) ? 0 : 1,
+			}),
+			() => state,
+		);
+	assert.equal(probe(["socket", "127.0.0.1"]), true);
+	assert.equal(probe(["socket"]), false, "private bootstrap server");
+	assert.equal(probe(["127.0.0.1"]), false, "no administrator access");
+	assert.equal(probe(["socket", "127.0.0.1"], "initdb-complete\n"), false);
+});
+// Compose creates the same roles with passwords and must hide them the same way.
+check(() => {
+	const source = readFileSync(
+		new URL("../../deploy/docker/zero-database.mjs", import.meta.url),
+		"utf8",
+	);
+	const init = readFileSync(
+		new URL("../../deploy/docker/postgres-init.sh", import.meta.url),
+		"utf8",
+	);
+	const settings = [
+		...roleBootstrapSql().matchAll(/^SET (\w+) TO '([^']+)';$/gm),
+	];
+	assert.equal(settings.length, 17);
+	for (const [, name, value] of settings) {
+		assert.ok(source.includes(`\t${name}: "${value}",\n`), name);
+		assert.match(init, new RegExp(`[ "]-c ${name}=${value}[ "]`), name);
+	}
+	// PostgreSQL decides at BEGIN whether to log a sampled transaction.
+	const bootstrap = roleBootstrapSql();
+	assert.ok(
+		bootstrap.indexOf("SET log_transaction_sample_rate") <
+			bootstrap.indexOf("\nBEGIN;"),
+	);
+});
 for (const [role, env, uid] of [
 	["postgres", pg, 1001],
 	[
@@ -284,6 +329,27 @@ check(() =>
 		}),
 	),
 );
+check(() => {
+	const attributes =
+		/ROLE ditero_zero (?:LOGIN )?NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT REPLICATION BYPASSRLS/;
+	assert.match(roleBootstrapSql(), attributes);
+	assert.match(roleReuseSql(), attributes);
+	const network = renderPgHba()
+		.split("\n")
+		.filter((line) => line.startsWith("host"));
+	assert.deepEqual(
+		network.map((line) => line.split(/\s+/)),
+		[
+			[
+				"host",
+				"ditero",
+				"ditero_migrator,ditero_runtime,ditero_zero",
+				"samenet",
+				"scram-sha-256",
+			],
+		],
+	);
+});
 const zero = buildConfiguration("zero", {
 	ZERO_DATABASE_PASSWORD: pg.ZERO_DATABASE_PASSWORD,
 	ZERO_ADMIN_PASSWORD: "admin",
@@ -306,6 +372,7 @@ check(() => {
 		ZERO_LOG_FORMAT: "json",
 		ZERO_SERVER_VERSION: "1.11.1",
 		ZERO_REPLICA_FILE: "/var/lib/ditero/zero/replica.db",
+		ZERO_APP_PUBLICATIONS: "ditero_sync",
 		ZERO_MUTATE_URL: "http://api:3000/api/zero/mutate",
 	}))
 		assert.equal(zero.env[name], value, name);

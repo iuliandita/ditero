@@ -160,8 +160,10 @@ Clients collaborate through this shared server. PostgreSQL 15 or newer is requir
 replication and direct connections; PGlite and other embedded databases are not
 supported substitutes. See [database roles](docs/runbooks/database-roles.md).
 
-Published images are on GHCR, so no checkout is needed to run it — but the
-Compose file is in this repo, so either clone it or download that one file.
+These commands build the images from a checkout, so that they match its Compose
+file. To run a published release without building, download
+`ditero-VERSION-compose.tar.gz` from its [release page](https://github.com/iuliandita/ditero/releases),
+unpack it, and use the files in `compose/` with the same steps and no `--build`.
 
 ```sh
 # From the repo root, create this private file once for a new installation.
@@ -172,12 +174,13 @@ cat > deploy/docker/.env <<EOF
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 DITERO_MIGRATION_DB_PASSWORD=$(openssl rand -hex 24)
 DITERO_RUNTIME_DB_PASSWORD=$(openssl rand -hex 24)
+DITERO_ZERO_DB_PASSWORD=$(openssl rand -hex 24)
 BETTER_AUTH_SECRET=$(openssl rand -hex 32)
 DITERO_ENCRYPTION_KEY=$(openssl rand -base64 32)
 ZERO_ADMIN_PASSWORD=$(openssl rand -hex 32)
 EOF
 docker compose --env-file deploy/docker/.env \
-  -f deploy/docker/docker-compose.yml --profile bundled up
+  -f deploy/docker/docker-compose.yml --profile bundled up --build
 )
 ```
 
@@ -197,8 +200,9 @@ Bundled raw password variables support URL delimiters such as `@:/%#?`; the app
 and Zero entrypoints percent-encode them when building DSNs. Explicit DSNs must
 already percent-encode credentials. Do not print DSNs in diagnostic reports.
 
-That pulls the published `0.1.0-beta.5` app and matching Zero images by default.
-Add `--build` to build from this checkout instead, or set
+Without `--build`, Compose pulls the published `0.1.0-beta.5` app and Zero images.
+Between releases those can be older than the checkout's Compose file; the stack
+then stops with a message before it changes anything. Set
 `DITERO_IMAGE_TAG=nightly` to use development images. Commit-specific nightly tags use different suffix ordering for app and
 Zero, so pin those two service images separately in a Compose override; see [image tags](RELEASING.md#channels).
 
@@ -220,7 +224,7 @@ name and `localhost`, say — list the extras in `TRUSTED_ORIGINS`:
 BETTER_AUTH_URL=http://ditero.example.lan:3000 \
 TRUSTED_ORIGINS=http://localhost:3000 \
   docker compose --env-file deploy/docker/.env \
-    -f deploy/docker/docker-compose.yml --profile bundled up
+    -f deploy/docker/docker-compose.yml --profile bundled up --build
 ```
 
 The same variable is the CORS allowlist **outside** production, where it also
@@ -238,14 +242,15 @@ All configuration is environment-driven. The common variables:
 | `DITERO_ENCRYPTION_KEY` | _(required)_ | 32-byte Base64 key for stored replayable secrets. |
 | `DITERO_MIGRATION_DB_PASSWORD` | _(required, bundled)_ | Password for the schema-owner role. |
 | `DITERO_RUNTIME_DB_PASSWORD` | _(required, bundled)_ | Password for the non-owner application role. |
+| `DITERO_ZERO_DB_PASSWORD` | _(required, bundled)_ | Password for Zero's replication role. Existing installs must add it when upgrading; see [Zero login upgrade](docs/runbooks/database-roles.md#zero-login-upgrade-and-rollback). |
 | `BETTER_AUTH_URL` | `http://localhost:3000` | Public base URL the app is served from. |
 | `TRUSTED_ORIGINS` | empty | Comma-separated extra origins auth routes accept, on top of `BETTER_AUTH_URL`. Also the CORS allowlist outside production. |
 | `DITERO_DATABASE_URL` | bundled Postgres | Non-owner application Postgres DSN. |
 | `DITERO_MIGRATION_DATABASE_URL` | bundled Postgres | Schema-owner migration DSN. |
 | `DITERO_ZERO_DATABASE_URL` | bundled Postgres | Direct, replication-capable Zero DSN. |
-| `ZERO_APP_PUBLICATIONS` | unset | Comma-separated precreated Zero publications for a non-superuser replication login; see [database roles](docs/runbooks/database-roles.md). Empty leaves Zero's default unchanged. |
+| `ZERO_APP_PUBLICATIONS` | `ditero_sync` | Comma-separated Zero publications. The default holds only the synced columns and comes from the app's migrations; see [database roles](docs/runbooks/database-roles.md#zero-login-and-publication). |
 | `ZERO_AUTO_RESET` | unset | Set `true` to rebuild the Zero cache when replication/schema changes require a reset. Empty leaves Zero's default unchanged. |
-| `POSTGRES_PASSWORD` | _(required, bundled)_ | Password for bundled PostgreSQL and Zero's bundled connection. |
+| `POSTGRES_PASSWORD` | _(required, bundled)_ | Administrator password for bundled PostgreSQL. |
 | `DITERO_TRUSTED_PROXIES` | empty | Comma-separated CIDRs allowed to supply forwarding headers. |
 | `PUBLIC_ZERO_URL` | `http://localhost:4848` | Address browsers dial zero-cache on. Served to the web client at runtime and used for the CSP. |
 | `DITERO_ZERO_SHARD_SCHEMA` | `zero_0` | Schema zero-cache keeps sync bookkeeping in. Both app roles need access to it; see [database roles](docs/runbooks/database-roles.md). |

@@ -222,10 +222,23 @@ loss, actual signal/reaping behavior and credential isolation still need runtime
 qualification; they are not established by source configuration.
 
 The database is PostgreSQL18 with SCRAM/logical WAL and separate admin, migrator,
-runtime and Zero roles. The runtime is nonsuperuser/NOBYPASSRLS; Zero retains its
-dedicated database superuser for replication/schema lifecycle. Database/API
-addresses now use internal service DNS rather than the old loopback assumption.
-The backend network is a deployment trust boundary, not TLS qualification.
+runtime and Zero roles. The runtime is nonsuperuser/NOBYPASSRLS. Zero is a
+nonsuperuser with `REPLICATION` and `BYPASSRLS` that can read only the columns in
+the `ditero_sync` publication. Database/API addresses now use internal service DNS
+rather than the old loopback assumption. The backend network is a deployment trust
+boundary, not TLS qualification.
+
+`pg_hba.conf` accepts TCP only for the migrator, runtime and Zero roles, only for
+the `ditero` database, and only from the container's own subnet. It cannot be
+narrowed to loopback: migration, API and Zero run in separate containers and reach
+PostgreSQL over the backend network. The administrator role has no TCP entry; it
+is usable only through the private socket inside the PostgreSQL container.
+
+When a bundle from an earlier release starts with this one, PostgreSQL first starts
+privately, removes the superuser attribute from the retained Zero role and stops
+again. Zero then resyncs its replica once. No new credential is needed. Take a
+backup first: the earlier bundle cannot run on the changed role. See
+[the upgrade and rollback notes](../../../docs/runbooks/database-roles.md#zero-login-upgrade-and-rollback).
 
 ## Qualification limits
 
