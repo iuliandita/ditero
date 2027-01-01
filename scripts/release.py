@@ -485,7 +485,7 @@ This release fixes security issues in Zero, Elysia and Bun, so upgrade the app a
 
 Server: multi-architecture amd64/arm64 Alpine app and Zero images at `ghcr.io/{repo}:{version}` and `:{version}-zero`. See the image digest files and SPDX SBOMs. Images are signed with keyless cosign; verify the release workflow identity before deployment.
 
-There is no Debian app image (`:{version}-debian`) in this release. Its distroless Debian 13 base carries zlib CVE-2026-76844 (HIGH), which Debian has not fixed for trixie yet, and the image security gate does not allow exceptions. Use the Alpine image; the Debian image returns once a fixed zlib is available (https://github.com/{repo}/issues/1267).
+There is no Debian app image (`:{version}-debian`) in this release. Its distroless Debian 13 base carries glibc CVE-2026-146838 (HIGH), which Debian has not fixed for trixie yet, and the image security gate does not allow exceptions. Use the Alpine image; the Debian image returns once a fixed glibc is available (https://github.com/{repo}/issues/1267).
 
 Deployment: the Helm chart uses external PostgreSQL with logical replication and an existing Secret; see the README inside the chart. The Kustomize archive provides app and Zero manifests for external PostgreSQL; its guide describes local rendering and the remaining cluster qualification. The Compose archive includes the bundled database initialization files. Set `DITERO_IMAGE_TAG={version}` when running Compose.
 

@@ -294,8 +294,8 @@ jobs:
             suffix: ""
             latest: "auto"
           # The debian variant (runtime-image oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643,
-          # suffix -debian, latest false) is held out until trixie ships a fix for zlib
-          # CVE-2026-76844, which fails the image gate; see issue #1267.
+          # suffix -debian, latest false) is held out until trixie ships a fix for glibc
+          # CVE-2026-146838, which fails the image gate; see issue #1267.
     steps:
       # Check out the released tag, not the trigger ref (matters on workflow_dispatch).
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

@@ -7,18 +7,17 @@
 			"note": "Habit cards show localized save errors. Habit logs older than 30 days by the server's UTC calendar earn no Karma. Undoing a scored occurrence reverses the original recipient's points when known. Reopening a task removes its award from the recipient's Karma points and completion goals once the server confirms the change. This also applies to the completion snackbar's Undo. The sync indicator counts refused edits and opens a list where their author can read, copy and dismiss the text. It says so when that list cannot be loaded. A damaged list of local databases has its own message, which says how to repair it. The unsynced-edits notice opens a read-only list with copy, refresh and a private plaintext JSON download. The list keeps verified edits when local recovery is incomplete. Pending groups share each database's recovery limits. The list and the JSON download contain up to 2,000 edits. The account deletion preview tells a member of a private workspace to update Ditero. The browser can unlock saved encryption keys from the reconnect screen. Encryption locks after inactivity, including activity shared across tabs for the same account. Forget this device removes the stored wraps and remembered key. Open recovery code dialogs stay visible if the connection drops. In a disconnected browser, Forget this device requires reconnecting before the next unlock. An unavailable workspace-key list shows a message and retries without locking a verified identity. A failed passphrase change refreshes the saved wrap. Recovery stays open through reconnect, and Forget this device returns focus to the settings heading. Invite enrollment preserves the recovery code while the browser rechecks the signed-in account. Invite and browser device approval actions pause during the check and failed checks retry. Recovery shows the replacement code even if the save reply is lost. Recovery checks both wraps and lets you close if unsure. The session check timeout includes the response body."
 		},
 		"release": {
-			"sourceDigest": "16d3abe62a9e9baf66c6cabf4901f9d9ce0509e8a6b933934091d809bbbe9271",
-			"noImpact": "Workflow pins move to newer patch or minor versions of the signing, scanning, SBOM, registry login, Helm and CodeQL tools and the PostgreSQL 18 test image. Release steps, gates, published variants, artifact names and verification commands are unchanged."
+			"sourceDigest": "f0fad60d9c3dacc1ceb70a34b41433bbee4bb36d5b5faeaf75b18f2772f5757b",
+			"docs": ["RELEASING.md", "README.md"],
+			"note": "The Debian app variant stays held out of releases. Debian 13 fixed the zlib flaw, and glibc CVE-2026-146838 now fails the image gate. Published variants, release steps, gates and verification commands are unchanged."
 		},
 		"configuration": {
-			"sourceDigest": "9d3494090ae5b6e2f8b3afdf417a34a189571ade2e1037568b9fc70399289b22",
-			"docs": ["docs/runbooks/deployment-settings.md"],
-			"note": "DITERO_PRIVATE_WORKSPACES is reserved for a later release and enables nothing. Startup stops when it is true without DITERO_E2E_ENABLED, when it is not a boolean, or when encryption is off and the database contains a private workspace. No other setting, default or port changes."
+			"sourceDigest": "412f79f09d959bb2ddc686e6c69bd05d301f1c16f82c7ccff3cf4004b91e46bc",
+			"noImpact": "Only the pinned distroless base digest of the optional Debian image stage changes, for the fixed Debian 13 zlib. No setting, default, port or startup check changes."
 		},
 		"deployment": {
-			"sourceDigest": "5917775393749cb1f84fd3e2fb0efc57e1b30067bff807ba401b814920ef7a75",
-			"docs": ["deploy/helm/ditero/README.md", "deploy/kustomize/README.md"],
-			"note": "The images carry a newer Bun and newer pinned Alpine packages. The Zero image carries newer pinned copies of two packages. Images, services, roles, volumes and upgrade steps stay as documented. For security, upgrade the app and Zero images to the release with Zero 1.11.6 and the WebSocket handoff fix. Keep the change streamer internal and the existing database roles. Compose, Helm and Kustomize name the beta.6 images."
+			"sourceDigest": "0e56fce4212fd0afa6c4d61d2f554b85a34571a0c824d1abc104a70b6c13d9a2",
+			"noImpact": "Only the pinned distroless base digest of the optional Debian image stage changes, for the fixed Debian 13 zlib. Releases do not publish that image yet. The Alpine and Zero images, Compose, Helm, Kustomize, volumes, roles and upgrade steps stay as documented."
 		},
 		"native": {
 			"sourceDigest": "a33eb5e849e0e90bc394fc459bc6f88987d1ff4d83d8eace62e142ab1ed162b4",
