@@ -9,7 +9,7 @@ const zeroManifest = new URL(
 	"./node_modules/@rocicorp/zero/package.json",
 	import.meta.url,
 );
-assert.equal(JSON.parse(readFileSync(zeroManifest, "utf8")).version, "1.11.1");
+assert.equal(JSON.parse(readFileSync(zeroManifest, "utf8")).version, "1.11.6");
 const requireZero = createRequire(realpathSync(zeroManifest));
 assert.equal(requireZero("postgres").zeroPatch, 1);
 assert.match(
@@ -165,7 +165,7 @@ for (const path of packagePaths) {
 		zeroCopies += 1;
 		assert.equal(
 			JSON.parse(readFileSync(new URL(path, modules), "utf8")).version,
-			"1.11.1",
+			"1.11.6",
 		);
 	}
 	if (
@@ -217,5 +217,5 @@ const db = new Database(":memory:");
 assert.equal(db.prepare("select 1 as value").get().value, 1);
 db.close();
 console.log(
-	`Zero 1.11.1, Fastify 5.12.10, fast-uri 3.1.9/4.2.4 consumers, UUID 11.1.1, Gaxios 7.1.4, protobufjs 7.6.6, semver 7.8.6, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.5, SQLite ${process.platform}/${process.arch} verified`,
+	`Zero 1.11.6, Fastify 5.12.10, fast-uri 3.1.9/4.2.4 consumers, UUID 11.1.1, Gaxios 7.3.1, protobufjs 7.6.6, semver 7.8.6, Node ${process.version}, bundled Undici ${process.versions.undici}, npm Undici 7.30.5, SQLite ${process.platform}/${process.arch} verified`,
 );

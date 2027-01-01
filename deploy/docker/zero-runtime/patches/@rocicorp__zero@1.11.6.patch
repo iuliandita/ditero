@@ -1,0 +1,86 @@
+diff --git a/out/zero-cache/src/services/mutagen/pusher.js b/out/zero-cache/src/services/mutagen/pusher.js
+index 6fc41ac..1a98626 100644
+--- a/out/zero-cache/src/services/mutagen/pusher.js
++++ b/out/zero-cache/src/services/mutagen/pusher.js
+@@ -205,7 +205,7 @@ var PushWorker = class {
+ 			for (const push of pushes) {
+ 				const parentContext = push.push.traceparent ? propagation.extract(ROOT_CONTEXT, { traceparent: push.push.traceparent }) : context.active();
+ 				const response = await context.with(parentContext, () => this.#processPush(push));
+-				await this.#fanOutResponses(response);
++				await this.#fanOutResponses(response, push.connCtx);
+ 			}
+ 			if (terminate) break;
+ 		}
+@@ -215,11 +215,17 @@ var PushWorker = class {
+ 	* 2. If the push succeeds, we look for any mutation failure that should cause the connection to terminate
+ 	*  and terminate the connection for those clients.
+ 	*/
+-	#fanOutResponses(response) {
++	#fanOutResponses(response, connCtx) {
++		// A push can carry only mutations that a closed tab left behind. The
++		// socket that sent them must hear of a failure, or it never retries.
++		// Out-of-order ones would fail every retry, so they must not stop it.
++		const current = this.#clients.get(connCtx.clientID);
++		const sender = current?.wsID === connCtx.wsID ? current : void 0;
+ 		const connectionTerminations = [];
+ 		if ("kind" in response && response.kind === "PushFailed" || "error" in response) {
+ 			this.#lc.warn?.("The server behind ZERO_MUTATE_URL returned a push error.", response);
+ 			const groupedMutationIDs = groupBy(response.mutationIDs ?? [], (m) => m.clientID);
++			if (sender && response.reason !== OutOfOrderMutation && !groupedMutationIDs.has(connCtx.clientID)) groupedMutationIDs.set(connCtx.clientID, response.mutationIDs ?? []);
+ 			for (const [clientID, mutationIDs] of groupedMutationIDs) {
+ 				const client = this.#clients.get(clientID);
+ 				if (!client) continue;
+diff --git a/out/zero-cache/src/types/websocket-handoff.js b/out/zero-cache/src/types/websocket-handoff.js
+index 5a937fa..bf03ba1 100644
+--- a/out/zero-cache/src/types/websocket-handoff.js
++++ b/out/zero-cache/src/types/websocket-handoff.js
+@@ -13,6 +13,10 @@ import { Server } from "node:http";
+ function createWebSocketHandoffHandler(lc, handoff, serverOptions) {
+ 	const wss = new WebSocketServer(serverOptions ?? { noServer: true });
+ 	return (message, socket, head) => {
++		socket.on("error", (error) => {
++			lc.warn?.("socket error during websocket handoff", error);
++			socket.destroy();
++		});
+ 		let sent = false;
+ 		function send({ payload, sender }) {
+ 			assert(!sent, "Handoff callback already invoked");
+@@ -25,7 +29,10 @@ function createWebSocketHandoffHandler(lc, handoff, serverOptions) {
+ 			sender.send(data, socket);
+ 		}
+ 		function onError(error) {
+-			wss.handleUpgrade(message, socket, Buffer.from(head), (ws) => closeWithError(lc, ws, error, PROTOCOL_ERROR));
++			wss.handleUpgrade(message, socket, Buffer.from(head), (ws) => {
++				ws.on("error", (error) => lc.debug?.("websocket error", error));
++				closeWithError(lc, ws, error, PROTOCOL_ERROR);
++			});
+ 		}
+ 		try {
+ 			const spec = handoff(message, send, onError);
+@@ -44,6 +51,10 @@ function installWebSocketHandoff(lc, handoff, source, serverOptions) {
+ 	const handle = createWebSocketHandoffHandler(lc, handoff, serverOptions);
+ 	if (source instanceof Server) source.on("upgrade", handle);
+ 	else source.onMessageType("handoff", (msg, socket) => {
++		if (!socket || socket.destroyed) {
++			lc.warn?.("websocket closed during handoff");
++			return;
++		}
+ 		const { message, head } = msg;
+ 		handle(message, socket, head);
+ 	});
+@@ -52,13 +63,14 @@ function installWebSocketReceiver(lc, server, receive, receiver, onAbort, onRece
+ 	receiver.onMessageType("handoff", (msg, socket) => {
+ 		const { message, head, payload } = msg;
+ 		onReceived?.(payload);
+-		if (!socket) {
++		if (!socket || socket.destroyed) {
+ 			lc.warn?.("websocket closed during handoff");
+ 			onAbort?.(payload);
+ 			return;
+ 		}
+ 		try {
+ 			server.handleUpgrade(message, socket, Buffer.from(head), (ws) => {
++				ws.on("error", (error) => lc.debug?.("websocket error", error));
+ 				if (ws.readyState === ws.CLOSED || ws.readyState === ws.CLOSING) {
+ 					lc.warn?.("websocket closed during upgrade, skipping receive");
+ 					onAbort?.(payload);

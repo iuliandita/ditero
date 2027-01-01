@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-image=ditero-zero-smoke
+image=${DITERO_ZERO_TEST_IMAGE:-ditero-zero-smoke}
 docker build --file deploy/docker/Dockerfile --target zero-runtime --tag "$image" . >/dev/null
 
 entrypoint=$(docker image inspect --format '{{json .Config.Entrypoint}}' "$image")
@@ -27,5 +27,9 @@ fi
 docker run --rm --network none --entrypoint node \
 	--mount "type=bind,src=$(pwd)/tests/container/zero-undici.mjs,dst=/tmp/zero-undici.mjs,readonly" \
 	"$image" /tmp/zero-undici.mjs
+
+docker run --rm --network none --read-only --entrypoint node \
+	--mount "type=bind,src=$(pwd)/tests/container/zero-handoff.mjs,dst=/tmp/zero-handoff.mjs,readonly" \
+	"$image" --test /tmp/zero-handoff.mjs
 
 tests/container/zero-backup.sh "$image"

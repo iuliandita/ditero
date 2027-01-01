@@ -24,7 +24,7 @@ expired evidence, and failed revocation storage stay unavailable. Offline task
 editing and account/server transitions still require broader device qualification.
 
 The Android and desktop hosts open only the sync path the bundled Zero client
-requests (`/sync/v53/connect` for Zero 1.11.1) on the configured Zero origin, and
+requests (`/sync/v53/connect` for Zero 1.11.6) on the configured Zero origin, and
 relay Zero's binary poke chunks to the page as ArrayBuffers. The page cannot send
 binary frames. Android checks the combined payload length of inbound text and
 binary messages at each frame header, including continuation frames. A message
