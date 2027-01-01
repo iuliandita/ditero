@@ -1,10 +1,12 @@
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { Pool } from "pg";
 import { afterAll, expect, test } from "vitest";
+import { COMPLETION_HISTORY_PAGE_SIZE } from "../../src/domain/completion-history.ts";
 import { deriveTextKey, sealText } from "../../src/domain/e2e/text.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { newPrivateId } from "../../src/domain/private-workspace.ts";
-import { queries } from "../../src/zero/queries.ts";
+import { PRIVATE_QUERIES } from "../../src/server/private-calls.ts";
+import { type AuthCtx, queries } from "../../src/zero/queries.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -13,11 +15,24 @@ const pool = new Pool({ connectionString: databaseURL });
 afterAll(() => pool.end());
 const p = PRIVATE_ID_PREFIX;
 const privateWorkspace = newPrivateId();
+const detachedWorkspace = newPrivateId();
 const privateList = newPrivateId();
+const secondList = newPrivateId();
 const privateTask = newPrivateId();
+const secondTask = newPrivateId();
+const privateChild = newPrivateId();
+const privateLog = newPrivateId();
+const linkedAward = newPrivateId();
+const unlinkedAward = newPrivateId();
+const otherAward = newPrivateId();
 const eventId = "00000000-0000-4000-8000-000000000001";
+const historyId = (id: number) =>
+	`10000000-0000-4000-8000-${`${id}`.padStart(12, "0")}`;
+const stamp = Date.parse("2026-01-01T10:00:00.123Z");
+const owner = "a1-actor";
+const other = "a1-other";
 
-test("standard sync hides reserved rows and related rows even when the caller belongs to both workspaces", async () => {
+test("PostgreSQL sync keeps standard and owner-only private rows separate", async () => {
 	const client = await pool.connect();
 	try {
 		await client.query("begin");
@@ -42,6 +57,7 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			"task_label_standard_ids",
 			"template_standard_ids",
 			"view_standard_ids",
+			"workspace_scope_ids",
 			"workspace_access_scope_scope_ids",
 		];
 		const constraints = await client.query<{ ddl: string }>(
@@ -81,6 +97,7 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			insert into workspace (id, name, owner_id) values
 				('a1-workspace', 'Standard', 'a1-actor'),
 				('${privateWorkspace}', '${sealedName}', 'a1-actor'),
+				('${detachedWorkspace}', '${sealedName}', 'a1-actor'),
 				('a1-no-standard-seat', 'Hidden', 'a1-other');
 			insert into membership (id, workspace_id, user_id, role) values
 				('a1-seat', 'a1-workspace', 'a1-actor', 'owner'),
@@ -98,12 +115,21 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			insert into list (id, workspace_id, folder_id, owner_id, title, sort_key) values
 				('a1-list', 'a1-workspace', null, 'a1-actor', 'Standard', 'a0'),
 				('${privateList}', '${privateWorkspace}', null, 'a1-actor', '${sealedList}', 'a0'),
+				('${secondList}', '${privateWorkspace}', null, 'a1-actor', '${sealedList}', 'a1'),
+				('${p}wrong-owner-list', '${privateWorkspace}', null, 'a1-other', '${sealedList}', 'a2'),
+				('${p}folder-list', '${privateWorkspace}', 'a1-folder', 'a1-actor', '${sealedList}', 'a3'),
 				('${p}list', 'a1-workspace', null, 'a1-actor', 'Hidden', 'a1'),
 				('a1-hidden-list', '${privateWorkspace}', null, 'a1-actor', 'Hidden', 'a0'),
 				('a1-private-folder-list', 'a1-workspace', '${p}folder', 'a1-actor', 'Hidden', 'a2');
 			insert into task (id, list_id, title, parent_id, sort_key) values
 				('a1-task', 'a1-list', 'Standard', null, 'a0'),
 				('${privateTask}', '${privateList}', '${sealedTask}', null, 'a0'),
+				('${secondTask}', '${secondList}', '${sealedTask}', null, 'a0'),
+				('${privateChild}', '${secondList}', '${sealedTask}', '${secondTask}', 'a1'),
+				('${p}mixed-parent', '${privateList}', '${sealedTask}', 'a1-task', 'a1'),
+				('a1-standard-in-private-list', '${privateList}', 'Hidden', null, 'a2'),
+				('${p}task-in-ordinary-list', 'a1-hidden-list', '${sealedTask}', null, 'a3'),
+				('${p}task-in-wrong-owner-list', '${p}wrong-owner-list', '${sealedTask}', null, 'a0'),
 				('${p}task', 'a1-list', 'Hidden', null, 'a1'),
 				('a1-hidden-task', 'a1-hidden-list', 'Hidden', null, 'a0'),
 				('a1-private-list-task', '${p}list', 'Hidden', null, 'a0'),
@@ -158,6 +184,9 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				('${p}dashboard', null, 'a1-actor', 'Hidden', 'a2', 'personal');
 			insert into habit_log (id, habit_id, date, status, completed_by) values
 				('a1-log', 'a1-task', '2026-01-01', 'done', 'a1-actor'),
+				('${privateLog}', '${secondTask}', '2026-01-01', 'done', 'a1-actor'),
+				('a1-log-of-private-task', '${secondTask}', '2026-01-02', 'done', 'a1-actor'),
+				('${p}log-of-mixed-parent', '${p}mixed-parent', '2026-01-01', 'done', 'a1-actor'),
 				('a1-hidden-log', '${p}task', '2026-01-01', 'done', 'a1-actor'),
 				('${p}log', 'a1-task', '2026-01-02', 'done', 'a1-actor');
 			insert into reminder_state (id, task_id, occurrence_at, recipient_user_id) values
@@ -171,14 +200,26 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				('${p}focus', 'a1-actor', null, 'work', now(), now(), 0);
 			insert into karma_event (id, user_id, task_id, date, reason, delta) values
 				('a1-karma', 'a1-actor', 'a1-task', '2026-01-01', 'task_complete', 1),
-				('${p}karma', 'a1-actor', '${p}task', '2026-01-01', 'task_complete', 1);
+				('${linkedAward}', 'a1-actor', '${privateTask}', '2026-01-01', 'task_complete', 1),
+				('${unlinkedAward}', 'a1-actor', null, '2026-01-01', 'task_complete', 1),
+				('${otherAward}', 'a1-other', null, '2026-01-01', 'task_complete', 1);
 			insert into task_notification_activation (task_id, status, generation) values
 				('a1-task', 'pending', 1),
 				('${p}task', 'pending', 1);
 			insert into task_completion_event (id, task_id, actor_user_id, recorded_at, origin, action,
 				before_due_all_day, before_done, after_done) values
 				('${eventId}', 'a1-task', 'a1-actor', now(), 'member_mutation', 'complete', false, false, true),
-				('00000000-0000-4000-8000-000000000002', '${p}task', 'a1-actor', now(), 'member_mutation', 'complete', false, false, true);
+				('00000000-0000-4000-8000-000000000002', '${p}task', 'a1-actor', now(), 'member_mutation', 'complete', false, false, true),
+				('${historyId(102)}', '${privateTask}', 'a1-actor', '2026-01-01T10:00:00.122Z', 'member_mutation', 'complete', false, false, true),
+				('${historyId(103)}', '${secondTask}', 'a1-actor', '2026-01-01T10:00:00.125Z', 'member_mutation', 'complete', false, false, true);
+			insert into task_completion_event (id, task_id, actor_user_id, recorded_at, origin, action,
+				before_due_all_day, before_done, after_done)
+			select '10000000-0000-4000-8000-' || lpad(n::text, 12, '0'), '${privateTask}',
+				'a1-actor', '2026-01-01T10:00:00.123Z', 'member_mutation', 'complete', false, false, true
+			from generate_series(1, 101) as n;
+			insert into task_completion_event (id, task_id, actor_user_id, recorded_at, origin, action,
+				habit_date, after_habit_status) values
+				('${historyId(104)}', '${privateTask}', 'a1-actor', '2026-01-01T10:00:00.124Z', 'member_mutation', 'habit_set', '2026-01-01', 'done');
 		`);
 
 		const db = zeroNodePg(schema, client);
@@ -280,13 +321,13 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			"taskCompletionEvents.page",
 			"taskImportActivations.mine",
 		];
-		const noContentReference = [
-			"accountSetup",
-			"focusIntervalStarts",
-			"karma",
-			"notificationChannels",
-			"userPrefs",
-		];
+		const noContentReference = {
+			"accountSetup.mine": "Own account setup receipt",
+			"focusIntervalStarts.mine": "Own interval start markers",
+			"karma.mine": "Own aggregate score, shared across content scopes",
+			"notificationChannels.mine": "Own notification settings",
+			"userPrefs.mine": "Own preferences, shared across content scopes",
+		};
 		expect(
 			// The registry also holds "~" type markers.
 			Object.entries(queries)
@@ -294,14 +335,14 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				.flatMap(([group, entries]) =>
 					Object.keys(entries).map((name) => `${group}.${name}`),
 				)
-				.filter(
-					(name) =>
-						!name.includes("~") &&
-						!noContentReference.includes(name.split(".")[0]),
-				)
+				.filter((name) => !name.includes("~") && !PRIVATE_QUERIES.has(name))
 				.sort(),
 		).toEqual(
-			[...Object.keys(screens), ...checkedBelow]
+			[
+				...Object.keys(screens),
+				...checkedBelow,
+				...Object.keys(noContentReference),
+			]
 				.filter((name) => name !== "dashboardsSubset")
 				.sort(),
 		);
@@ -322,6 +363,7 @@ test("standard sync hides reserved rows and related rows even when the caller be
 		for (const [taskId, expected] of [
 			["a1-task", [eventId]],
 			[`${p}task`, []],
+			[privateTask, []],
 		] as const) {
 			const latest = await db.run(
 				queries.taskCompletionEvents.latest.fn({
@@ -339,6 +381,169 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			expect.soft(page.map(({ id }) => id)).toEqual(expected);
 			if (taskId === "a1-task") expect(latest[0]?.actor?.id).toBe("a1-actor");
 		}
+
+		const privateLatest = queries.privateTaskCompletionEvents.latest;
+		const privatePage = queries.privateTaskCompletionEvents.page;
+		const pageIds = [
+			historyId(104),
+			...Array.from({ length: COMPLETION_HISTORY_PAGE_SIZE - 1 }, (_, offset) =>
+				historyId(101 - offset),
+			),
+		];
+		const privateReads = {
+			"privateWorkspaces.mine": [
+				(ctx: AuthCtx) => db.run(queries.privateWorkspaces.mine.fn({ ctx })),
+				[privateWorkspace],
+			],
+			"privateMemberships.mine": [
+				(ctx: AuthCtx) => db.run(queries.privateMemberships.mine.fn({ ctx })),
+				[privateWorkspace],
+			],
+			"privateLists.mine": [
+				(ctx: AuthCtx) => db.run(queries.privateLists.mine.fn({ ctx })),
+				[privateList, secondList].sort(),
+			],
+			"privateTasks.mine": [
+				(ctx: AuthCtx) => db.run(queries.privateTasks.mine.fn({ ctx })),
+				[privateTask, secondTask, privateChild].sort(),
+			],
+			"privateHabitLogs.mine": [
+				(ctx: AuthCtx) => db.run(queries.privateHabitLogs.mine.fn({ ctx })),
+				[privateLog],
+			],
+			"privateTaskCompletionEvents.latest": [
+				(ctx: AuthCtx) =>
+					db.run(
+						privateLatest.fn({
+							ctx,
+							args: { taskId: privateTask, habitDate: null },
+						}),
+					),
+				[historyId(101)],
+			],
+			"privateTaskCompletionEvents.page": [
+				(ctx: AuthCtx) =>
+					db.run(
+						privatePage.fn({
+							ctx,
+							args: { taskId: privateTask, cursor: null },
+						}),
+					),
+				pageIds,
+			],
+		} as const;
+		// Karma events are checked separately because they survive seat removal.
+		expect(
+			[...Object.keys(privateReads), "privateKarmaEvents.mine"].sort(),
+		).toEqual([...PRIVATE_QUERIES].sort());
+		async function assertPrivateRows(
+			id: string,
+			visible: boolean,
+			scenario: string,
+		) {
+			for (const [name, [run, expected]] of Object.entries(privateReads)) {
+				const rows = await run({ id });
+				expect
+					.soft(
+						rows.map((row) => row.id),
+						`${scenario}: ${name}`,
+					)
+					.toEqual(visible ? expected : []);
+			}
+		}
+		await assertPrivateRows(owner, true, "owner");
+		await assertPrivateRows(other, false, "unrelated account");
+		await assertPrivateRows("a1-kid", false, "noncanonical member");
+		const logs = await db.run(queries.privateHabitLogs.mine.fn({ ctx }));
+		expect(logs).toMatchObject([{ id: privateLog, completer: { id: owner } }]);
+		const dated = await db.run(
+			privateLatest.fn({
+				ctx,
+				args: { taskId: privateTask, habitDate: "2026-01-01" },
+			}),
+		);
+		expect(dated).toMatchObject([{ id: historyId(104), actor: { id: owner } }]);
+		const secondPage = await db.run(
+			privatePage.fn({
+				ctx,
+				args: {
+					taskId: privateTask,
+					cursor: { id: historyId(3), recordedAt: stamp },
+				},
+			}),
+		);
+		expect(secondPage.map(({ id }) => id)).toEqual([
+			historyId(2),
+			historyId(1),
+			historyId(102),
+		]);
+		expect(secondPage.every(({ actor }) => actor?.id === owner)).toBe(true);
+		const karma = (id: string) =>
+			db.run(queries.privateKarmaEvents.mine.fn({ ctx: { id } }));
+		expect((await karma(owner)).map(({ id }) => id).sort()).toEqual(
+			[linkedAward, unlinkedAward].sort(),
+		);
+		expect((await karma(other)).map(({ id }) => id)).toEqual([otherAward]);
+
+		await client.query("update workspace set owner_id = $1 where id = $2", [
+			other,
+			privateWorkspace,
+		]);
+		await assertPrivateRows(owner, false, "workspace owned by another user");
+		await client.query(
+			"update workspace set owner_id = $1, kind = 'personal' where id = $2",
+			[owner, privateWorkspace],
+		);
+		await assertPrivateRows(owner, false, "personal workspace");
+		await client.query("update workspace set kind = 'shared' where id = $1", [
+			privateWorkspace,
+		]);
+		await client.query("update membership set role = 'admin' where id = $1", [
+			privateWorkspace,
+		]);
+		await assertPrivateRows(owner, false, "wrong role");
+		await client.query(
+			"update membership set role = 'owner', user_id = $1 where id = $2",
+			[other, privateWorkspace],
+		);
+		await assertPrivateRows(owner, false, "someone else's seat");
+		await client.query("delete from membership where id = $1", [
+			privateWorkspace,
+		]);
+		await assertPrivateRows(owner, false, "missing owner seat");
+		await client.query(
+			"insert into membership (id, workspace_id, user_id, role) values ($1,$2,$3,'owner')",
+			[newPrivateId(), privateWorkspace, owner],
+		);
+		await assertPrivateRows(
+			owner,
+			false,
+			"wrong seat ID in the private namespace",
+		);
+		await client.query(
+			"delete from membership where workspace_id = $1 and user_id = $2",
+			[privateWorkspace, owner],
+		);
+		await client.query(
+			"insert into membership (id, workspace_id, user_id, role) values ($1,$2,$3,'owner')",
+			[privateWorkspace, detachedWorkspace, owner],
+		);
+		await assertPrivateRows(
+			owner,
+			false,
+			"canonical seat ID in the wrong workspace",
+		);
+		await client.query(
+			"update membership set workspace_id = $1 where id = $1",
+			[privateWorkspace],
+		);
+		await assertPrivateRows(owner, true, "restored canonical seat");
+		expect((await karma(owner)).map(({ id }) => id).sort()).toEqual(
+			[linkedAward, unlinkedAward].sort(),
+		);
+		expect(
+			(await db.run(queries.tasks.mine.fn({ ctx }))).map(({ id }) => id),
+		).toEqual(["a1-task"]);
 	} finally {
 		await client.query("rollback");
 		client.release();

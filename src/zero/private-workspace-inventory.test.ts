@@ -1,11 +1,204 @@
+import {
+	type AST,
+	type Condition,
+	isMutator,
+	isQuery,
+	mustGetQuery,
+	type ReadonlyJSONValue,
+} from "@rocicorp/zero";
+import { handleQueryRequest } from "@rocicorp/zero/server";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import {
 	hasPrivateMutationId,
+	PRIVATE_ID_PATTERN,
 	PRIVATE_ID_PREFIX,
 } from "../domain/private-id.ts";
-import { mutatorDefinitions } from "./mutators.ts";
+import { PRIVATE_MUTATORS, PRIVATE_QUERIES } from "../server/private-calls.ts";
+import {
+	mutatorDefinitions,
+	mutators as registeredMutators,
+} from "./mutators.ts";
+import { queries } from "./queries.ts";
 import { schema } from "./schema.gen.ts";
+
+function registeredNames(value: unknown): string[] {
+	if (isQuery(value)) return [value.queryName];
+	if (isMutator(value)) return [value.mutatorName];
+	return value !== null && typeof value === "object"
+		? Object.values(value).flatMap(registeredNames)
+		: [];
+}
+
+test.each([
+	["queries", queries, PRIVATE_QUERIES],
+	["mutators", registeredMutators, PRIVATE_MUTATORS],
+] as const)("all private %s have dispatch guards", (_, registry, guarded) => {
+	expect(
+		registeredNames(registry)
+			.filter((name) => name.startsWith("private"))
+			.sort(),
+	).toEqual([...guarded].sort());
+});
+
+const reservedIdColumns: ReadonlyMap<string, string> = new Map([
+	...[
+		"attachment",
+		"comment",
+		"dashboard",
+		"focus_session",
+		"folder",
+		"habit_log",
+		"invite",
+		"karma_event",
+		"label",
+		"list",
+		"membership",
+		"reminder_state",
+		"task",
+		"task_assignee",
+		"task_label",
+		"template",
+		"view",
+		"workspace",
+		"workspace_access_scope",
+	].map((table) => [table, "id"] as const),
+	["task_completion_event", "task_id"],
+	["task_notification_activation", "task_id"],
+]);
+
+function excludesPrivateId(
+	where: Condition | undefined,
+	column: string,
+): boolean {
+	switch (where?.type) {
+		case "simple":
+			return (
+				where.op === "NOT LIKE" &&
+				where.left.type === "column" &&
+				where.left.name === column &&
+				where.right.type === "literal" &&
+				where.right.value === PRIVATE_ID_PATTERN
+			);
+		case "and":
+			return where.conditions.some((part) => excludesPrivateId(part, column));
+		case "or":
+			return where.conditions.every((part) => excludesPrivateId(part, column));
+		case "correlatedSubquery": {
+			const { correlation, subquery } = where.related;
+			return (
+				where.op === "EXISTS" &&
+				correlation.parentField.some(
+					(field, i) =>
+						field === column &&
+						excludesPrivateId(subquery.where, correlation.childField[i]),
+				)
+			);
+		}
+		default:
+			return false;
+	}
+}
+
+function correlatedReads(where: Condition | undefined): AST[] {
+	switch (where?.type) {
+		case "correlatedSubquery":
+			return [where.related.subquery];
+		case "and":
+		case "or":
+			return where.conditions.flatMap(correlatedReads);
+		default:
+			return [];
+	}
+}
+
+function assertStandardRead(name: string, ast: AST, inherited: string[] = []) {
+	const guarded = (column: string) =>
+		inherited.includes(column) || excludesPrivateId(ast.where, column);
+	const column = reservedIdColumns.get(ast.table);
+	if (column)
+		expect
+			.soft(
+				guarded(column),
+				`${name} must exclude private IDs in ${ast.table}.${column}`,
+			)
+			.toBe(true);
+
+	for (const read of correlatedReads(ast.where)) assertStandardRead(name, read);
+	// A related row can inherit a restriction across its equality join.
+	for (const { correlation, subquery } of ast.related ?? []) {
+		const childGuards = correlation.childField.filter((_, i) =>
+			guarded(correlation.parentField[i]),
+		);
+		assertStandardRead(name, subquery, childGuards);
+	}
+}
+
+const ctx = { id: "query-ast-account" };
+
+async function queryAsts(
+	calls: { name: string; args: readonly ReadonlyJSONValue[] }[],
+) {
+	const result = await handleQueryRequest({
+		handler: (name, args) =>
+			mustGetQuery(queries, name).fn({ ctx, args: args as never }),
+		schema,
+		body: ["transform", calls.map((call, i) => ({ id: String(i), ...call }))],
+		query: {},
+		userID: ctx.id,
+	});
+	if (!("queries" in result)) throw new Error(JSON.stringify(result));
+	return result.queries.map((entry) => {
+		if (!("ast" in entry)) throw new Error(JSON.stringify(entry));
+		return entry;
+	});
+}
+
+test("standard query ASTs exclude private IDs on protected tables", async () => {
+	const names = registeredNames(queries).filter(
+		(name) => !PRIVATE_QUERIES.has(name),
+	);
+	const generated = await queryAsts([
+		...names.map((name) => ({
+			name,
+			args:
+				name === "taskCompletionEvents.latest"
+					? [{ taskId: "standard-task", habitDate: null }]
+					: name === "taskCompletionEvents.page"
+						? [{ taskId: "standard-task", cursor: null }]
+						: [],
+		})),
+		{ name: "dashboards.mine", args: [{ workspaceIds: [] }] },
+		{
+			name: "dashboards.mine",
+			args: [{ workspaceIds: ["standard-workspace"] }],
+		},
+	]);
+	for (const { name, ast } of generated) assertStandardRead(name, ast);
+});
+
+test("the private workspace AST keeps the unflipped canonical seat join", async () => {
+	const [{ ast }] = await queryAsts([
+		{ name: "privateWorkspaces.mine", args: [] },
+	]);
+	expect(ast.where).toMatchObject({
+		type: "and",
+		conditions: expect.arrayContaining([
+			expect.objectContaining({
+				type: "correlatedSubquery",
+				op: "EXISTS",
+				flip: false,
+				related: expect.objectContaining({
+					correlation: {
+						parentField: ["id", "id"],
+						childField: ["workspace_id", "id"],
+					},
+					subquery: expect.objectContaining({ table: "membership" }),
+				}),
+			}),
+		]),
+	});
+});
 
 function stringPaths(schema: z.ZodType, path: string): string[] {
 	if (schema instanceof z.ZodUUID || schema instanceof z.ZodString)
