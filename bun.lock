@@ -79,7 +79,7 @@
   "overrides": {
     "@grpc/grpc-js": "1.14.7",
     "@hono/node-server": "^1.19.15",
-    "@hpke/common": "1.13.0",
+    "@hpke/common": "1.14.0",
     "@opentelemetry/api-logs": "^0.223.0",
     "@opentelemetry/auto-instrumentations-node": "^0.81.2",
     "@opentelemetry/exporter-metrics-otlp-http": "^0.223.0",
@@ -275,7 +275,7 @@
 
     "@hpke/chacha20poly1305": ["@hpke/chacha20poly1305@1.8.1", "", { "dependencies": { "@hpke/common": "^1.13.0" } }, "sha512-EqIpqvybIQrdMMbVcrF9cr6q8PZWbKQ60428iZyESjGO8j9jJCsILNHaCyWWBwnJYAKT8nZko5sNIkIXmlHsuw=="],
 
-    "@hpke/common": ["@hpke/common@1.13.0", "", {}, "sha512-PqaJR89RWJQmt/WOGuBLrcrtXtEMbWu91XIbxDjKDTDgKvqvhlxOzQ9BAf9a0Q+yqqbTtQ0pK6KUyVi2WMehbA=="],
+    "@hpke/common": ["@hpke/common@1.14.0", "", {}, "sha512-F+jfBayy9ot0eXsIuaSAcJgv7VNv9+yG1I7HCHFoB2DhpGS4VBH0nFBvG4KnTcJMTAw0pm180wwn8dvIzv6d2Q=="],
 
     "@hpke/core": ["@hpke/core@1.9.0", "", { "dependencies": { "@hpke/common": "^1.10.0" } }, "sha512-pFxWl1nNJeQCSUFs7+GAblHvXBCjn9EPN65vdKlYQil2aURaRxfGMO6vBKGqm1YHTKwiAxJQNEI70PbSowMP9Q=="],
 
