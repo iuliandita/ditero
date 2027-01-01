@@ -17,7 +17,7 @@ overrides:
   fast-uri@4.1.2: 4.2.4
   systeminformation: 5.33.18
   undici: 7.30.5
-  oxfmt@0.65.0>tinypool: 2.1.2
+  oxfmt@0.65.0>tinypool: 2.2.0
   cross-spawn: 7.1.2
   ws: 8.23.4
 
@@ -1577,8 +1577,8 @@ packages:
     resolution: {integrity: sha512-e2zZ96wSChazBsbENf/Pcm/4swHt2cEKQ92rhUjkL9GCKiTDJIaTBenjE/m9DXi0QBmTMDkFDdOomUy20A1tDQ==}
     engines: {node: '>=20'}
 
-  tinypool@2.1.2:
-    resolution: {integrity: sha512-9YodfrxS9g9IbFr/KOjE5bAeJ0p61n3bW6mqvy0jtoeKd1kTW1Cxm0oulm6KX2lyM9Gl6WIe8nEbY7LWv5ZJww==}
+  tinypool@2.2.0:
+    resolution: {integrity: sha512-jBrmx4lYmaC9k/mgPbylxs7kBUxHtD8256up+HjLaDFfXScKJQyil+SWXSvhAtT7XHo+yTVlpB81PGmHP8oLSQ==}
     engines: {node: ^20.0.0 || >=22.0.0}
 
   toad-cache@3.7.4:
@@ -3169,7 +3169,7 @@ snapshots:
 
   oxfmt@0.65.0:
     dependencies:
-      tinypool: 2.1.2
+      tinypool: 2.2.0
     optionalDependencies:
       '@oxfmt/binding-android-arm-eabi': 0.65.0
       '@oxfmt/binding-android-arm64': 0.65.0
@@ -3394,7 +3394,7 @@ snapshots:
     dependencies:
       real-require: 1.0.0
 
-  tinypool@2.1.2: {}
+  tinypool@2.2.0: {}
 
   toad-cache@3.7.4: {}
 
