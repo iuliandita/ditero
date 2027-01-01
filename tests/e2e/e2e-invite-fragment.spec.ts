@@ -49,7 +49,61 @@ async function joinShared(
 	}
 }
 
-async function enroll(page: Page, fromSettings: boolean): Promise<void> {
+async function keepRecoveryCodeDuringSessionRefresh(
+	page: Page,
+	issuedCode: string,
+): Promise<void> {
+	const continueRequest = Promise.withResolvers<void>();
+	const sessionPath = "**/api/auth/get-session*";
+	let first = true;
+	await page.route(sessionPath, async (route) => {
+		if (first) {
+			first = false;
+			await route.fulfill({ status: 503 });
+			return;
+		}
+		await continueRequest.promise;
+		await route.fulfill({ response: await route.fetch() });
+	});
+	try {
+		await Promise.all([
+			page.waitForRequest(sessionPath),
+			page.evaluate(() => {
+				// Better Auth refetches when another tab signals a session change.
+				window.dispatchEvent(
+					new StorageEvent("storage", {
+						key: "better-auth.message",
+						newValue: JSON.stringify({
+							event: "session",
+							data: { trigger: "updateUser" },
+						}),
+					}),
+				);
+			}),
+		]);
+		await expect(page.getByTestId("e2e-recovery-submit")).toBeDisabled();
+		await expect(
+			page.getByTestId("e2e-enroll-dialog").getByRole("status").filter({
+				hasText: "Checking which account is signed in…",
+			}),
+		).toBeVisible();
+		await expect(page.getByTestId("e2e-recovery-code")).toHaveText(issuedCode, {
+			useInnerText: true,
+		});
+		await expect(page.getByTestId("e2e-recovery-confirm")).toHaveValue(
+			issuedCode.replace(/\s+/g, "-"),
+		);
+	} finally {
+		continueRequest.resolve();
+	}
+	await expect(page.getByTestId("e2e-recovery-submit")).toBeEnabled();
+}
+
+async function enroll(
+	page: Page,
+	fromSettings: boolean,
+	checkSessionRefresh = false,
+): Promise<void> {
 	if (fromSettings) {
 		await goToSettings(page);
 		await page.getByTestId("e2e-setup").click();
@@ -62,9 +116,13 @@ async function enroll(page: Page, fromSettings: boolean): Promise<void> {
 	await page.getByTestId("e2e-enroll-continue").click();
 	const code = page.getByTestId("e2e-recovery-code");
 	await expect(code).toBeVisible({ timeout: DERIVE_TIMEOUT });
+	const issuedCode = await code.innerText();
 	await page
 		.getByTestId("e2e-recovery-confirm")
-		.fill((await code.innerText()).replace(/\s+/g, "-"));
+		.fill(issuedCode.replace(/\s+/g, "-"));
+	if (checkSessionRefresh) {
+		await keepRecoveryCodeDuringSessionRefresh(page, issuedCode);
+	}
 	await page.getByTestId("e2e-recovery-submit").click();
 	if (fromSettings) {
 		await expect(page.getByTestId("e2e-enroll-close")).toBeVisible({
@@ -291,7 +349,7 @@ for (const scenario of ["cached identity", "grant conflict"] as const) {
 			await expect(recipient.getByTestId("signup-notice")).toBeVisible();
 			await recipient.getByTestId("accept-password").fill(PASSWORD);
 			await recipient.getByTestId("accept-submit").click();
-			await enroll(recipient, false);
+			await enroll(recipient, false, scenario === "cached identity");
 
 			if (scenario === "cached identity") {
 				await expect(recipient.getByRole("alert")).toBeVisible({

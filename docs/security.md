@@ -338,12 +338,57 @@ aborts the destination stream instead of committing a partial file.
 ### Client storage and active-origin risk
 
 Checking "remember on this device" stores the private key encrypted in IndexedDB under a
-non-extractable WebCrypto key. Workspace keys remain memory-only. This is a deliberate weakening
-from memory-only storage: same-origin code can decrypt the stored record and copy the reusable
-private identity key, even while the UI is locked. Non-extractability protects the wrapping key
-from export, not the identity it decrypts. It avoids repeated mobile passphrase prompts that train
-users to choose weaker secrets. Sign-out and account deletion clear the record in the browser
-performing the action, but the server cannot remotely erase IndexedDB on another offline browser.
+non-extractable WebCrypto key. This weakens the protection provided by memory-only storage.
+Same-origin code can decrypt the stored record and copy the reusable private identity key even
+while the UI is locked. Remembering the device avoids repeated mobile passphrase prompts that train
+users to choose weaker secrets. Confirmed sign-out and account deletion clear the record in the
+browser performing the action. The server cannot remotely erase IndexedDB on another offline browser.
+
+For offline unlock, the browser also saves the server's passphrase-wrapped identity and the
+account's own workspace-key wraps and commitments in local storage, scoped to this server and
+account. Unwrapped workspace keys stay in memory. A stolen device or browser profile lets someone
+guess the passphrase offline using the saved wrap. Argon2id makes guesses more expensive. The
+remembered-device option can open the identity without the passphrase on that device.
+
+The browser locks keys after 15 minutes of inactivity by default and counts activity across open
+tabs for the same account where the browser supports cross-tab messaging. Confirmed sign-out,
+account deletion, switching accounts, and **Forget this device** clear the local wraps and the
+remembered key. A valid identity response with a new public key also discards the old copy and
+requires a new unlock. Refused or invalid identity responses lock the browser and keep the
+saved keys. If an identity error locks an unlocked tab, that tab asks for the passphrase again
+after it reconnects, even on a remembered device. Reloading can restore the remembered key.
+A lost connection, including one that interrupts the response body, can use the saved copy
+if the last identity check did not refuse access.
+A temporary workspace-key list failure also leaves the verified identity eligible for offline
+unlock when the connection drops. The app backs off until it can finish reconciling workspace keys.
+During provisioning backoff, unlocking opens the workspace wraps from the last successful key list.
+An HTTP 401, 403, or 404 from the identity or workspace-key list endpoint locks the browser.
+A 401 while checking pending grants also locks it. A passphrase change keeps the remembered key.
+The tab making a confirmed change stays unlocked and other tabs lock when they see the new wrap.
+During invite enrollment and native sign-in approval, the browser pauses account actions while
+it checks the signed-in account. It shows the check and retries failed requests. The invite
+recovery code stays visible, and confirmation resumes once the check succeeds. A session check
+times out after 15 seconds, including time spent waiting for the response body.
+
+If the recovery save reply is lost or unclear, the app checks both wraps before finishing.
+If it cannot verify the save, it keeps showing the replacement code and asks the user to keep
+both codes. The user can retry or close the dialog. When the previous code still works, the
+app explains this and returns to the reset form. If another device replaced the recovery code,
+the app asks for that device's code.
+
+An HTTP 401 from one of these key endpoints, including one sent by a sign-in proxy, disables
+offline unlock until the browser verifies the account's session or identity again. A confirmed
+missing session also disables offline unlock. Both cases keep the saved wraps and remembered key.
+A valid workspace-key list replaces the saved workspace wraps, even when the list is empty. This removes
+revoked workspace wraps while preserving the identity wrap and remembered key. A disconnected
+device cannot learn that access has been removed. With the app shell cached, the reconnect screen
+can unlock saved keys for the last signed-in account after a reload. Files that must be fetched
+still need a connection. After **Forget this device**, unlock again while connected to save a
+fresh copy.
+If the browser refuses to remove the saved keys, the site's storage settings can clear them.
+Android and desktop use their existing key storage and bridges. They still
+need a connection to discover the identity on startup, and their lock timer
+still counts from unlock.
 
 The browser also keeps a plaintext copy of the account's synced data (tasks, notes, comments,
 lists, member names) in IndexedDB so the app works offline. Signing out from Settings, switching
@@ -360,8 +405,8 @@ no longer sync. A damaged copy stays until it is deleted from the notice Ditero 
 sign-out. The copy also stays if another tab does not save and close in time, or if the browser
 refuses the removal; Ditero shows a notice when that happens. Over plain HTTP the browser cannot
 tell whether a tab that does not respond is still open, so close other tabs first. An expired or
-remotely revoked session removes nothing, because the edits may still need to sync. Clear the site
-data on a shared device you can no longer sign in to.
+remotely revoked session keeps the synced data and queued edits. It disables offline key unlock
+until the account signs in again. Clear the site data on a shared device you can no longer sign in to.
 
 A device-registry entry or session revocation is not cryptographic revocation. A compromised E2E
 identity must be replaced and every held workspace-key wrap moved to the new identity. Rotation

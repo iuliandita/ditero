@@ -49,7 +49,7 @@ export function PassphraseDialog({
 	onOpenChange: (open: boolean) => void;
 	userId: string;
 }) {
-	const { identity, refresh, runtime } = useKeyring();
+	const { identity, applyPassphraseRewrap, refresh, runtime } = useKeyring();
 	const [pane, setPane] = useState<Pane>("verify");
 	const [current, setCurrent] = useState("");
 	const [next, setNext] = useState("");
@@ -98,6 +98,7 @@ export function PassphraseDialog({
 		}
 		setBusy(true);
 		setError(null);
+		let submittedPassphrase = false;
 		try {
 			if (!identity?.passphraseWrapped || !identity.passphraseSalt) {
 				throw new RewrapError("failed", "passphrase: identity is incomplete");
@@ -113,24 +114,31 @@ export function PassphraseDialog({
 			});
 
 			if (mode === "change") {
+				const passphrase = await buildReplacement({
+					userId,
+					privateKey,
+					secret: next,
+					purpose: "passphrase",
+					version,
+					previousWrapped: identity.passphraseWrapped,
+					derive: deriver.derive,
+				});
+				submittedPassphrase = true;
 				await postRewrap(
 					{
-						passphrase: await buildReplacement({
-							userId,
-							privateKey,
-							secret: next,
-							purpose: "passphrase",
-							version,
-							previousWrapped: identity.passphraseWrapped,
-							derive: deriver.derive,
-						}),
+						passphrase,
 						formatVersion: version,
 					},
 					runtime.fetcher,
 				);
 				// The stored wrap moved, so the context copy the next rewrap would
 				// use as its compare-and-set token is now stale.
-				await refresh();
+				if (applyPassphraseRewrap)
+					applyPassphraseRewrap(identity, {
+						passphraseWrapped: passphrase.wrapped,
+						passphraseSalt: passphrase.salt,
+					});
+				else await refresh();
 				setPane("done");
 				return;
 			}
@@ -165,12 +173,20 @@ export function PassphraseDialog({
 						: m.e2e_unlock_wrong_passphrase(),
 				);
 			} else {
-				console.error(caught);
+				const conflict =
+					caught instanceof RewrapError && caught.reason === "conflict";
 				setError(
-					caught instanceof RewrapError && caught.reason === "conflict"
+					conflict
 						? m.e2e_rewrap_conflict()
-						: m.e2e_rewrap_failed(),
+						: submittedPassphrase &&
+								applyPassphraseRewrap &&
+								(!(caught instanceof RewrapError) ||
+									!caught.status ||
+									caught.status >= 500)
+							? m.e2e_rewrap_unconfirmed()
+							: m.e2e_rewrap_failed(),
 				);
+				if (submittedPassphrase && applyPassphraseRewrap) await refresh();
 			}
 		} finally {
 			setBusy(false);

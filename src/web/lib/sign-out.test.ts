@@ -4,12 +4,22 @@ import { createSchema, string, table, Zero } from "@rocicorp/zero";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
 import {
+	loadWrappedPrivateKey,
+	storeWrappedPrivateKey,
+} from "./e2e/device-store.ts";
+import {
+	createOfflineKeyStore,
+	readOfflineAccount,
+	recordOfflineAccount,
+} from "./e2e/offline-store.ts";
+import {
 	accountDatabases,
 	eraseDatabase,
 	mayHoldUnsyncedEdits,
 } from "./earlier-edits.ts";
 import { answerReplicaRemoval, withPeersClosed } from "./replica-peers.ts";
 import {
+	clearBrowserEncryptionAccount,
 	hasUnsyncedReplicas,
 	removeLocalReplicas,
 	signOutAndRemoveReplicas,
@@ -87,6 +97,35 @@ beforeEach(() => {
 afterEach(() => {
 	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
+});
+
+it("clears the previous browser account's offline copy and device key when switching accounts", async () => {
+	const old = createOfflineKeyStore("old-key-owner");
+	const next = createOfflineKeyStore("next-key-owner");
+	const copies = new Map([
+		[old.key, "old saved ciphertext"],
+		[next.key, "next saved ciphertext"],
+	]);
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => copies.get(key) ?? null,
+		setItem: (key: string, value: string) => copies.set(key, value),
+		removeItem: (key: string) => copies.delete(key),
+	});
+	recordOfflineAccount("old-key-owner", 60);
+	await storeWrappedPrivateKey(
+		"old-key-owner",
+		"device-test",
+		new Uint8Array(32).fill(5),
+	);
+	expect(copies.get(old.key)).toBe("old saved ciphertext");
+	expect(readOfflineAccount()?.userId).toBe("old-key-owner");
+	await clearBrowserEncryptionAccount("old-key-owner");
+	expect(old.read().kind).toBe("forgotten");
+	expect(copies.get(next.key)).toBe("next saved ciphertext");
+	expect(readOfflineAccount()).toBeNull();
+	await expect(
+		loadWrappedPrivateKey("old-key-owner", "device-test"),
+	).rejects.toMatchObject({ reason: "absent" });
 });
 
 const olderSchema = createSchema({

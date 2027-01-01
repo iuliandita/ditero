@@ -87,12 +87,65 @@ describe("keyring", () => {
 		expect(ring.state()).toBe("locked");
 	});
 
+	it("measures inactivity from the latest input and still expires on read after suspension", async () => {
+		const ring = keyring(60_000);
+		ring.discover(await enrolled());
+		ring.adopt(PRIVATE_KEY);
+		clock = 59_000;
+		ring.recordActivity(clock);
+		clock = 60_000;
+		expect(ring.privateKey()).toEqual(PRIVATE_KEY);
+		clock = 119_000;
+		// The click that wakes a suspended tab cannot revive expired keys.
+		ring.recordActivity(clock);
+		expect(() => ring.privateKey()).toThrow(KeyringError);
+	});
+
 	it("returns to unenrolled on clear", async () => {
 		const ring = keyring();
 		ring.discover(await enrolled());
 		await ring.unlock("correct-horse");
 		await ring.clear();
 		expect(ring.state()).toBe("unenrolled");
+	});
+
+	it("ignores future activity timestamps", async () => {
+		const ring = keyring();
+		ring.discover(await enrolled());
+		ring.adopt(PRIVATE_KEY);
+		clock = 10_000;
+		ring.recordActivity(30_000);
+		clock = 60_000;
+		expect(ring.state()).toBe("locked");
+	});
+
+	it.each([
+		{ maxAgeMs: 60_000, clockRollbackToleranceMs: 5_000, expected: "locked" },
+		{ maxAgeMs: Infinity, clockRollbackToleranceMs: 5_000, expected: "ready" },
+		{
+			maxAgeMs: 60_000,
+			clockRollbackToleranceMs: undefined,
+			expected: "ready",
+		},
+	])("handles clock rollback with options %o", async ({
+		maxAgeMs,
+		clockRollbackToleranceMs,
+		expected,
+	}) => {
+		const ring = createKeyring({
+			now,
+			maxAgeMs,
+			clockRollbackToleranceMs,
+			derive,
+		});
+		ring.discover(await enrolled());
+		ring.adopt(PRIVATE_KEY);
+		clock = 50_000;
+		ring.recordActivity(clock);
+		clock = 49_000;
+		expect(ring.state()).toBe("ready");
+		clock = 44_999;
+		expect(ring.state()).toBe(expected);
 	});
 
 	it("refuses to hand out key material while locked", async () => {

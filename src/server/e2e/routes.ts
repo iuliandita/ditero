@@ -6,6 +6,7 @@ import { privateWorkspacePolicy } from "../../config/private-workspaces.ts";
 import { withLiveUserContext, withUserContext } from "../../db/user-context.ts";
 import { KDF_PARAMS } from "../../domain/e2e/kdf.ts";
 import { isWellFormedCommitment } from "../../domain/e2e/wdk-commitment.ts";
+import { E2E_ACCOUNT_HEADER } from "../../domain/e2e/wire.ts";
 import { joinTransaction } from "../notifications/join-transaction.ts";
 import {
 	type GrantFailure,
@@ -242,6 +243,12 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 		typeof privateWorkspacePolicy
 	> = privateWorkspacePolicy,
 ) {
+	// A browser tab can outlive a sign-in to another account in the same
+	// profile. Refuse to send that account's wraps under the tab's old scope.
+	const wrongBrowserAccount = (request: Request, userId: string) => {
+		const expected = request.headers.get(E2E_ACCOUNT_HEADER);
+		return basePath === "/api/e2e" && expected !== null && expected !== userId;
+	};
 	const routes = new Elysia();
 	if (basePath === "/api/e2e" && policy().open)
 		routes.use(privateWorkspaceRoutes(pool, guards, policy));
@@ -305,8 +312,10 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 		)
 		.get(
 			`${basePath}/identity`,
-			guards.guardedGet(async (_request, session) => {
+			guards.guardedGet(async (request, session) => {
 				if (!e2eEnabled()) return new Response("Not Found", { status: 404 });
+				if (wrongBrowserAccount(request, session.user.id))
+					return new Response("Forbidden", { status: 403 });
 				return await withUserContext(pool, session.user.id, async (client) => {
 					const stored = await client.query<{
 						public_key: string;
@@ -621,8 +630,10 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 		)
 		.get(
 			`${basePath}/keys/mine`,
-			guards.guardedGet(async (_request, session) => {
+			guards.guardedGet(async (request, session) => {
 				if (!e2eEnabled()) return new Response("Not Found", { status: 404 });
+				if (wrongBrowserAccount(request, session.user.id))
+					return new Response("Forbidden", { status: 403 });
 				return await withUserContext(pool, session.user.id, async (client) => ({
 					keys: await myWorkspaceKeys(client, session.user.id),
 				}));

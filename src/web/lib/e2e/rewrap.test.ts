@@ -246,6 +246,16 @@ describe("postRewrap", () => {
 		).resolves.toBeUndefined();
 	});
 
+	test.each([
+		"<html>Proxy</html>",
+		JSON.stringify({ formatVersion: CURRENT_KDF_VERSION + 1 }),
+	])("rejects an unconfirmed 200 response", async (body) => {
+		const fetcher = vi.fn(async () => new Response(body));
+		await expect(
+			postRewrap({ formatVersion: CURRENT_KDF_VERSION }, fetcher),
+		).rejects.toMatchObject({ reason: "failed" });
+	});
+
 	// The caller must tell these apart: a conflict means the wrap moved, so the
 	// replacement in hand is addressed to a value that no longer exists and
 	// retrying the same body can only lose again.
@@ -262,7 +272,7 @@ describe("postRewrap", () => {
 	});
 
 	test("sends credentials, or the session cookie never rides along", async () => {
-		const spy = stubFetch(200, {});
+		const spy = stubFetch(200, { formatVersion: CURRENT_KDF_VERSION });
 		await postRewrap({ formatVersion: CURRENT_KDF_VERSION });
 		expect(spy).toHaveBeenCalledWith(
 			"/api/e2e/rewrap",
@@ -298,7 +308,7 @@ describe("fetchRecoveryIdentity", () => {
 					return new Response(JSON.stringify(body), { status: 200 });
 				}
 				if (input === "/api/e2e/rewrap" && init?.method === "POST") {
-					return new Response(null, { status: 200 });
+					return Response.json({ formatVersion: CURRENT_KDF_VERSION });
 				}
 				throw new Error("unexpected injected request");
 			},

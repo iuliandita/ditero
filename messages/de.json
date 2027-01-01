@@ -1,5 +1,6 @@
 {
 	"mutator_error_guardian_has_managed_members": "Entferne zuerst diese verwalteten Konten aus diesem Arbeitsbereich: {names}. Danach kannst du ihre Betreuungsperson entfernen oder den Arbeitsbereich verlassen.",
+	"auth_session_checking": "Das angemeldete Konto wird überprüft …",
 	"startup_connection_retry": "Erneut versuchen",
 	"startup_connection_heading": "Ditero braucht zum Öffnen eine Verbindung",
 	"startup_connection_body": "Sobald deine Verbindung wieder da ist, versucht Ditero es automatisch erneut. Du kannst es auch jetzt noch einmal versuchen.",
@@ -2097,6 +2098,15 @@
 	"e2e_autolock_never": "Nie",
 	"e2e_status_locked": "Gesperrt",
 	"e2e_status_ready": "Auf diesem Gerät entsperrt",
+	"e2e_identity_unavailable": "Es gibt keine verwendbare Kopie deiner Verschlüsselungsschlüssel. Stelle die Verbindung wieder her, um sie zu aktualisieren.",
+	"e2e_workspace_keys_unavailable": "Die Arbeitsbereichsschlüssel sind nicht verfügbar. Ditero versucht es erneut.",
+	"e2e_offline_storage_unavailable": "Dieser Browser konnte die Offline-Verschlüsselungsschlüssel nicht speichern oder entfernen. Prüfe seine Speichereinstellungen.",
+	"e2e_offline_files_require_connection": "Stelle die Verbindung wieder her, um Dateien zu öffnen, die nicht auf diesem Gerät liegen.",
+	"e2e_offline_keys_opened": "Geöffnete Arbeitsbereichsschlüssel",
+	"e2e_offline_no_keys": "Es konnten keine Arbeitsbereichsschlüssel geöffnet werden. Stelle die Verbindung wieder her, um sie zu aktualisieren.",
+	"e2e_forget_device": "Dieses Gerät vergessen",
+	"e2e_offline_forget_description": "Damit löschst du die gespeicherten Schlüssel aus diesem Browser. Zum erneuten Entsperren brauchst du wieder eine Verbindung.",
+	"e2e_forget_description": "Damit löschst du die gespeicherten Schlüssel aus diesem Browser. Zum erneuten Entsperren brauchst du eine Verbindung.",
 	"e2e_unlock_use_recovery": "Stattdessen Wiederherstellungscode verwenden",
 	"e2e_recovery_title": "Wiederherstellungscode eingeben",
 	"e2e_recovery_description": "Der Code, den du beim Einschalten der Verschlüsselung gespeichert hast. Leerzeichen und Groß- und Kleinschreibung spielen keine Rolle.",
@@ -2115,6 +2125,12 @@
 	"e2e_regenerate_done": "Neuer Wiederherstellungscode gespeichert. Der alte Code funktioniert nicht mehr.",
 	"e2e_rewrap_conflict": "Deine Verschlüsselungseinstellungen wurden an anderer Stelle geändert. Lade neu und versuche es erneut.",
 	"e2e_rewrap_failed": "Das konnte nicht gespeichert werden. Versuche es erneut.",
+	"e2e_recovery_save_refused": "Der neue Wiederherstellungscode funktioniert nicht. Dein bisheriger Code funktioniert weiterhin.",
+	"e2e_recovery_save_unconfirmed": "Deine neue Passphrase und dein neuer Wiederherstellungscode wurden möglicherweise gespeichert. Behalte auch deinen bisherigen Code, bis du weißt, welcher funktioniert.",
+	"e2e_recovery_save_unverified": "Wir konnten nicht prüfen, ob die Änderungen gespeichert wurden. Behalte beide Wiederherstellungscodes, bis du weißt, welcher funktioniert. Du kannst es erneut versuchen oder dieses Fenster schließen.",
+	"e2e_recovery_replaced_elsewhere": "Keiner dieser Wiederherstellungscodes funktioniert. Verwende den Wiederherstellungscode von deinem anderen Gerät.",
+	"e2e_recovery_passphrase_changed": "Dein neuer Wiederherstellungscode funktioniert. Deine Passphrase wurde auf einem anderen Gerät geändert. Verwende deine aktuelle Passphrase zum Entsperren.",
+	"e2e_rewrap_unconfirmed": "Deine neue Passphrase wurde möglicherweise gespeichert. Probiere sie beim nächsten Entsperren aus.",
 	"e2e_grant_who_overflow": [
 		{
 			"declarations": [

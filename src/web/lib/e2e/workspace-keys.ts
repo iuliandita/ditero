@@ -14,7 +14,7 @@ import {
 } from "../../../domain/e2e/wdk-commitment.ts";
 import { decodeBytes, encodeBytes } from "../../../domain/e2e/wire.ts";
 
-const ownWorkspaceKeySchema = z.object({
+export const ownWorkspaceKeySchema = z.object({
 	membershipKeyId: z.string(),
 	workspaceId: z.string(),
 	keyVersion: z.number().int().positive(),
@@ -52,6 +52,22 @@ export type E2eFetcher = (
 
 const defaultFetcher: E2eFetcher = (input, init) => fetch(input, init);
 
+export class OwnWorkspaceKeysError extends Error {
+	constructor(readonly status: number) {
+		super(`workspace-keys: fetch failed (${status})`);
+	}
+}
+
+export async function fetchOwnWorkspaceKeys(
+	fetcher: E2eFetcher = defaultFetcher,
+): Promise<OwnWorkspaceKey[]> {
+	const response = await fetcher("/api/e2e/keys/mine", {
+		credentials: "include",
+	});
+	if (!response.ok) throw new OwnWorkspaceKeysError(response.status);
+	return responseSchema.parse(await response.json()).keys;
+}
+
 async function reportFailedGrant(
 	requestId: string | null,
 	fetcher: E2eFetcher,
@@ -80,13 +96,22 @@ export async function loadWorkspaceKeys(
 	publicKey: string,
 	fetcher: E2eFetcher = defaultFetcher,
 ): Promise<{ loaded: OwnWorkspaceKey[]; failed: WorkspaceKeyFailure[] }> {
-	const response = await fetcher("/api/e2e/keys/mine", {
-		credentials: "include",
-	});
-	if (!response.ok) {
-		throw new Error(`workspace-keys: fetch failed (${response.status})`);
-	}
-	const { keys } = responseSchema.parse(await response.json());
+	return openWorkspaceKeys(
+		keyring,
+		userId,
+		publicKey,
+		await fetchOwnWorkspaceKeys(fetcher),
+		fetcher,
+	);
+}
+
+export async function openWorkspaceKeys(
+	keyring: WorkspaceKeyring,
+	userId: string,
+	publicKey: string,
+	keys: readonly OwnWorkspaceKey[],
+	reportTo?: E2eFetcher,
+): Promise<{ loaded: OwnWorkspaceKey[]; failed: WorkspaceKeyFailure[] }> {
 	const publicKeyBytes = decodeBytes(publicKey);
 	const recipientKey = await importRecipientPrivateKey(keyring.privateKey());
 	const recipientFingerprint = await publicKeyFingerprint(publicKeyBytes);
@@ -94,7 +119,7 @@ export async function loadWorkspaceKeys(
 	const failed: WorkspaceKeyFailure[] = [];
 
 	for (const row of keys) {
-		let wdk: Uint8Array;
+		let wdk: Uint8Array | undefined;
 		try {
 			if (row.recipientPublicKey !== publicKey) {
 				throw new Error("workspace-keys: wrap targets a stale identity");
@@ -119,6 +144,7 @@ export async function loadWorkspaceKeys(
 				row.commitment,
 			);
 		} catch (error) {
+			wdk?.fill(0);
 			failed.push({
 				workspaceId: row.workspaceId,
 				keyVersion: row.keyVersion,
@@ -127,12 +153,13 @@ export async function loadWorkspaceKeys(
 			// may be perfectly valid. Marking it failed would tell every granter to
 			// replace good data with something this client still cannot understand.
 			if (
+				reportTo &&
 				!(
 					error instanceof WdkCommitmentError &&
 					error.reason === "unsupported-version"
 				)
 			) {
-				await reportFailedGrant(row.requestId, fetcher).catch(() => undefined);
+				await reportFailedGrant(row.requestId, reportTo).catch(() => undefined);
 			}
 			continue;
 		}
@@ -291,6 +318,8 @@ async function jsonRequest<T>(
 		...init,
 	});
 	if (!response.ok) {
+		if (path === "/api/e2e/grants/pending" && response.status === 401)
+			throw new OwnWorkspaceKeysError(response.status);
 		throw new Error(`workspace-keys: ${path} failed (${response.status})`);
 	}
 	return schema.parse(await response.json());
@@ -335,7 +364,23 @@ export async function reconcileWorkspaceKeys(
 	fetcher: E2eFetcher = defaultFetcher,
 ): Promise<OwnWorkspaceKey[]> {
 	const loaded = await loadWorkspaceKeys(keyring, userId, publicKey, fetcher);
-	const rows = [...loaded.loaded];
+	return finishWorkspaceKeyReconciliation(
+		keyring,
+		userId,
+		publicKey,
+		loaded.loaded,
+		fetcher,
+	);
+}
+
+export async function finishWorkspaceKeyReconciliation(
+	keyring: ReconcileKeyring,
+	userId: string,
+	publicKey: string,
+	loaded: readonly OwnWorkspaceKey[],
+	fetcher: E2eFetcher,
+): Promise<OwnWorkspaceKey[]> {
+	const rows = [...loaded];
 	const pending = await jsonRequest(
 		fetcher,
 		"/api/e2e/provision/pending",

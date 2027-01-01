@@ -46,6 +46,7 @@ import {
 	supportsFileDownload,
 } from "../../lib/e2e/download.ts";
 import {
+	type KeyringContextValue,
 	useKeyring,
 	type WorkspaceKeyMaterial,
 } from "../../lib/e2e/KeyringProvider.tsx";
@@ -134,11 +135,12 @@ function triggerBlob(
 }
 
 function rowState(
-	keyringState: "unenrolled" | "locked" | "ready",
+	keyringState: KeyringContextValue["state"],
 	resolved: ResolvedRow | undefined,
 	grant: MyAttachmentGrant | null,
 ): AttachmentDisplayState {
 	if (keyringState === "unenrolled") return "unenrolled";
+	if (keyringState === "unavailable") return "unavailable";
 	if (keyringState === "locked") return "locked";
 	if (resolved?.integrityFailure) return "integrity";
 	if (resolved?.metadata) return "ready";

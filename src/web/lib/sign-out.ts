@@ -1,3 +1,8 @@
+import { createDeviceStore } from "./e2e/device-store.ts";
+import {
+	clearOfflineAccount,
+	createOfflineKeyStore,
+} from "./e2e/offline-store.ts";
 import {
 	type AccountDatabase,
 	accountDatabases,
@@ -16,6 +21,20 @@ import {
 } from "./zero-lifecycle.ts";
 
 const NOTICE = "ditero:data-kept";
+
+// Used by the browser's account-switch routes that have no mounted keyring.
+export async function clearBrowserEncryptionAccount(
+	userId: string,
+): Promise<void> {
+	const cleared = createOfflineKeyStore(userId).clear();
+	if (!clearOfflineAccount(userId) || !cleared)
+		console.error("Could not clear offline encryption keys");
+	await createDeviceStore(undefined, userId)
+		.clearDeviceKey()
+		.catch(() => {
+			console.error("Could not clear the remembered encryption key");
+		});
+}
 
 // A native app keeps every server's replicas in one place, and two servers can
 // share a user ID, so the replica opened last decides the scope. A browser

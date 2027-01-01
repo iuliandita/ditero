@@ -16,7 +16,8 @@ export function isAutoLockMinutes(value: unknown): value is AutoLockMinutes {
 }
 
 /**
- * Minutes to the keyring's `maxAgeMs`. `0` is "never", which is represented as
+ * Minutes to the keyring's timeout. The browser counts it since the last
+ * activity and native hosts count it since unlock. `0` is "never", represented as
  * Infinity rather than 0 -- a 0 ms max age would expire the key on the same
  * tick it was unlocked, turning the most permissive choice into the strictest
  * one.

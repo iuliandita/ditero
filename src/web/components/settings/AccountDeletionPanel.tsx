@@ -32,6 +32,7 @@ const previewSchema = z.object({
 	soleOwnerWorkspaces: z.array(z.object({ id: z.string(), name: z.string() })),
 	privateWorkspacePresent: z.boolean().optional(),
 });
+const deletionSchema = z.object({ deleted: z.literal(true) });
 
 type DeletionPreview = z.infer<typeof previewSchema>;
 
@@ -121,11 +122,14 @@ export function AccountDeletionPanel() {
 				await loadPreview();
 				return;
 			}
-			if (!response.ok)
+			if (
+				!response.ok ||
+				!deletionSchema.safeParse(await response.json()).success
+			)
 				throw new Error(`account delete failed: ${response.status}`);
 			// The account and its sessions are gone: a failed sign-out changes
 			// nothing, and unsynced edits have nowhere left to go.
-			await signOut().catch((failure: unknown) =>
+			await signOut({ accountDeleted: true }).catch((failure: unknown) =>
 				console.error("Sign-out after account deletion failed", failure),
 			);
 			await retireZeroClients().catch((failure: unknown) =>

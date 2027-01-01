@@ -262,6 +262,10 @@ export function useAttachmentGate(
 				setFocusBlocked(true);
 				return false;
 			}
+			if (keyring.state === "unavailable") {
+				abandon(current, m.e2e_identity_unavailable());
+				return false;
+			}
 			if (keyring.state === "unenrolled") {
 				setEnrolling(true);
 				return false;
@@ -272,7 +276,7 @@ export function useAttachmentGate(
 			}
 			return await continueWithKey(current);
 		},
-		[blocked, continueWithKey, keyring.state],
+		[abandon, blocked, continueWithKey, keyring.state],
 	);
 
 	const runWithFiles = useCallback(

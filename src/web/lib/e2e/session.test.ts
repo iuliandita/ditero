@@ -299,3 +299,66 @@ it("locking during remembered-key persistence never writes zeroed key material",
 	expect(saved).toEqual(PRIVATE_KEY);
 	expect(ring.state()).toBe("locked");
 });
+
+it("the browser checks the session epoch at the actual device-key write", async () => {
+	const begun = Promise.withResolvers<void>();
+	const proceed = Promise.withResolvers<void>();
+	let wrote = false;
+	const ring = createKeyring({ now: () => clock, maxAgeMs: 60_000, derive });
+	const scoped = createSession(
+		ring,
+		() => DEVICE,
+		{
+			loadWrappedPrivateKey: async () => {
+				throw new DeviceStoreError("absent", "fixture has no remembered key");
+			},
+			clearDeviceKey: async () => {},
+			storeWrappedPrivateKey: async (_user, _device, _key, canStore) => {
+				begun.resolve();
+				await proceed.promise;
+				wrote = canStore?.() ?? true;
+			},
+		},
+		{
+			verify: async () => true,
+			canRemember: () => true,
+			onStorageError: () => {},
+		},
+	);
+	await scoped.adoptIdentity(USER, await identityFor(USER));
+	const unlock = scoped.unlock("correct-horse", true);
+	await begun.promise;
+	scoped.lockNow();
+	proceed.resolve();
+	await expect(unlock).rejects.toMatchObject({ reason: "stale" });
+	expect(wrote).toBe(false);
+});
+
+it("the browser rechecks whether the account can be remembered at the actual write", async () => {
+	let canRemember = true;
+	let wrote = false;
+	const ring = createKeyring({ now: () => clock, maxAgeMs: 60_000, derive });
+	const scoped = createSession(
+		ring,
+		() => DEVICE,
+		{
+			loadWrappedPrivateKey: async () => {
+				throw new DeviceStoreError("absent", "fixture has no remembered key");
+			},
+			clearDeviceKey: async () => {},
+			storeWrappedPrivateKey: async (_user, _device, _key, canStore) => {
+				canRemember = false;
+				wrote = canStore?.() ?? true;
+			},
+		},
+		{
+			verify: async () => true,
+			canRemember: () => canRemember,
+			onStorageError: () => {},
+		},
+	);
+	await scoped.adoptIdentity(USER, await identityFor(USER));
+	await scoped.unlock("correct-horse", true);
+	expect(scoped.state()).toBe("ready");
+	expect(wrote).toBe(false);
+});

@@ -1,6 +1,6 @@
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305";
 import { CipherSuite, HkdfSha256 } from "@hpke/core";
-import { DhkemX25519HkdfSha256 } from "@hpke/dhkem-x25519";
+import { DhkemX25519HkdfSha256, X25519 } from "@hpke/dhkem-x25519";
 import { aadId, aadKeyVersion, joinAad, KEY_BYTES } from "./envelope.ts";
 
 export type WdkInfo = {
@@ -66,6 +66,15 @@ export function importRecipientPrivateKey(
 
 export async function exportPublicKey(key: CryptoKey): Promise<Uint8Array> {
 	return new Uint8Array(await suite.kem.serializePublicKey(key));
+}
+
+export async function identityPublicKey(
+	privateKey: Uint8Array,
+): Promise<Uint8Array> {
+	const x25519 = new X25519(new HkdfSha256());
+	return exportPublicKey(
+		await x25519.derivePublicKey(await importRecipientPrivateKey(privateKey)),
+	);
 }
 
 export type IdentityKeyPair = {
