@@ -1,5 +1,8 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { readPortabilityMetadata } from "./portability-read.ts";
+import {
+	fetchPortabilityRead,
+	readPortabilityMetadata,
+} from "./portability-read.ts";
 
 afterEach(() => {
 	vi.useRealTimers();
@@ -82,6 +85,24 @@ test.each([
 	await rejection;
 	expect(fetch).toHaveBeenCalledTimes(cause === "owner" ? 1 : 2);
 	expect(vi.getTimerCount()).toBe(0);
+});
+
+test("a busy export is retried and a lasting refusal is handed back", async () => {
+	vi.useFakeTimers();
+	const fetch = vi
+		.fn()
+		.mockResolvedValueOnce(
+			new Response(null, { status: 429, headers: { "Retry-After": "5" } }),
+		)
+		.mockResolvedValueOnce(new Response("{}"))
+		.mockResolvedValue(new Response(null, { status: 413 }));
+	vi.stubGlobal("fetch", fetch);
+	const { signal } = new AbortController();
+	const busy = fetchPortabilityRead("/export", signal);
+	await vi.advanceTimersByTimeAsync(5_000);
+	expect((await busy).status).toBe(200);
+	expect((await fetchPortabilityRead("/export", signal)).status).toBe(413);
+	expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 test("panel cancellation also aborts reading a successful response body", async () => {

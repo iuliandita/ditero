@@ -2,9 +2,8 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "4b7a07419f869194ed707790e18f6ffa82840e8c12a4f4bb63ba71254ee715f2",
-			"docs": ["docs/runbooks/deployment-settings.md"],
-			"note": "Comments and the assignee picker share one invite address check, keep invitations and failed lookups retryable per address, and show the mail status for each. In private mode an unknown address and an outside account look the same. All six locales are updated."
+			"sourceDigest": "327a5b502e74846e75ae1e538df330f96a21169d53b70ab126090a08ba0cc54d",
+			"noImpact": "Both export buttons wait for another import or export read of the same account, as import metadata reads already do. The export formats, limits and texts are unchanged."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
