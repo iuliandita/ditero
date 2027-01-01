@@ -3,18 +3,12 @@
 	"groups": {
 		"ui": {
 			"sourceDigest": "eeca908f74e9c9457d995c2ad554c70da58fd741eb81a36059fb758d169d33d7",
-			"docs": [
-				"docs/runbooks/backup-restore.md",
-				"docs/security.md"
-			],
+			"docs": ["docs/runbooks/backup-restore.md", "docs/security.md"],
 			"note": "Habit cards show localized save errors. Habit logs older than 30 days by the server's UTC calendar earn no Karma. Undoing a scored occurrence reverses the original recipient's points when known. Reopening a task removes its award from the recipient's Karma points and completion goals once the server confirms the change. This also applies to the completion snackbar's Undo. The sync indicator counts refused edits and opens a list where their author can read, copy and dismiss the text. It says so when that list cannot be loaded. A damaged list of local databases has its own message, which says how to repair it. The unsynced-edits notice opens a read-only list with copy, refresh and a private plaintext JSON download. The list keeps verified edits when local recovery is incomplete. Pending groups share each database's recovery limits. The list and the JSON download contain up to 2,000 edits. The account deletion preview tells a member of a private workspace to update Ditero."
 		},
 		"release": {
 			"sourceDigest": "f0fad60d9c3dacc1ceb70a34b41433bbee4bb36d5b5faeaf75b18f2772f5757b",
-			"docs": [
-				"RELEASING.md",
-				"README.md"
-			],
+			"docs": ["RELEASING.md", "README.md"],
 			"note": "The Debian app variant stays held out of releases. Debian 13 fixed the zlib flaw, and glibc CVE-2026-146838 now fails the image gate. Published variants, release steps, gates and verification commands are unchanged."
 		},
 		"configuration": {
@@ -27,24 +21,17 @@
 		},
 		"native": {
 			"sourceDigest": "9eff1a46ba2960807398c6559c49d99fa70304be3c17481bc63c68a81c5f2146",
-			"docs": [
-				"apps/android/README.md",
-				"apps/desktop/README.md"
-			],
+			"docs": ["apps/android/README.md", "apps/desktop/README.md"],
 			"note": "The Android and desktop recovery viewers use the existing account-bound save operation to write the plaintext JSON file through the system save dialog."
 		},
 		"authentication": {
 			"sourceDigest": "c2b27ff44cad09fd232f3c2efb38399b8827002514f2da071ae9499d9e78ec12",
-			"docs": [
-				"docs/runbooks/native-authentication.md"
-			],
+			"docs": ["docs/runbooks/native-authentication.md"],
 			"note": "Approving a device needs a one-use confirmation for that request: the password, or a sign-in completed in the same browser after the request was made. Accounts without a password may use any sign-in from the last five minutes. Cancel needs none, and approved devices keep working. The same confirmation now covers account deletion, access tokens and calendar feeds. Workspace invitations and managed accounts require a workspace in the standard namespace."
 		},
 		"compatibility": {
 			"sourceDigest": "bdb411b4dafe6f71491d8f8f4b347241865e6b05d4202c0e0b88309101043121",
-			"docs": [
-				"docs/runbooks/backup-restore.md"
-			],
+			"docs": ["docs/runbooks/backup-restore.md"],
 			"note": "Changes up to migration 0101 shipped in 0.1.0-beta.6. Migration 0102 reserves an ID prefix for future private workspaces, and migration 0103 allows sealed private rows in seven tables. Migration 0104 adds indexes on task.list_id and list.workspace_id. The Zero publication and the synced client schema stay the same.",
 			"upgrade": "Back up first and stop the app and Zero. Migration 0102 reserves an ID prefix for future private workspaces and their content. Apply migration 0102 with the migration role before starting the updated app. If the collision scan names a table, resolve the reserved ID collision before rerunning it. The server applies the route guards after the namespace reservation migration. Migration 0103 allows sealed private rows in seven tables. No released feature creates private rows yet. Apply migration 0103 with the migration role. If it times out waiting for a table lock, the database is unchanged: stop the old app, Zero and long-running queries or dumps, then run it again. Apply migration 0104 with the migration role. Edits to tasks and lists wait while the indexes build; Zero copies them without a resync.",
 			"backup": "The coordinated PostgreSQL, attachment and secret backup stays sufficient. Migration 0102 uses the existing coordinated backup and restore procedure. JSON exports and their attachment archives omit content in the reserved namespace. Exports remove private references from ordinary saved views and preferences, and leave out dashboard panels that contain any. Migration 0103 uses the existing coordinated backup and restore procedure. Migration 0104 changes no data or backup format.",
@@ -53,17 +40,12 @@
 		},
 		"clients": {
 			"sourceDigest": "f9479ce4352223314c55697a4db7659b88c8a168b3f7bf72ecab3234e4fd077b",
-			"docs": [
-				"docs/cli.md",
-				"docs/mcp.md"
-			],
+			"docs": ["docs/cli.md", "docs/mcp.md"],
 			"note": "Comment editing now shares the 10,000-character limit of comment creation in the CLI and MCP server. Commands, tool names and output formats are unchanged."
 		},
 		"public-api": {
 			"sourceDigest": "6fa3e832b2c0e9f21eb9f3ba0a36328df28d1b8c4c6ca6f97b1e8a222dbb62f8",
-			"docs": [
-				"docs/runbooks/public-api.md"
-			],
+			"docs": ["docs/runbooks/public-api.md"],
 			"note": "Creating an access token or calendar feed from a browser session returns 403 with a confirmation code until the owner confirms it. Listing, revoking and every request made with a token or feed link are unchanged. API resources, feeds and webhooks exclude the reserved private workspace namespace. Saved views omit reserved content references, and dashboards omit panels that contain any."
 		}
 	}
