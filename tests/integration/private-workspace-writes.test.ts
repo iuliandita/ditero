@@ -101,13 +101,13 @@ test("writes all seven operations under RLS, retaining versions and ciphertext t
 				completedDisplay: "hide",
 			}),
 			edit("privateTask.update", {
-				...w.ref(parent.id),
+				...w.timedRef(parent.id),
 				rrule: rule,
 				recurrenceRelative: true,
 				dueAt: 2345,
 			}),
 			edit("privateTask.update", {
-				...w.ref(child.id),
+				...w.timedRef(child.id),
 				notes: null,
 				quantity,
 				unit,
@@ -232,9 +232,9 @@ test.each([
 			sortKey: "a0",
 		}),
 		edit("task.update", { id: task.id, title: "No overwrite" }),
-		edit("privateTask|update", { ...w.ref(task.id), sortKey: "a1" }),
+		edit("privateTask|update", { ...w.timedRef(task.id), sortKey: "a1" }),
 		edit("privateList.update", { ...w.ref(list.id), completedDisplay: "hide" }),
-		edit("privateTask.update", { ...w.ref(task.id), priority: 3 }),
+		edit("privateTask.update", { ...w.timedRef(task.id), priority: 3 }),
 		edit("privateTask.move", {
 			...w.ref(task.id),
 			listId: list.id,
@@ -321,7 +321,7 @@ test("refuses other owners, other workspaces, the wrong grant and inconsistent t
 				sortKey: "a1",
 			}),
 			edit("privateList.update", { ...w.ref(otherList.id), sortKey: "a1" }),
-			edit("privateTask.update", { ...w.ref(elsewhere.id), priority: 2 }),
+			edit("privateTask.update", { ...w.timedRef(elsewhere.id), priority: 2 }),
 			edit("privateTask.create", {
 				...(await w.task(list.id)),
 				parentId: elsewhere.id,
@@ -392,7 +392,7 @@ test("refuses other owners, other workspaces, the wrong grant and inconsistent t
 	expect(
 		await push(
 			alice.token,
-			edit("privateTask.update", { ...w.ref(parent.id), priority: 3 }),
+			edit("privateTask.update", { ...w.timedRef(parent.id), priority: 3 }),
 		),
 	).toEqual([denied]);
 	expect(await storedTask(parent.id)).toMatchObject({ priority: 0 });
@@ -496,8 +496,8 @@ test("independently queued fields merge by arrival, with canonical recurrence an
 	const laterTitle = await w.text("task.title", task.id, "Last");
 	const earlierTitle = await w.text("task.title", task.id, "First", 1);
 	const notes = await w.text("task.notes", task.id, "Independent notes", 1);
-	const old = w.ref(task.id, 1);
-	const current = w.ref(task.id);
+	const old = w.timedRef(task.id, 1);
+	const current = w.timedRef(task.id);
 	expect(
 		await push(
 			token,
@@ -761,7 +761,7 @@ test("records every final sealed refusal and redacts SQL errors, with no copy af
 				}),
 				edit("privateTask.create", absent),
 				edit("privateTask.update", {
-					...w.ref(task.id, 2),
+					...w.timedRef(task.id, 2),
 					title: taskTitle,
 					notes: null,
 					priority: 3,
@@ -792,12 +792,12 @@ test("records every final sealed refusal and redacts SQL errors, with no copy af
 				await push(
 					token,
 					edit("privateTask.update", {
-						...w.ref(task.id),
+						...w.timedRef(task.id),
 						notes,
 						sortKey: "a4",
 					}),
 					edit("privateTask.update", {
-						...w.ref(task.id),
+						...w.timedRef(task.id),
 						notes,
 						sortKey: "a5",
 					}),
@@ -921,7 +921,11 @@ test("a failed write logs which constraint refused it, without the row", async (
 		const results = await push(
 			token,
 			edit("task.update", { id: standardTask, notes: canary, sortKey: "a5" }),
-			edit("privateTask.update", { ...w.ref(task.id), notes, sortKey: "a5" }),
+			edit("privateTask.update", {
+				...w.timedRef(task.id),
+				notes,
+				sortKey: "a5",
+			}),
 		);
 		expect(results.map(({ error }) => error)).toEqual(["app", "app"]);
 	} finally {

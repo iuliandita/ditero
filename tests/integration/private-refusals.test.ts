@@ -307,7 +307,7 @@ async function content(plaintext = "Draft") {
 const update = (item: Awaited<ReturnType<typeof content>>) =>
 	({
 		name: "privateTask.update",
-		args: [{ ...item.scope, title: item.title }],
+		args: [{ ...item.scope, actedAt: Date.now(), title: item.title }],
 	}) satisfies Edit;
 
 test("accepts a private edit after a transient fault without keeping a refusal", async () => {
@@ -358,6 +358,7 @@ test("keeps only the sealed fields of the four text edits, once per mutation", a
 			args: [
 				{
 					...scope,
+					actedAt: Date.now(),
 					listId: newPrivateId(),
 					parentId: newPrivateId(),
 					title,
@@ -375,6 +376,7 @@ test("keeps only the sealed fields of the four text edits, once per mutation", a
 			args: [
 				{
 					...scope,
+					actedAt: Date.now(),
 					notes,
 					unit: null,
 					dueAt: 0,
@@ -495,7 +497,10 @@ test("drops plaintext from malformed, unknown, and unauthorized private refusals
 				{ target: { [`${PRIVATE_ID_PREFIX}${marker}`]: true }, notes: marker },
 			],
 		},
-		{ name: "privateTask.update", args: [{ ...item.scope, notes: null }] },
+		{
+			name: "privateTask.update",
+			args: [{ ...item.scope, actedAt: Date.now(), notes: null }],
+		},
 	]);
 	const logs: unknown[] = [];
 	for (const level of ["error", "warn", "info", "log", "debug"] as const) {

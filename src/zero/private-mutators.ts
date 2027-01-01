@@ -45,19 +45,11 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 			if (!input) throw new PrivateWriteError("input");
 			await lockPrivateWrite(tx, ctx.id, input);
 			const now = Date.now();
-			const queuedAt =
-				tx.location === "server"
-					? ctx.queuedAt
-					: (tx as typeof tx & { queuedAt?: number }).queuedAt;
-			// A browser clock can be skewed. Keep the queue instant for schedule
-			// arithmetic, with the server clock bounding future values.
+			// A browser can replay with a corrected clock. Only the server
+			// substitutes receipt time for a timestamp too far in the future.
+			const actedAt = "actedAt" in input ? input.actedAt : now;
 			const actionAt =
-				typeof queuedAt === "number" &&
-				Number.isSafeInteger(queuedAt) &&
-				queuedAt > 0 &&
-				queuedAt <= now + 5 * 60_000
-					? queuedAt
-					: now;
+				tx.location === "server" && actedAt > now + 5 * 60_000 ? now : actedAt;
 			await execute(tx, ctx.id, input, { now, actionAt });
 		}),
 		inputSchema: privateMutationInputs[name],
@@ -219,7 +211,14 @@ export const privateTask = {
 	update: definePrivateMutator(
 		"privateTask.update",
 		async (tx, actorId, args, { now, actionAt }) => {
-			const { id, workspaceId, keyVersion: _, done, ...patch } = args;
+			const {
+				id,
+				workspaceId,
+				keyVersion: _,
+				actedAt: _actedAt,
+				done,
+				...patch
+			} = args;
 			const { task } = await assertPrivateGraph(tx, actorId, workspaceId, {
 				table: "task",
 				action: "update",

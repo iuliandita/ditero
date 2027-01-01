@@ -19,7 +19,6 @@ import { type Schema, zql } from "./schema.gen.ts";
 
 export type AuthCtx = {
 	id: string;
-	queuedAt?: number;
 	privateWorkspaces?: boolean;
 };
 

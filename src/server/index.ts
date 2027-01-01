@@ -729,7 +729,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					const m = (known ?? mustGetMutator(mutators, name)) as {
 						fn: (a: {
 							tx: unknown;
-							ctx: { id: string; queuedAt?: number };
+							ctx: { id: string };
 							args: unknown;
 						}) => Promise<void>;
 					};
@@ -737,13 +737,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					const execute = () =>
 						withQueuedEvents(tx.dbTransaction.wrappedTransaction, () =>
 							withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
-								m.fn({
-									tx,
-									ctx: isPrivate
-										? { ...ctx, queuedAt: mutation.timestamp }
-										: ctx,
-									args,
-								}),
+								m.fn({ tx, ctx, args }),
 							),
 						);
 					if (isPrivate)

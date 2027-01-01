@@ -94,6 +94,10 @@ const ref = (id: string, space = workspaceId, keyVersion = 1) => ({
 	workspaceId: space,
 	keyVersion,
 });
+const timedRef = (id: string, space = workspaceId, keyVersion = 1) => ({
+	...ref(id, space, keyVersion),
+	actedAt: Date.now(),
+});
 const list = (id: string) => zql.list.where("id", id).one();
 const task = (id: string) => zql.task.where("id", id).one();
 
@@ -143,14 +147,14 @@ test("offline lists, habits, child moves and child-first deletes work on the rep
 			completedDisplay: "hide",
 		});
 		const parent = {
-			...ref(parentId),
+			...timedRef(parentId),
 			listId,
 			title: parentTitle,
 			sortKey: "a0",
 			dueAt: 1000,
 		};
 		const child = {
-			...ref(childId),
+			...timedRef(childId),
 			listId,
 			parentId,
 			title: childTitle,
@@ -256,7 +260,7 @@ test("offline updates take the last supplied value per field", async () => {
 		expect(
 			await zero.mutate(
 				mutators.privateTask.create({
-					...ref(taskId),
+					...timedRef(taskId),
 					listId,
 					title,
 					sortKey: "a0",
@@ -266,9 +270,15 @@ test("offline updates take the last supplied value per field", async () => {
 		).toEqual(ok);
 		const rule = "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE";
 		for (const patch of [
-			{ ...ref(taskId), priority: 3, dueAt: 1234, rrule: rule, notes: null },
-			{ ...ref(taskId, workspaceId, 2), title: edited, dueAllDay: true },
-			{ ...ref(taskId), priority: 2, notes },
+			{
+				...timedRef(taskId),
+				priority: 3,
+				dueAt: 1234,
+				rrule: rule,
+				notes: null,
+			},
+			{ ...timedRef(taskId, workspaceId, 2), title: edited, dueAllDay: true },
+			{ ...timedRef(taskId), priority: 2, notes },
 		])
 			expect(
 				await zero.mutate(mutators.privateTask.update(patch)).client,
@@ -303,7 +313,7 @@ test("optimistic refusal neither changes rows nor queues invalid inputs or forei
 		expect(
 			await zero.mutate(mutators.privateList.create(input)).client,
 		).toEqual(ok);
-		const child = { ...ref(taskId), listId, title, sortKey: "a0" };
+		const child = { ...timedRef(taskId), listId, title, sortKey: "a0" };
 		const bad = [
 			mutators.privateList.create({ ...input, sortKey: "a00" }),
 			mutators.privateList.create({ ...input, kind: "project" }),
@@ -340,9 +350,9 @@ test("optimistic refusal neither changes rows nor queues invalid inputs or forei
 });
 
 test("offline rebase preserves the queued month end and date-scoped Karma", async () => {
-	const queuedAt = Date.parse("2026-01-31T00:01:00Z");
+	const actedAt = Date.parse("2026-01-31T00:01:00Z");
 	const reconciledAt = Date.parse("2026-03-05T05:00:00Z");
-	const clock = vi.spyOn(Date, "now").mockReturnValue(queuedAt);
+	const clock = vi.spyOn(Date, "now").mockReturnValue(actedAt);
 	let rep: ReplicacheImpl | undefined;
 	const originalPending = ReplicacheImpl.prototype.experimentalPendingMutations;
 	const observe = vi
@@ -374,7 +384,7 @@ test("offline rebase preserves the queued month end and date-scoped Karma", asyn
 				expect(
 					await zero.mutate(
 						mutators.privateTask.create({
-							...ref(id),
+							...timedRef(id),
 							listId,
 							priority: 3,
 							sortKey: "a0",
@@ -394,40 +404,44 @@ test("offline rebase preserves the queued month end and date-scoped Karma", asyn
 				expect(
 					await zero.mutate(
 						mutators.privateTask.update({
-							...ref(id),
+							...timedRef(id),
 							rrule: "FREQ=MONTHLY;INTERVAL=1;BYMONTHDAY=31",
-							dueAt: queuedAt,
+							dueAt: actedAt,
 							recurrenceRelative: true,
 						}),
 					).client,
 				).toEqual(ok);
 			for (let i = 0; i < 2; i++)
 				expect(
-					await zero.mutate(mutators.privateTask.complete(ref(one))).client,
+					await zero.mutate(mutators.privateTask.complete(timedRef(one)))
+						.client,
 				).toEqual(ok);
 			expect(await points()).toBe(9);
 			expect(
 				await zero.mutate(
-					mutators.privateTask.update({ ...ref(one), priority: 0 }),
+					mutators.privateTask.update({ ...timedRef(one), priority: 0 }),
 				).client,
 			).toEqual(ok);
 			expect(
 				await zero.mutate(
-					mutators.privateTask.update({ ...ref(one), done: false }),
+					mutators.privateTask.update({ ...timedRef(one), done: false }),
 				).client,
 			).toEqual(ok);
 			expect(await points()).toBe(0);
 			expect(
-				await zero.mutate(mutators.privateTask.complete(ref(recurring))).client,
+				await zero.mutate(mutators.privateTask.complete(timedRef(recurring)))
+					.client,
 			).toEqual(ok);
 			expect(
-				await zero.mutate(mutators.privateTask.skipOccurrence(ref(skipped)))
-					.client,
+				await zero.mutate(
+					mutators.privateTask.skipOccurrence(timedRef(skipped)),
+				).client,
 			).toEqual(ok);
 			const occurrence = {
 				workspaceId,
 				keyVersion: 1,
 				habitId,
+				actedAt,
 				date: "2026-01-30",
 			};
 			expect(
@@ -438,7 +452,7 @@ test("offline rebase preserves the queued month end and date-scoped Karma", asyn
 			expect(await points()).toBe(16);
 			expect(
 				await zero.mutate(
-					mutators.privateTask.update({ ...ref(habitId), priority: 0 }),
+					mutators.privateTask.update({ ...timedRef(habitId), priority: 0 }),
 				).client,
 			).toEqual(ok);
 			expect(

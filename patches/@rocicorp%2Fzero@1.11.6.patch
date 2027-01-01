@@ -144,18 +144,6 @@ index e94a546..424167f 100644
  }
  async function commitFromHead(name, dagRead) {
  	return commitFromHash(await mustGetHeadHash(name, dagRead), dagRead);
-diff --git a/out/replicache/src/db/rebase.js b/out/replicache/src/db/rebase.js
-index 4069097..ea9a635 100644
---- a/out/replicache/src/db/rebase.js
-+++ b/out/replicache/src/db/rebase.js
-@@ -18,6 +18,7 @@ async function rebaseMutation(mutation, dagWrite, basisHash, mutators, lc, mutat
- 	const dbWrite = await newWrite();
- 	const txData = zeroData?.fork();
- 	const tx = new WriteTransactionImpl(mutationClientID, await dbWrite.getMutationID(), "rebase", txData, dbWrite, lc);
-+	if (localMeta.timestamp < 0) tx.queuedAt = -localMeta.timestamp;
- 	try {
- 		await mutatorImpl(tx, args);
- 	} catch (e) {
 diff --git a/out/replicache/src/deleted-clients.js b/out/replicache/src/deleted-clients.js
 index 11bf29a..857806f 100644
 --- a/out/replicache/src/deleted-clients.js
@@ -650,7 +638,7 @@ index bfbe5e5..20baa9b 100644
      /**
       * Push pushes pending changes to the {@link pushURL}.
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..fe72151 100644
+index 0732d55..076abeb 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
 @@ -5,25 +5,27 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
@@ -1065,23 +1053,14 @@ index 0732d55..fe72151 100644
  		return (args) => {
 +			if (this.#closed || this.#closing) throw new Error("Replicache is closed");
  			const trackingData = name === "_zero_crud" ? void 0 : this.#zero?.trackMutation();
--			const result = this.#mutate(trackingData, name, mutatorImpl, args, performance.now());
-+			const result = this.#mutate(trackingData, name, mutatorImpl, args, name.startsWith("private") ? -Date.now() : performance.now());
+ 			const result = this.#mutate(trackingData, name, mutatorImpl, args, performance.now());
 +			this.#activeMutations.add(result);
 +			const settled = () => this.#activeMutations.delete(result);
 +			result.then(settled, settled);
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1106,6 +1232,7 @@ var ReplicacheImpl = class {
- 					const dbWrite = await newWriteLocal(headHash, name, frozenArgs, null, dagWrite, timestamp, clientID, 7);
- 					const mutationID = await dbWrite.getMutationID();
- 					const tx = new WriteTransactionImpl(clientID, mutationID, "initial", await this.#zero?.getTxData(headHash, { openLazyRead: dagWrite }), dbWrite, this.#lc);
-+					if (timestamp < 0) tx.queuedAt = -timestamp;
- 					if (trackingData) this.#zero?.mutationIDAssigned(trackingData.ephemeralID, mutationID);
- 					result = await mutatorImpl(tx, args);
- 					throwIfClosed(dbWrite);
-@@ -1145,7 +1272,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1271,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -1178,20 +1157,6 @@ index 5a937fa..bf03ba1 100644
  				if (ws.readyState === ws.CLOSED || ws.readyState === ws.CLOSING) {
  					lc.warn?.("websocket closed during upgrade, skipping receive");
  					onAbort?.(payload);
-diff --git a/out/zero-client/src/client/custom.js b/out/zero-client/src/client/custom.js
-index 47a6b33..4220688 100644
---- a/out/zero-client/src/client/custom.js
-+++ b/out/zero-client/src/client/custom.js
-@@ -31,6 +31,9 @@ var TransactionImpl = class {
- 	get clientID() {
- 		return this.#repTx.clientID;
- 	}
-+	get queuedAt() {
-+		return this.#repTx.queuedAt;
-+	}
- 	get mutationID() {
- 		return this.#repTx.mutationID;
- 	}
 diff --git a/out/zero-client/src/client/error.js b/out/zero-client/src/client/error.js
 index 3e3090d..dd1d6f0 100644
 --- a/out/zero-client/src/client/error.js
@@ -1278,7 +1243,7 @@ index 4a4cb9d..2d9002c 100644
       * A rough heuristic for whether the client is currently online and
       * authenticated.
 diff --git a/out/zero-client/src/client/zero.js b/out/zero-client/src/client/zero.js
-index a1fec24..55ce96c 100644
+index a1fec24..99238cf 100644
 --- a/out/zero-client/src/client/zero.js
 +++ b/out/zero-client/src/client/zero.js
 @@ -4,7 +4,7 @@ import { AbortError } from "../../../shared/src/abort-error.js";
@@ -1491,18 +1456,7 @@ index a1fec24..55ce96c 100644
  		}
  	}
  	async #handleConnectedMessage(lc, connectedMessage) {
-@@ -1127,7 +1189,9 @@ var Zero = class Zero {
- 		lc.debug?.(isMutationRecoveryPush ? "pushing for recovery" : "pushing", toSend.length, "mutations of", req.mutations.length, "mutations.");
- 		const now = Date.now();
- 		for (const m of toSend) {
--			const timestamp = now - Math.round(performance.now() - m.timestamp);
-+			// Private edits retain the wall time across reloads. A negative stored
-+			// timestamp distinguishes it from the existing monotonic timestamps.
-+			const timestamp = m.timestamp < 0 ? -m.timestamp : now - Math.round(performance.now() - m.timestamp);
- 			const zeroM = m.name === "_zero_crud" ? {
- 				type: CRUD,
- 				timestamp,
-@@ -1221,7 +1285,11 @@ var Zero = class Zero {
+@@ -1221,7 +1283,11 @@ var Zero = class Zero {
  							throwIfConnectionError(visibilityResult.result);
  							break;
  						}

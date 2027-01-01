@@ -171,6 +171,7 @@ const privateRow = {
 	id: newPrivateId(),
 	keyVersion: 4,
 };
+const timedPrivateRow = { ...privateRow, actedAt: 1_767_225_600_000 };
 let listTitle: string;
 let taskTitle: string;
 let notes: string;
@@ -209,7 +210,7 @@ it("projects only supplied, non-null envelopes under their sealed field names", 
 	).toEqual(list);
 	expect(
 		privateRefusal("privateTask.create", {
-			...privateRow,
+			...timedPrivateRow,
 			listId: newPrivateId(),
 			parentId: null,
 			title: taskTitle,
@@ -224,7 +225,7 @@ it("projects only supplied, non-null envelopes under their sealed field names", 
 	});
 	expect(
 		privateRefusal("privateTask.update", {
-			...privateRow,
+			...timedPrivateRow,
 			notes,
 			quantity: null,
 			rrule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,WE",
@@ -235,10 +236,10 @@ it("projects only supplied, non-null envelopes under their sealed field names", 
 		fields: { "task.notes": notes },
 	});
 	expect(
-		parsePrivateEdit("privateTask.update", { ...privateRow, notes: null }),
-	).toEqual({ ...privateRow, notes: null });
+		parsePrivateEdit("privateTask.update", { ...timedPrivateRow, notes: null }),
+	).toEqual({ ...timedPrivateRow, notes: null });
 	expect(
-		privateRefusal("privateTask.update", { ...privateRow, notes: null }),
+		privateRefusal("privateTask.update", { ...timedPrivateRow, notes: null }),
 	).toBeNull();
 });
 
@@ -253,6 +254,11 @@ it.each([
 	["a non-numeric date", { dueAt: "2026-02-30" }],
 	["an out-of-range priority", { priority: 4 }],
 	["a completion", { done: true }],
+	["a missing action time", { actedAt: undefined, dueAt: 0 }],
+	["an early action time", { actedAt: -1, dueAt: 0 }],
+	["a late action time", { actedAt: 253_402_300_800_000, dueAt: 0 }],
+	["a fractional action time", { actedAt: 0.5, dueAt: 0 }],
+	["a string action time", { actedAt: "0", dueAt: 0 }],
 	["a count", { rrule: "FREQ=DAILY;INTERVAL=1;COUNT=4" }],
 	["an end date", { rrule: "FREQ=DAILY;INTERVAL=1;UNTIL=20300101T000000Z" }],
 	["an excessive interval", { rrule: "FREQ=DAILY;INTERVAL=10000" }],
@@ -261,7 +267,7 @@ it.each([
 ])("rejects %s in a private task patch", (_case, patch) => {
 	expect(
 		parsePrivateEdit("privateTask.update", {
-			...privateRow,
+			...timedPrivateRow,
 			...patch,
 		}),
 	).toBeNull();
@@ -269,7 +275,7 @@ it.each([
 
 it("refuses a private creation if a required ID or field is missing or malformed", () => {
 	const input = {
-		...privateRow,
+		...timedPrivateRow,
 		title: taskTitle,
 		sortKey: "a0",
 		listId: newPrivateId(),

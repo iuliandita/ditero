@@ -207,6 +207,10 @@ async function space(userId: string, versions = [1]) {
 		workspaceId,
 		keyVersion,
 	});
+	const timedRef = (id: string, keyVersion = current) => ({
+		...ref(id, keyVersion),
+		actedAt: Date.now(),
+	});
 	const list = async (
 		kind = "tasks",
 		version = current,
@@ -224,17 +228,17 @@ async function space(userId: string, versions = [1]) {
 	) => {
 		const id = newPrivateId();
 		return {
-			...ref(id, version),
+			...timedRef(id, version),
 			listId,
 			parentId,
 			sortKey: "a0",
 			title: await text("task.title", id, "Task", version),
 		};
 	};
-	return { workspaceId, key, ref, text, list, task };
+	return { workspaceId, key, ref, timedRef, text, list, task };
 }
 
-type Edit = { name: string; args: unknown[]; timestamp?: number };
+type Edit = { name: string; args: unknown[] };
 type Result = { error?: string; message?: string };
 const edit = (name: string, ...args: unknown[]): Edit => ({ name, args });
 const denied = {
@@ -272,7 +276,7 @@ function request(token: string, edits: Edit[]) {
 			type: "custom",
 			id: index + 1,
 			clientID,
-			timestamp: call.timestamp ?? Date.now(),
+			timestamp: Date.now(),
 		})),
 	});
 	const replay = () => sendPush(token, body);

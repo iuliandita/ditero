@@ -354,12 +354,15 @@ export async function applyHabitChange(
 		});
 		return;
 	}
-	validateHabitLog(kind, date, Math.max(now, actionAt));
+	// Use the original clock for optimistic replay. The authoritative date
+	// and award window remain tied to receipt, as for standard habit logs.
+	const habitNow = tx.location === "server" ? now : actionAt;
+	validateHabitLog(kind, date, habitNow);
 	if (existing?.status === status) return;
 	const completedAt = status === "done" ? now : null;
 	const completedBy = status === "done" ? actorId : null;
 	const karmaDelta =
-		status === "done" ? karmaForHabit(date, actionAt, habit.priority ?? 0) : 0;
+		status === "done" ? karmaForHabit(date, habitNow, habit.priority ?? 0) : 0;
 	if (existing) {
 		await tx.mutate.habitLog.update({
 			id: existing.id,
