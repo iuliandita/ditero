@@ -1739,6 +1739,8 @@
 	],
 	"mutator_error_denied": "ليس لديك إذن للقيام بذلك.",
 	"mutator_error_label_name_taken": "توجد بالفعل علامة بهذا الاسم.",
+	"mutator_error_habit_date_invalid": "اختر تاريخًا صالحًا، اليوم أو قبله.",
+	"mutator_error_habit_list_required": "لا يمكنك تسجيل مرات التكرار إلا للعناصر الموجودة في قائمة عادات.",
 	"template_list_title_limit": "عنوان القائمة طويل جدًا. {limit}",
 	"template_list_rows_limit": "يحتوي قالب القائمة هذا على عدد كبير جدًا من المهام والمهام الفرعية. {limit}",
 	"template_task_subtasks_limit": "تحتوي المهمة «{task}» على عدد كبير جدًا من المهام الفرعية. {limit}",

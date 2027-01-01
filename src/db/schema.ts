@@ -1223,18 +1223,24 @@ export const karma = pgTable("karma", {
 		.notNull(),
 });
 
-export const karmaEvent = pgTable("karma_event", {
-	id: text("id").primaryKey(),
-	userId: text("user_id")
-		.notNull()
-		.references(() => user.id, { onDelete: "cascade" }),
-	date: text("date").notNull(), // "YYYY-MM-DD" local
-	delta: integer("delta").notNull(),
-	reason: text("reason").notNull(),
-	createdAt: timestamp("created_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-});
+export const karmaEvent = pgTable(
+	"karma_event",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		// Only the award for a task's current done state can be revoked.
+		taskId: text("task_id").references(() => task.id, { onDelete: "set null" }),
+		date: text("date").notNull(), // "YYYY-MM-DD" local
+		delta: integer("delta").notNull(),
+		reason: text("reason").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [unique("karma_event_task_id_unique").on(t.taskId)],
+);
 
 export const focusSession = pgTable("focus_session", {
 	id: text("id").primaryKey(),

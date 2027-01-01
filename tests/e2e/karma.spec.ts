@@ -144,7 +144,7 @@ test("karma: complete a habit, Progress panel shows level + points + ledger; set
 // Part A proof: completing a regular (non-recurring) task through the list
 // checkbox routes to task.complete, which awards Karma (task_complete, +5 at
 // default priority). Proves the checkbox is wired to the awarding path.
-test("karma: completing a regular task via the list checkbox awards Karma", async ({
+test("karma: completion awards points and snackbar Undo removes its award", async ({
 	page,
 }) => {
 	await signUp(page, uniqueEmail("karma-task"));
@@ -161,6 +161,16 @@ test("karma: completing a regular task via the list checkbox awards Karma", asyn
 		timeout: 15000,
 	});
 
+	await addTask(page, "Buy eggs");
+	const second = list.getByRole("checkbox", { name: "Buy eggs" });
+	await second.check();
+	await page
+		.getByTestId("snackbar")
+		.filter({ hasText: "Completed: Buy eggs" })
+		.getByTestId("snackbar-action")
+		.click();
+	await expect(second).not.toBeChecked();
+
 	await goToSettings(page);
 	await expect(page.getByTestId("karma-panel")).toBeVisible();
 
@@ -168,7 +178,7 @@ test("karma: completing a regular task via the list checkbox awards Karma", asyn
 	const row = page
 		.getByTestId("karma-ledger-row")
 		.filter({ hasText: "Completed a task" });
-	await expect(row).toBeVisible({ timeout: 15000 });
+	await expect(row).toHaveCount(1, { timeout: 15000 });
 	await expect(row.getByTestId("karma-ledger-delta")).toHaveText("+5");
 	await expect(page.getByTestId("karma-panel").getByText("5 pts")).toBeVisible({
 		timeout: 15000,

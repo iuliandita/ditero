@@ -15,7 +15,7 @@ import type {
 	CompletionOrigin,
 	HabitHistoryStatus,
 } from "./completion-history.ts";
-import { karmaForCompletion } from "./karma.ts";
+import { karmaForCompletion, karmaForHabit } from "./karma.ts";
 import { localDay } from "./local-day.ts";
 import { transitionRecurrence } from "./recurrence.ts";
 import { type Role, WRITE_ROLES } from "./role.ts";
@@ -72,6 +72,7 @@ export type AckStore = {
 		delta: number,
 		reason: string,
 		date: string,
+		taskId?: string,
 	): Promise<void>;
 	appendEvent: AppendCompletionEvent;
 };
@@ -147,7 +148,7 @@ export async function completeForAck(
 		// Idempotent per (habit, date), matching habit.log: an already-done date
 		// must not re-award Karma.
 		if (existing?.status === "done") return "logged";
-		const karmaDelta = karmaForCompletion("habit", task.priority);
+		const karmaDelta = karmaForHabit(date, now, task.priority);
 		await store.putHabitLog({
 			existingId: existing?.id ?? null,
 			habitId: task.id,
@@ -156,7 +157,9 @@ export async function completeForAck(
 			completedAt: now,
 			completedBy: actorUserId,
 		});
-		await store.awardKarma(actorUserId, karmaDelta, "habit_done", date);
+		if (karmaDelta > 0) {
+			await store.awardKarma(actorUserId, karmaDelta, "habit_done", date);
+		}
 		await store.appendEvent({
 			taskId: task.id,
 			actorUserId,
@@ -215,6 +218,7 @@ export async function completeForAck(
 		karmaForCompletion("task", task.priority),
 		"task_complete",
 		localDay(new Date(now), timeZone),
+		afterDone ? task.id : undefined,
 	);
 	await store.appendEvent({
 		taskId: task.id,

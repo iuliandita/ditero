@@ -1623,6 +1623,8 @@
 	],
 	"mutator_error_denied": "You do not have permission to do that.",
 	"mutator_error_label_name_taken": "A label with that name already exists.",
+	"mutator_error_habit_date_invalid": "Choose a valid date that is today or earlier.",
+	"mutator_error_habit_list_required": "You can only log occurrences for items on a Habits list.",
 	"template_list_title_limit": "The list title is too long. {limit}",
 	"template_list_rows_limit": "This list template contains too many tasks and subtasks. {limit}",
 	"template_task_subtasks_limit": "The task “{task}” has too many subtasks. {limit}",

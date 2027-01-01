@@ -269,6 +269,33 @@ resync and client versions stay compatible without an update. For an application
 rollback keep the migration in place: an older app ignores the table. See
 [the upgrade notes](../notifications.md#upgrading-queued-key-grant-notices).
 
+## Task Karma Upgrade
+
+Take the usual coordinated backup, then apply migration 0100 with the migration
+role before starting the updated app and Zero. It adds a nullable server-side
+task link to Karma awards. The Zero publication, client schema, and grants stay
+the same.
+Existing database backups still restore through the normal migration sequence.
+
+Existing awards keep their points because they cannot be matched reliably to a
+task. New awards for a task's current done state are removed when a member
+reopens it. This also takes the completion out of the recipient's daily and
+weekly goal counts. Client mutation names and arguments are unchanged, so queued
+edits remain in the existing client store. Karma and goal totals update when
+the server confirms a reopen.
+
+Habit history still accepts older dates. Dates more than 30 days before the
+server's current UTC day earn no Karma. Undoing a scored habit occurrence
+reverses the recorded points for the member who earned them, when known.
+
+For an application rollback, leave this additive migration in place and follow
+the [Zero rollback procedure](database-roles.md#roll-back) for the deployment.
+Awards made by the earlier app have no task link.
+If an earlier app reopens a task during rollback, its old award keeps its points
+when a later completion in the updated app replaces the link.
+If another member completes that task in the earlier app, reopening it in the
+updated app takes the linked points from the first member.
+
 ## Focus Interval Start Upgrade
 
 Run all focus-interval migrations before deploying the updated application.

@@ -7,6 +7,7 @@ import { handleMutateRequest } from "@rocicorp/zero/server";
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
+import { evaluateGoals } from "../../src/domain/karma.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import type { Schema } from "../../src/zero/schema.gen.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
@@ -274,9 +275,95 @@ test("habit transitions record status changes only, including undo", async () =>
 	]);
 });
 
+test.each([
+	"complete",
+	"subtask",
+	"exhausted series",
+] as const)("%s awards once and reopening debits the original member", async (path) => {
+	await admin.query("update membership set role='member' where user_id=$1", [
+		viewer,
+	]);
+	await admin.query("update task set priority=3 where id=$1", [taskId]);
+	if (path === "subtask") {
+		await admin.query("update task set list_id=$1 where id=$2", [
+			taskList,
+			habitId,
+		]);
+		await admin.query("update task set parent_id=$1 where id=$2", [
+			habitId,
+			taskId,
+		]);
+	}
+	if (path === "exhausted series")
+		await admin.query(
+			"update task set rrule='FREQ=DAILY;COUNT=1' where id=$1",
+			[taskId],
+		);
+	await admin.query(
+		"insert into karma (user_id, points) values ($1,45),($2,6)",
+		[viewer, actor],
+	);
+
+	const complete = () => call(mutators.task.complete, viewer, { id: taskId });
+	await complete();
+	await complete();
+	const scores = async () =>
+		(
+			await admin.query(
+				"select user_id,points,level from karma where user_id = any($1) order by points",
+				[[actor, viewer]],
+			)
+		).rows;
+	expect(await scores()).toEqual([
+		{ user_id: actor, points: 6, level: 1 },
+		{ user_id: viewer, points: 54, level: 2 },
+	]);
+	const ledger = async () =>
+		(
+			await admin.query(
+				"select date,delta,reason from karma_event where user_id=$1",
+				[viewer],
+			)
+		).rows;
+	const awards = await ledger();
+	expect(awards).toHaveLength(1);
+	const today = awards[0].date;
+	const goals = { daily: 1, weekly: 1 };
+	expect(evaluateGoals(awards, goals, today)).toMatchObject({
+		dailyDone: 1,
+		weeklyDone: 1,
+		dailyMet: true,
+		weeklyMet: true,
+	});
+
+	await call(mutators.task.update, actor, { id: taskId, priority: 0 });
+	const reopen =
+		path === "exhausted series"
+			? { id: taskId, dueAt: due + 86_400_000 }
+			: { id: taskId, done: false };
+	await call(mutators.task.update, actor, reopen);
+	await call(mutators.task.update, actor, reopen);
+	expect(await scores()).toEqual([
+		{ user_id: actor, points: 6, level: 1 },
+		{ user_id: viewer, points: 45, level: 1 },
+	]);
+	expect(await ledger()).toEqual([]);
+	expect(evaluateGoals(await ledger(), goals, today)).toMatchObject({
+		dailyDone: 0,
+		weeklyDone: 0,
+		dailyMet: false,
+		weeklyMet: false,
+	});
+	expect((await events()).map(({ action }) => action)).toEqual([
+		"complete",
+		"reopen",
+	]);
+});
+
 test("separate recurring completions and skip each record their own due transition", async () => {
 	await admin.query("update task set rrule='FREQ=DAILY' where id=$1", [taskId]);
 	await call(mutators.task.complete, actor, { id: taskId });
+	await call(mutators.task.update, actor, { id: taskId, done: false });
 	await call(mutators.task.complete, actor, { id: taskId });
 	await call(mutators.task.skipOccurrence, actor, { id: taskId });
 	const rows = await events();

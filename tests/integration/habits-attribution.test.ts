@@ -20,7 +20,10 @@ const owner = "ha-owner";
 const member = "ha-member";
 const viewer = "ha-viewer";
 const outsider = "ha-outsider";
-const date = "2026-11-05";
+const date = new Date().toISOString().slice(0, 10);
+const previousDate = new Date(Date.now() - 86_400_000)
+	.toISOString()
+	.slice(0, 10);
 const args = { habitId: "ha-habit", date, status: "done" as const };
 
 async function clean() {
@@ -143,7 +146,7 @@ test.each([
 });
 
 test("membership removal and account deletion preserve the completed occurrence without its actor", async () => {
-	await log(owner, { ...args, date: "2026-11-04" });
+	await log(owner, { ...args, date: previousDate });
 	await log(member);
 	await admin.query("delete from membership where id='ha-member-seat'");
 	expect(await logs()).toEqual(
@@ -190,7 +193,7 @@ test("membership removal and account deletion preserve the completed occurrence 
 				karma_delta: 3,
 			}),
 			expect.objectContaining({
-				date: "2026-11-04",
+				date: previousDate,
 				completed_by: owner,
 				status: "done",
 				karma_delta: 3,

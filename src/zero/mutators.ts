@@ -41,7 +41,11 @@ import {
 } from "../domain/escalation-policy.ts";
 import { FocusEarlyError, focusRequiredMs } from "../domain/focus-interval.ts";
 import type { ListKind } from "../domain/icon-map.ts";
-import { karmaForCompletion, karmaWrite } from "../domain/karma.ts";
+import {
+	karmaForCompletion,
+	karmaForHabit,
+	karmaWrite,
+} from "../domain/karma.ts";
 import { localDay } from "../domain/local-day.ts";
 import { LOCALES } from "../domain/locale.ts";
 import {
@@ -85,6 +89,7 @@ import {
 } from "./membership-activation.ts";
 import {
 	type Dashboard,
+	type HabitLog,
 	type List,
 	type Membership,
 	type Schema,
@@ -482,10 +487,8 @@ const categoryArg = z.string().max(CONTENT_LIMITS.category);
 const commentArg = z.string().max(CONTENT_LIMITS.comment);
 const savedNameArg = z.string().min(1).max(CONTENT_LIMITS.savedName);
 const savedIconArg = z.string().max(CONTENT_LIMITS.savedIcon);
-const dateArg = z
-	.string()
-	.length(10)
-	.regex(/^\d{4}-\d{2}-\d{2}$/);
+const habitDateArg = z.string().max(10);
+const dateArg = habitDateArg.regex(/^\d{4}-\d{2}-\d{2}$/);
 const clockArg = z
 	.string()
 	.length(5)
@@ -503,33 +506,158 @@ async function callerTimeZone(
 	return pref?.timezone ?? "UTC";
 }
 
-// Upsert the caller's karma aggregate and append a ledger event. `delta` may be
-// negative (undo/compensation); points floor at 0 and level is recomputed from
-// the new total. karma.points is a DB-defaulted column the Zero client cannot
-// see, so read it as `?? 0`. Used by task.complete + habit.log/unlog.
+async function changeKarma(
+	tx: Transaction<Schema>,
+	userId: string,
+	delta: number,
+	now: number,
+): Promise<void> {
+	// A reopen can change another member's score while they earn points elsewhere.
+	if (tx.location === "server")
+		await tx.dbTransaction.query(
+			"select user_id from karma where user_id = $1 for no key update",
+			[userId],
+		);
+	const existing = await tx.run(zql.karma.where("userId", userId).one());
+	const next = karmaWrite(existing?.points ?? 0, delta);
+	if (existing) {
+		await tx.mutate.karma.update({ userId, ...next, updatedAt: now });
+	} else if (delta > 0) {
+		await tx.mutate.karma.insert({ userId, ...next, updatedAt: now });
+	}
+}
+
+async function unlinkTaskKarma(tx: Transaction<Schema>, taskId: string) {
+	if (tx.location !== "server") return;
+	// An older app can reopen the task during rollback and leave its award linked.
+	await tx.dbTransaction.query(
+		"update karma_event set task_id = null where task_id = $1",
+		[taskId],
+	);
+}
+
 async function awardKarma(
 	tx: Transaction<Schema>,
 	userId: string,
 	delta: number,
 	reason: string,
 	dateStr: string,
+	taskId?: string,
 ): Promise<void> {
 	const now = Date.now();
-	const existing = await tx.run(zql.karma.where("userId", userId).one());
-	const next = karmaWrite(existing?.points ?? 0, delta);
-	if (existing) {
-		await tx.mutate.karma.update({ userId, ...next, updatedAt: now });
-	} else {
-		await tx.mutate.karma.insert({ userId, ...next, updatedAt: now });
-	}
+	const id = randomId();
+	await changeKarma(tx, userId, delta, now);
 	await tx.mutate.karmaEvent.insert({
-		id: randomId(),
+		id,
 		userId,
 		date: dateStr,
 		delta,
 		reason,
 		createdAt: now,
 	});
+	if (tx.location === "server" && taskId !== undefined) {
+		await unlinkTaskKarma(tx, taskId);
+		await tx.dbTransaction.query(
+			"update karma_event set task_id = $1 where id = $2",
+			[taskId, id],
+		);
+	}
+}
+
+async function revokeTaskKarma(
+	tx: Transaction<Schema>,
+	taskId: string,
+	now: number,
+): Promise<void> {
+	if (tx.location !== "server") return;
+	const [award] = Array.from(
+		await tx.dbTransaction.query(
+			'select id, user_id as "userId", delta from karma_event where task_id = $1',
+			[taskId],
+		),
+	) as { id: string; userId: string; delta: number }[];
+	if (!award) return;
+	await changeKarma(tx, award.userId, -award.delta, now);
+	await tx.dbTransaction.query("delete from karma_event where id = $1", [
+		award.id,
+	]);
+}
+
+async function lockHabitOccurrence(
+	tx: Transaction<Schema>,
+	userId: string,
+	habitId: string,
+	date: string,
+	canUndo: boolean,
+) {
+	const taskQuery = zql.task.where("id", habitId).related("list").one();
+	const observed = await tx.run(taskQuery);
+	if (!observed) throw new Error("habit not found");
+	await requireWrite(tx, userId, (observed.list as List).workspaceId);
+	const logQuery = zql.habitLog
+		.where("habitId", habitId)
+		.where("date", date)
+		.one();
+	const creditedUser =
+		canUndo && tx.location === "server"
+			? (await tx.run(logQuery))?.completedBy
+			: null;
+	// The compensation's ledger row references the original recipient.
+	const locked = await lockZeroTaskWrite(tx, userId, {
+		taskIds: [habitId],
+		relatedUserIds: creditedUser ? [creditedUser] : [],
+	});
+	const habit = await tx.run(taskQuery);
+	if (!habit) throw new Error("habit not found");
+	const existing = await tx.run(logQuery);
+	if (
+		canUndo &&
+		tx.location === "server" &&
+		existing?.completedBy &&
+		!locked.userIds.includes(existing.completedBy)
+	)
+		throw new ConcurrentChangeError("habit completion attribution changed");
+	return { habit, existing };
+}
+
+function validateHabitLog(
+	kind: string | null | undefined,
+	date: string,
+	now: number,
+) {
+	if (kind !== "habits")
+		throw new MutatorError(
+			"habit_list_required",
+			"task is not on a habits list",
+		);
+	// A queued log can predate today's preferences or even the server's task row.
+	const latestDay = localDay(new Date(now), "Pacific/Kiritimati");
+	if (
+		!z.iso.date().safeParse(date).success ||
+		date.startsWith("0000") ||
+		date > latestDay
+	)
+		throw new MutatorError(
+			"habit_date_invalid",
+			"invalid or future habit date",
+		);
+}
+
+async function undoHabitKarma(
+	tx: Transaction<Schema>,
+	actorId: string,
+	log: HabitLog,
+) {
+	const { completedBy, date } = log;
+	const delta = log.karmaDelta ?? 0;
+	if (
+		log.status === "done" &&
+		completedBy &&
+		delta > 0 &&
+		(tx.location === "server" || completedBy === actorId)
+	) {
+		await awardKarma(tx, completedBy, -delta, "habit_undo", date);
+	}
 }
 
 // Per-user pref caps (fail-closed, mirroring the M1c z.custom/safeParse posture):
@@ -809,8 +937,8 @@ function zeroAckStore(tx: Transaction<Schema>): AckStore {
 				completedBy: row.completedBy,
 			});
 		},
-		async awardKarma(userId, delta, reason, date) {
-			await awardKarma(tx, userId, delta, reason, date);
+		async awardKarma(userId, delta, reason, date, taskId) {
+			await awardKarma(tx, userId, delta, reason, date, taskId);
 		},
 		async appendEvent(event) {
 			await appendZeroCompletionEvent(tx, event);
@@ -1119,8 +1247,10 @@ export const mutatorDefinitions = {
 					if (!fallbackRole)
 						throw new Error("escalation fallback is not a member");
 				}
-				const completed =
-					effDone === task.done ? {} : { completedAt: effDone ? now : null };
+				const doneChanged = Boolean(effDone) !== Boolean(task.done);
+				const completed = doneChanged
+					? { completedAt: effDone ? now : null }
+					: {};
 				await tx.mutate.task.update({
 					id: args.id,
 					...(args.title !== undefined ? { title: args.title } : {}),
@@ -1161,7 +1291,9 @@ export const mutatorDefinitions = {
 					task.dueAt ?? null,
 					args.dueAt,
 				);
-				if (effDone !== task.done) {
+				if (doneChanged) {
+					if (effDone) await unlinkTaskKarma(tx, args.id);
+					else await revokeTaskKarma(tx, args.id, now);
 					await appendZeroCompletionEvent(tx, {
 						taskId: args.id,
 						actorUserId: ctx.id,
@@ -1355,6 +1487,7 @@ export const mutatorDefinitions = {
 					karmaForCompletion("task", task.priority ?? 0),
 					"task_complete",
 					localDay(new Date(now), await callerTimeZone(tx, ctx.id)),
+					afterDone ? task.id : undefined,
 				);
 				await appendZeroCompletionEvent(tx, {
 					taskId: args.id,
@@ -1416,42 +1549,26 @@ export const mutatorDefinitions = {
 		log: defineCheckedMutator(
 			z.object({
 				habitId: idArg,
-				date: dateArg,
+				date: habitDateArg,
 				status: z.enum(["done", "skipped"]),
 			}),
 			async ({ tx, ctx, args }) => {
-				let habit = await tx.run(
-					zql.task.where("id", args.habitId).related("list").one(),
-				);
-				if (!habit) throw new Error("habit not found");
-				const list = habit.list as List;
-				await requireWrite(tx, ctx.id, list.workspaceId);
-				await lockZeroTaskWrite(tx, ctx.id, { taskIds: [args.habitId] });
-				habit = await tx.run(
-					zql.task.where("id", args.habitId).related("list").one(),
-				);
-				if (!habit) throw new Error("habit not found");
 				const now = Date.now();
-				const existing = await tx.run(
-					zql.habitLog
-						.where("habitId", args.habitId)
-						.where("date", args.date)
-						.one(),
+				const { habit, existing } = await lockHabitOccurrence(
+					tx,
+					ctx.id,
+					args.habitId,
+					args.date,
+					args.status === "skipped",
 				);
+				validateHabitLog(habit.list?.kind, args.date, now);
 				if (existing?.status === args.status) return;
-				const wasDone = existing?.status === "done";
-				const priorDelta = existing?.karmaDelta ?? 0;
 				const completedAt = args.status === "done" ? now : null;
 				const completedBy = args.status === "done" ? ctx.id : null;
-				// The row's attributed Karma follows the transition: award on entering
-				// done, revoke on leaving it, keep it on an idempotent re-log. Never
-				// recompute from live priority while already done.
-				let karmaDelta = priorDelta;
-				if (args.status === "done" && !wasDone) {
-					karmaDelta = karmaForCompletion("habit", habit.priority ?? 0);
-				} else if (args.status !== "done" && wasDone) {
-					karmaDelta = 0;
-				}
+				const karmaDelta =
+					args.status === "done"
+						? karmaForHabit(args.date, now, habit.priority ?? 0)
+						: 0;
 				if (existing) {
 					await tx.mutate.habitLog.update({
 						id: existing.id,
@@ -1471,23 +1588,21 @@ export const mutatorDefinitions = {
 						completedBy,
 					});
 				}
-				if (args.status === "done" && !wasDone) {
+				if (karmaDelta > 0) {
 					await awardKarma(tx, ctx.id, karmaDelta, "habit_done", args.date);
-				} else if (args.status !== "done" && wasDone && priorDelta > 0) {
-					await awardKarma(tx, ctx.id, -priorDelta, "habit_undo", args.date);
+				} else if (args.status === "skipped" && existing) {
+					await undoHabitKarma(tx, ctx.id, existing);
 				}
-				if (existing?.status !== args.status) {
-					await appendZeroCompletionEvent(tx, {
-						taskId: args.habitId,
-						actorUserId: ctx.id,
-						recordedAt: now,
-						origin: "member_mutation",
-						action: "habit_set",
-						habitDate: args.date,
-						beforeHabitStatus: existing?.status ?? null,
-						afterHabitStatus: args.status,
-					});
-				}
+				await appendZeroCompletionEvent(tx, {
+					taskId: args.habitId,
+					actorUserId: ctx.id,
+					recordedAt: now,
+					origin: "member_mutation",
+					action: "habit_set",
+					habitDate: args.date,
+					beforeHabitStatus: existing?.status ?? null,
+					afterHabitStatus: args.status,
+				});
 			},
 		),
 		// Remove a habit-log occurrence. If it was `done`, append a compensating
@@ -1495,34 +1610,21 @@ export const mutatorDefinitions = {
 		unlog: defineCheckedMutator(
 			z.object({ habitId: idArg, date: dateArg }),
 			async ({ tx, ctx, args }) => {
-				let habit = await tx.run(
-					zql.task.where("id", args.habitId).related("list").one(),
-				);
-				if (!habit) throw new Error("habit not found");
-				const list = habit.list as List;
-				await requireWrite(tx, ctx.id, list.workspaceId);
-				await lockZeroTaskWrite(tx, ctx.id, { taskIds: [args.habitId] });
-				habit = await tx.run(
-					zql.task.where("id", args.habitId).related("list").one(),
-				);
-				if (!habit) throw new Error("habit not found");
-				const existing = await tx.run(
-					zql.habitLog
-						.where("habitId", args.habitId)
-						.where("date", args.date)
-						.one(),
+				const now = Date.now();
+				const { existing } = await lockHabitOccurrence(
+					tx,
+					ctx.id,
+					args.habitId,
+					args.date,
+					true,
 				);
 				if (!existing) return; // no-op
-				// Compensate the EXACT recorded amount, never a live-priority recompute.
-				const recorded = existing.karmaDelta ?? 0;
-				if (recorded > 0) {
-					await awardKarma(tx, ctx.id, -recorded, "habit_undo", args.date);
-				}
 				await tx.mutate.habitLog.delete({ id: existing.id });
+				await undoHabitKarma(tx, ctx.id, existing);
 				await appendZeroCompletionEvent(tx, {
 					taskId: args.habitId,
 					actorUserId: ctx.id,
-					recordedAt: Date.now(),
+					recordedAt: now,
 					origin: "member_mutation",
 					action: "habit_unlog",
 					habitDate: args.date,
@@ -1540,9 +1642,8 @@ export const mutatorDefinitions = {
 		ack: defineCheckedMutator(
 			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
-				const reminder = await tx.run(
-					zql.reminderState.where("id", args.id).one(),
-				);
+				const query = zql.reminderState.where("id", args.id).one();
+				let reminder = await tx.run(query);
 				if (!reminder) throw new Error("reminder not found");
 				if (reminder.recipientUserId !== ctx.id)
 					throw new Error("access denied: not your reminder");
@@ -1550,6 +1651,10 @@ export const mutatorDefinitions = {
 					taskIds: [reminder.taskId],
 					allowViewer: true,
 				});
+				reminder = await tx.run(query);
+				if (!reminder || reminder.recipientUserId !== ctx.id)
+					throw new Error("access denied: not your reminder");
+				if (reminder.status === "acked") return;
 				const now = Date.now();
 				// Completion first, so its outcome lands on the row (the capability
 				// route does the same); a denial throws before anything is written.

@@ -1,6 +1,6 @@
 import { useQuery, useZero } from "@rocicorp/zero/react";
 import { RotateCcw, UsersRound } from "lucide-react";
-import { useId, useMemo, useRef } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -49,6 +49,7 @@ export function HabitCard({
 			(row) => row.id === list.workspaceId && row.kind === "shared",
 		);
 	const { pref } = useUserPref();
+	const [error, setError] = useState<string | null>(null);
 	const today = localDay(new Date(), pref.timezone);
 	const since =
 		task.createdAt == null
@@ -103,19 +104,21 @@ export function HabitCard({
 
 	function log(status: "done" | "skipped") {
 		if (!activation.canWrite) return;
+		setError(null);
 		void runMutation(
 			zero.mutate(
 				mutators.habit.log({ habitId: task.id, date: today, status }),
 			),
-			() => {},
+			setError,
 		);
 	}
 
 	function unlog() {
 		if (!activation.canWrite) return;
+		setError(null);
 		void runMutation(
 			zero.mutate(mutators.habit.unlog({ habitId: task.id, date: today })),
-			() => {},
+			setError,
 		);
 	}
 
@@ -260,6 +263,11 @@ export function HabitCard({
 				<ReminderChip task={task} />
 			</div>
 			<div className="col-span-2 col-start-2 min-w-0">
+				{error && (
+					<p role="alert" className="text-sm text-destructive">
+						{error}
+					</p>
+				)}
 				{streak ? (
 					streak.projectionStatus === "complete" ? (
 						<HabitTracker streak={streak} today={today} />

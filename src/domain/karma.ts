@@ -4,6 +4,8 @@ export const KARMA_POINTS = {
 	priorityBonus: [0, 1, 2, 4], // indexed by priority 0..3 (none/low/med/high)
 } as const;
 
+const HABIT_KARMA_WINDOW_DAYS = 30;
+
 // Cumulative points required to REACH each level; index 0 => level 1 (0 points).
 // Ten Todoist-inspired but independent tiers, monotonically increasing so an
 // average day of a few completions steps a new user up quickly, then widens.
@@ -59,6 +61,15 @@ const parseYMD = (s: string): Date => {
 
 const addDaysYMD = (s: string, n: number): string =>
 	toYMD(new Date(parseYMD(s).getTime() + n * 86_400_000));
+
+export function karmaForHabit(
+	date: string,
+	now: number,
+	priority: number,
+): number {
+	const earliest = addDaysYMD(toYMD(new Date(now)), -HABIT_KARMA_WINDOW_DAYS);
+	return date < earliest ? 0 : karmaForCompletion("habit", priority);
+}
 
 export function evaluateGoals(
 	events: KarmaEvent[],

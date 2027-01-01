@@ -4,9 +4,14 @@ import { mutators } from "./mutators.ts";
 import type { Schema } from "./schema.gen.ts";
 
 function transaction(existing: unknown = undefined, role = "member") {
-	const habit = { id: "habit", priority: 0, list: { workspaceId: "space" } };
+	const habit = {
+		id: "habit",
+		priority: 0,
+		list: { workspaceId: "space", kind: "habits" },
+	};
 	const insert = vi.fn();
 	const update = vi.fn();
+	const remove = vi.fn();
 	const award = vi.fn();
 	// Only the transaction adapter is stubbed; the real mutator, validation,
 	// optimistic authorization, and Karma calculation run here.
@@ -20,15 +25,19 @@ function transaction(existing: unknown = undefined, role = "member") {
 			.mockResolvedValueOnce(existing)
 			.mockResolvedValue(undefined),
 		mutate: {
-			habitLog: { insert, update },
+			habitLog: { insert, update, delete: remove },
 			karma: { insert: award },
 			karmaEvent: { insert: vi.fn() },
 		},
 	} as unknown as Transaction<Schema>;
-	return { tx, insert, update, award };
+	return { tx, insert, update, remove, award };
 }
 
-const args = { habitId: "habit", date: "2026-11-05", status: "done" as const };
+const args = {
+	habitId: "habit",
+	date: new Date().toISOString().slice(0, 10),
+	status: "done" as const,
+};
 
 describe("optimistic habit attribution", () => {
 	test("attributes a new completion to context, ignoring a supplied actor", async () => {
@@ -59,6 +68,20 @@ describe("optimistic habit attribution", () => {
 		expect(award).not.toHaveBeenCalled();
 	});
 
+	test("an old occurrence is logged without an optimistic award", async () => {
+		const { tx, insert, award } = transaction();
+		await mutators.habit.log.fn({
+			tx,
+			ctx: { id: "alice" },
+			args: { ...args, date: "2020-01-01" },
+		});
+		expect(insert).toHaveBeenCalledWith(
+			expect.objectContaining({ status: "done", karmaDelta: 0 }),
+		);
+		expect(award).not.toHaveBeenCalled();
+		expect(tx.mutate.karmaEvent.insert).not.toHaveBeenCalled();
+	});
+
 	test("skipping clears completion attribution", async () => {
 		const { tx, update } = transaction({
 			id: "log",
@@ -78,6 +101,43 @@ describe("optimistic habit attribution", () => {
 				karmaDelta: 0,
 			}),
 		);
+	});
+
+	test.each([
+		"unlog",
+		"skipped",
+	] as const)("optimistic %s leaves another member's score alone", async (operation) => {
+		const { tx, update, remove } = transaction({
+			id: "log",
+			status: "done",
+			date: args.date,
+			completedBy: "bob",
+			karmaDelta: 3,
+		});
+		const viewerKarma = { userId: "alice", points: 15 };
+		const updateKarma = vi.fn();
+		vi.mocked(tx.run).mockResolvedValue(viewerKarma);
+		tx.mutate.karma.update = updateKarma;
+		const ctx = { id: "alice" };
+		if (operation === "unlog") {
+			await mutators.habit.unlog.fn({
+				tx,
+				ctx,
+				args: { habitId: args.habitId, date: args.date },
+			});
+			expect(remove).toHaveBeenCalledWith({ id: "log" });
+		} else {
+			await mutators.habit.log.fn({
+				tx,
+				ctx,
+				args: { ...args, status: "skipped" },
+			});
+			expect(update).toHaveBeenCalledWith(
+				expect.objectContaining({ id: "log", status: "skipped" }),
+			);
+		}
+		expect(updateKarma).not.toHaveBeenCalled();
+		expect(tx.mutate.karmaEvent.insert).not.toHaveBeenCalled();
 	});
 
 	test("a viewer cannot write attribution", async () => {
