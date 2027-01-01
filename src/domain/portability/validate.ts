@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "../content-limits.ts";
 import { panelsSchema } from "../dashboard.ts";
 import { isAutoLockMinutes } from "../e2e/auto-lock.ts";
 import { MAX_REPEAT_EVERY_MIN, MAX_REPEATS_CAP } from "../escalation-policy.ts";
@@ -181,11 +182,24 @@ const strictPanels = exactDomain(panelsSchema).refine((value) => {
 const preferences = z.strictObject({
 	id,
 	keymap: z
-		.record(string.max(64), z.array(z.array(string.max(24)).max(4)).max(4))
-		.refine((value) => Object.keys(value).length <= 100),
+		.record(
+			string.max(CONTENT_LIMITS.keymapAction),
+			z
+				.array(
+					z
+						.array(string.max(CONTENT_LIMITS.keymapKey))
+						.max(CONTENT_LIMITS.keymapSequence),
+				)
+				.max(CONTENT_LIMITS.keymapBindings),
+		)
+		.refine(
+			(value) => Object.keys(value).length <= CONTENT_LIMITS.keymapEntries,
+		),
 	keymapProfile: z.enum(["default", "vim"]),
-	homeViewRef: string.max(200).nullable(),
-	pinnedViews: z.array(string.max(64)).max(200),
+	homeViewRef: string.max(CONTENT_LIMITS.homeViewRef).nullable(),
+	pinnedViews: z
+		.array(string.max(CONTENT_LIMITS.viewRef))
+		.max(CONTENT_LIMITS.pinnedViews),
 	karmaGoals: z
 		.strictObject({
 			daily: nonnegative.max(1000),
@@ -204,7 +218,7 @@ const preferences = z.strictObject({
 			autoCycle: z.boolean(),
 		})
 		.nullable(),
-	timezone: string.max(100).refine((value) => {
+	timezone: string.max(CONTENT_LIMITS.timezone).refine((value) => {
 		try {
 			new Intl.DateTimeFormat("en", { timeZone: value });
 			return true;
@@ -220,7 +234,7 @@ const preferences = z.strictObject({
 		.strictObject({
 			repeatEveryMin,
 			maxRepeats,
-			fallbackUserId: string.max(200).nullable(),
+			fallbackUserId: string.max(CONTENT_LIMITS.fallbackUserId).nullable(),
 		})
 		.nullable(),
 	locale: z.enum(LOCALES).nullable(),

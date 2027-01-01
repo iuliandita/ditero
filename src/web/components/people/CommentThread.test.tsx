@@ -5,13 +5,18 @@ import {
 	type ReactNode,
 } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { CONTENT_LIMITS } from "../../../domain/content-limits.ts";
+import {
+	ContentLimitError,
+	MutatorError,
+} from "../../../domain/mutator-error.ts";
 import type { Task } from "../../../zero/schema.gen.ts";
 import { CommentThread } from "./CommentThread.tsx";
 
 const fixture = vi.hoisted(() => ({
 	cursor: 0,
-	queryCursor: 0,
 	memberships: [] as unknown[],
+	layoutEffects: [] as (() => unknown)[],
 	slots: [] as unknown[],
 	runtime: {} as {
 		fetcher?: typeof fetch;
@@ -22,6 +27,15 @@ const fixture = vi.hoisted(() => ({
 	upload: vi.fn(),
 	reportUploadFailure: vi.fn(),
 	runWithFiles: vi.fn(),
+	commentsReady: true,
+	connection: { name: "connected" },
+	connectionListeners: new Set<(state: { name: string }) => void>(),
+	comments: [] as {
+		id: string;
+		taskId: string;
+		authorId: string;
+		body: string;
+	}[],
 }));
 
 // Drive the component's event handlers without adding a DOM test dependency.
@@ -45,21 +59,48 @@ vi.mock("react", async (importOriginal) => ({
 		return fixture.slots[index];
 	},
 	useMemo: (factory: () => unknown) => factory(),
+	useCallback: (callback: unknown) => callback,
 	useId: () => "composer-status",
-	useLayoutEffect: () => {},
+	useLayoutEffect: (effect: () => unknown) => {
+		fixture.layoutEffects.push(effect);
+	},
 }));
 vi.mock("@rocicorp/zero/react", () => ({
-	useZero: () => ({ userID: "user-1", mutate: fixture.mutate }),
-	useQuery: () => [
-		fixture.queryCursor++ === 1 ? fixture.memberships : [],
-		{ type: "complete" },
+	useZero: () => ({
+		userID: "user-1",
+		mutate: fixture.mutate,
+		connection: {
+			state: {
+				get current() {
+					return fixture.connection;
+				},
+				subscribe(listener: (state: { name: string }) => void) {
+					fixture.connectionListeners.add(listener);
+					return () => fixture.connectionListeners.delete(listener);
+				},
+			},
+		},
+	}),
+	useQuery: (table: string) => [
+		table === "comments"
+			? fixture.comments
+			: table === "memberships"
+				? fixture.memberships
+				: [],
+		{ type: fixture.commentsReady ? "complete" : "unknown" },
 	],
 }));
 vi.mock("../../../zero/queries.ts", () => ({
-	queries: new Proxy({}, { get: () => ({ mine: () => ({}) }) }),
+	queries: new Proxy({}, { get: (_target, table) => ({ mine: () => table }) }),
 }));
 vi.mock("../../../zero/mutators.ts", () => ({
-	mutators: { comment: { add: (input: unknown) => input } },
+	mutators: {
+		comment: {
+			add: (input: unknown) => input,
+			confirmAttachmentParent: (input: unknown) => input,
+			edit: (input: unknown) => input,
+		},
+	},
 }));
 vi.mock("../../../paraglide/messages.js", () => ({
 	m: new Proxy({}, { get: (_target, key) => () => String(key) }),
@@ -100,9 +141,11 @@ function wrapper(taskId = "task-1") {
 
 function render() {
 	fixture.cursor = 0;
-	fixture.queryCursor = 0;
 	const element = wrapper();
-	return (element.type as typeof CommentThread)(element.props);
+	fixture.layoutEffects = [];
+	const tree = (element.type as typeof CommentThread)(element.props);
+	for (const effect of fixture.layoutEffects) effect();
+	return tree;
 }
 
 function find(
@@ -119,11 +162,7 @@ function find(
 		}
 		if (!isValidElement<Record<string, unknown>>(node)) return;
 		if (match(node.props, node.type)) return node.props;
-		const children = node.props.children;
-		for (const child of Array.isArray(children) ? children : [children]) {
-			const found = visit(child as ReactNode);
-			if (found) return found;
-		}
+		return visit(node.props.children as ReactNode);
 	}
 	const found = visit(node);
 	if (!found) throw new Error("Component control not found");
@@ -137,11 +176,8 @@ function selectFile() {
 	]);
 }
 
-async function send() {
-	const button = find(
-		render(),
-		(props) => props["data-testid"] === "comment-submit",
-	);
+async function send(testId = "comment-submit") {
+	const button = find(render(), (props) => props["data-testid"] === testId);
 	expect(button.disabled).toBe(false);
 	(button.onClick as () => void)();
 	await fixture.runWithFiles.mock.results.at(-1)?.value;
@@ -151,6 +187,10 @@ beforeEach(() => {
 	fixture.cursor = 0;
 	fixture.slots = [];
 	fixture.memberships = [];
+	fixture.comments = [];
+	fixture.commentsReady = true;
+	fixture.connection = { name: "connected" };
+	fixture.connectionListeners.clear();
 	fixture.runtime = {};
 	fixture.mutate.mockReset().mockImplementation(() => ({
 		client: Promise.resolve({ type: "success" }),
@@ -224,7 +264,11 @@ test("retry keeps the native attachment transport and reuses the created comment
 	const pending = find(render(), (_props, type) => type === "pending-file");
 	expect(pending.error).toBe("attachment_error_upload_failed");
 	await send();
-	expect(fixture.mutate).toHaveBeenCalledOnce();
+	expect(fixture.mutate).toHaveBeenCalledTimes(2);
+	expect(fixture.mutate.mock.calls[1]?.[0]).toEqual({
+		id: fixture.mutate.mock.calls[0]?.[0].id,
+		taskId: "task-1",
+	});
 	expect(fixture.upload).toHaveBeenCalledTimes(2);
 	for (const [input, options] of fixture.upload.mock.calls) {
 		expect(input.parentId).toBe(fixture.mutate.mock.calls[0]?.[0].id);
@@ -605,4 +649,311 @@ test("a handle and email lookup for the same person queue one invite", async () 
 		expect(control("comment-submit")["aria-busy"]).toBe(false),
 	);
 	expect(fetcher).toHaveBeenCalledTimes(2);
+});
+
+const rejectedLimit = () => ({
+	client: Promise.resolve({
+		type: "error",
+		error: {
+			type: "app",
+			message: new ContentLimitError("characters", CONTENT_LIMITS.comment)
+				.message,
+		},
+	}),
+});
+
+test("the composer preserves a refused draft and reports the limit", async () => {
+	fixture.mutate.mockImplementationOnce(rejectedLimit);
+	type("A draft the mutator refuses");
+	await send();
+	await vi.waitFor(() => expect(alertText()).toBe("mutator_limit_characters"));
+	const input = find(
+		render(),
+		(props) => props["data-testid"] === "comment-input",
+	);
+	expect(input.value).toBe("A draft the mutator refuses");
+});
+
+test("a refused edit stays open with the typed text and the limit", async () => {
+	fixture.comments = [
+		{ id: "old", taskId: "task-1", authorId: "user-1", body: "Stored" },
+	];
+	fixture.mutate.mockImplementationOnce(rejectedLimit);
+	const edit = find(
+		render(),
+		(props) => props["data-testid"] === "comment-edit",
+	);
+	(edit.onClick as () => void)();
+	const editField = () =>
+		find(
+			render(),
+			(props, type) =>
+				type === "textarea" && props["aria-label"] === "comment_edit_label",
+		);
+	(editField().onChange as (event: unknown) => void)({
+		target: { value: "A refused edit" },
+	});
+	const save = find(render(), (props) => props.children === "comment_save");
+	await (save.onClick as () => Promise<void>)();
+	expect(editField().value).toBe("A refused edit");
+	expect(alertText()).toBe("mutator_limit_characters");
+});
+
+function queueComment() {
+	fixture.mutate.mockImplementationOnce((input) => {
+		fixture.comments = [{ ...input, authorId: "user-1" }];
+		return disconnectedComment();
+	});
+}
+
+function disconnectedComment() {
+	return {
+		client: Promise.resolve({ type: "success" }),
+		server: Promise.resolve({
+			type: "error",
+			error: { type: "zero", message: "Disconnected" },
+		}),
+	};
+}
+
+test("an optimistic comment cannot trigger an upload while still offline", async () => {
+	queueComment();
+	selectFile();
+	type("Queued text");
+	await send();
+	expect(alertText()).toBe("comment_attachments_waiting_for_sync");
+	expect(fixture.upload).not.toHaveBeenCalled();
+
+	fixture.mutate.mockImplementationOnce(disconnectedComment);
+	await send();
+	expect(fixture.upload).not.toHaveBeenCalled();
+	expect(alertText()).toBe("comment_attachments_waiting_for_sync");
+});
+
+test("a confirmed attachment retry accepts an edited comment and keeps an oversized new draft", async () => {
+	queueComment();
+	selectFile();
+	type("Queued text");
+	await send();
+	const [original] = fixture.comments;
+	if (!original) throw new Error("Missing optimistic comment");
+	fixture.comments = [{ ...original, body: "Edited on another device" }];
+
+	const longDraft = "x".repeat(CONTENT_LIMITS.comment + 1);
+	type(longDraft);
+	await send("comment-retry-files");
+	expect(fixture.mutate).toHaveBeenLastCalledWith({
+		id: original.id,
+		taskId: original.taskId,
+	});
+	expect(fixture.upload.mock.calls[0]?.[0].parentId).toBe(original.id);
+	expect(
+		find(render(), (props) => props["data-testid"] === "comment-input").value,
+	).toBe(longDraft);
+});
+
+test.each([
+	"rollback",
+	"server response",
+])("a queued comment refused on reconnect returns to the composer after %s", async (signal) => {
+	queueComment();
+	selectFile();
+	type("Queued text");
+	await send();
+	const [original] = fixture.comments;
+	if (!original) throw new Error("Missing optimistic comment");
+	render();
+	if (signal === "server response") {
+		fixture.mutate.mockReturnValueOnce({
+			client: Promise.resolve({ type: "success" }),
+			server: Promise.resolve({
+				type: "error",
+				error: {
+					type: "app",
+					message: new MutatorError(
+						"comment_parent_missing",
+						"comment not found",
+					).message,
+				},
+			}),
+		});
+		await send();
+	}
+	fixture.comments = [];
+	render();
+	expect(
+		find(render(), (props) => props["data-testid"] === "comment-input").value,
+	).toBe("Queued text");
+	expect(fixture.upload).not.toHaveBeenCalled();
+	await send();
+	expect(fixture.mutate).toHaveBeenLastCalledWith({
+		taskId: original.taskId,
+		id: expect.not.stringMatching(original.id),
+		body: "Queued text",
+	});
+	expect(fixture.upload.mock.calls[0]?.[0].parentId).not.toBe(original.id);
+});
+
+test("an upload can start a new comment after its confirmed parent is deleted", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	fixture.upload.mockRejectedValueOnce(new Error("Upload failed"));
+	fixture.mutate.mockImplementationOnce((input) => {
+		fixture.comments = [{ ...input, authorId: "user-1" }];
+		return {
+			client: Promise.resolve({ type: "success" }),
+			server: Promise.resolve({ type: "success" }),
+		};
+	});
+	selectFile();
+	type("Original");
+	await send();
+	const [original] = fixture.comments;
+	if (!original) throw new Error("Missing optimistic comment");
+	render();
+	fixture.comments = [];
+	render();
+	type("A new comment");
+	await send();
+	expect(fixture.mutate).toHaveBeenLastCalledWith(
+		expect.objectContaining({ body: "A new comment" }),
+	);
+	expect(fixture.upload.mock.calls[1]?.[0].parentId).not.toBe(original.id);
+});
+
+function setConnection(name: string) {
+	fixture.connection = { name };
+	for (const notify of fixture.connectionListeners) notify(fixture.connection);
+}
+
+function addOptimisticComment(server: Promise<unknown>) {
+	fixture.mutate.mockImplementationOnce((input) => {
+		fixture.comments = [{ ...input, authorId: "user-1" }];
+		return { client: Promise.resolve({ type: "success" }), server };
+	});
+}
+
+const composerField = () =>
+	find(render(), (props) => props["data-testid"] === "comment-input");
+
+test.each([
+	false,
+	true,
+])("a file comment releases the composer with no server response (connected at send: %s)", async (connected) => {
+	if (!connected) setConnection("connecting");
+	addOptimisticComment(new Promise(() => {}));
+	selectFile();
+	type("Queued with file");
+	const sending = send();
+	if (connected) {
+		await vi.waitFor(() => expect(fixture.connectionListeners.size).toBe(1));
+		setConnection("connecting");
+	}
+	await sending;
+	expect(composerField()).toMatchObject({ disabled: false, value: "" });
+	expect(fixture.comments.map((comment) => comment.body)).toEqual([
+		"Queued with file",
+	]);
+	const file = find(render(), (_props, type) => type === "pending-file");
+	expect(file.onCancel).toBeTypeOf("function");
+	expect(fixture.upload).not.toHaveBeenCalled();
+	expect(fixture.connectionListeners.size).toBe(0);
+	expect(alertText()).toBe("comment_attachments_waiting_for_sync");
+});
+
+test("a queued file comment still offers to invite the people it mentions", async () => {
+	setupMentionConnection();
+	vi.stubGlobal(
+		"fetch",
+		vi.fn<typeof fetch>().mockImplementation(async () => Response.json([])),
+	);
+	setConnection("connecting");
+	addOptimisticComment(new Promise(() => {}));
+	selectFile();
+	type("Ask @guest@example.test");
+	await send();
+	await vi.waitFor(() =>
+		find(
+			render(),
+			(props) => props["data-testid"] === "mention-invite-confirm",
+		),
+	);
+});
+
+test("deleting a queued comment after its acknowledgement does not restore its body", async () => {
+	setConnection("connecting");
+	let acknowledge!: (result: unknown) => void;
+	addOptimisticComment(
+		new Promise((resolve) => {
+			acknowledge = resolve;
+		}),
+	);
+	selectFile();
+	type("Queued with file");
+	await send();
+	render();
+	setConnection("connected");
+	acknowledge({ type: "success" });
+	await Promise.resolve();
+	await Promise.resolve();
+	fixture.comments = [];
+	render();
+	expect(composerField().value).toBe("");
+
+	type("A new comment");
+	await send();
+	expect(fixture.mutate).toHaveBeenLastCalledWith(
+		expect.objectContaining({ body: "A new comment" }),
+	);
+});
+
+test("incomplete comment results do not detach a file from its queued parent", async () => {
+	queueComment();
+	selectFile();
+	type("Queued with file");
+	await send();
+	render();
+	const original = fixture.comments;
+	fixture.commentsReady = false;
+	fixture.comments = [];
+	render();
+	expect(composerField().value).toBe("");
+
+	fixture.commentsReady = true;
+	fixture.comments = original;
+	await send();
+	expect(fixture.mutate).toHaveBeenLastCalledWith({
+		id: original[0]?.id,
+		taskId: original[0]?.taskId,
+	});
+	expect(fixture.upload.mock.calls[0]?.[0].parentId).toBe(original[0]?.id);
+});
+
+test("new text sends once while an earlier file waits for sync", async () => {
+	setConnection("connecting");
+	addOptimisticComment(new Promise(() => {}));
+	selectFile();
+	type("First");
+	await send();
+	const first = fixture.comments[0];
+	if (!first) throw new Error("Missing first optimistic comment");
+	const keyChecks = fixture.runWithFiles.mock.calls.length;
+
+	fixture.mutate.mockImplementationOnce((input) => {
+		fixture.comments = [...fixture.comments, { ...input, authorId: "user-1" }];
+		return disconnectedComment();
+	});
+	type("Second");
+	await send();
+	await vi.waitFor(() => expect(composerField().value).toBe(""));
+	expect(fixture.comments.map((comment) => comment.body)).toEqual([
+		"First",
+		"Second",
+	]);
+	expect(fixture.mutate).toHaveBeenCalledTimes(2);
+	expect(fixture.runWithFiles).toHaveBeenCalledTimes(keyChecks);
+	expect(fixture.upload).not.toHaveBeenCalled();
+
+	setConnection("connected");
+	await send();
+	expect(fixture.upload.mock.calls[0]?.[0].parentId).toBe(first.id);
 });

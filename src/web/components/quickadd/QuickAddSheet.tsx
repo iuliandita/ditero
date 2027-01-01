@@ -20,6 +20,7 @@ import {
 	normalizeListName,
 	parseQuickAdd,
 	type QuickAddToken,
+	quickAddLabels,
 } from "../../../domain/quick-add.ts";
 import { randomId } from "../../../domain/random-id.ts";
 import { keyBetween } from "../../../domain/sort-key.ts";
@@ -39,6 +40,7 @@ import { isolated } from "../../lib/bidi.tsx";
 import { addCopyFor } from "../../lib/kind-copy.ts";
 import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
 import { useNativeAccount } from "../../lib/native-account.tsx";
+import { runMutation } from "../../lib/run-mutation.ts";
 import { useIsDesktop } from "../../lib/use-media-query.ts";
 import { cn } from "../../lib/utils.ts";
 import { SyntaxHint } from "./SyntaxHint.tsx";
@@ -300,6 +302,9 @@ export function QuickAddSheet({
 		setBusy(true);
 		setError(null);
 		try {
+			const labelsToAttach = quickAddLabels(parse.labels);
+			const run = (mutation: Parameters<typeof runMutation>[0]) =>
+				runMutation(mutation, setError, m.quickadd_failed);
 			const id = randomId();
 			const openKeys = tasks.filter(
 				(x) => x.listId === targetList.id && x.parentId == null && !x.done,
@@ -308,44 +313,55 @@ export function QuickAddSheet({
 				(max, x) => (max == null || x.sortKey > max ? x.sortKey : max),
 				null,
 			);
-			await zero.mutate(
-				mutators.task.create({
-					id,
-					listId: targetList.id,
-					title: t,
-					sortKey: keyBetween(last, null),
-					dueAt: (due ?? parse.dueAt)?.getTime() ?? null,
-					dueAllDay: due ? true : parse.dueAllDay,
-					priority: parse.priority,
-				}),
-			).client;
-
-			if (parse.labels.length > 0) {
-				const labelIds: string[] = [];
-				const seen = new Set<string>();
-				for (const name of parse.labels) {
-					const lower = name.toLowerCase();
-					if (seen.has(lower)) continue;
-					seen.add(lower);
-					const existing = wsLabels.find((l) => l.name.toLowerCase() === lower);
-					if (existing) labelIds.push(existing.id);
-					else {
-						const lid = randomId();
-						await zero.mutate(
-							mutators.label.create({ id: lid, workspaceId: targetWs, name }),
-						).client;
-						labelIds.push(lid);
-					}
-				}
-				await zero.mutate(mutators.taskLabel.set({ taskId: id, labelIds }))
-					.client;
-			}
-			setAdded({ list: targetName, id: randomId() });
+			if (
+				!(await run(
+					zero.mutate(
+						mutators.task.create({
+							id,
+							listId: targetList.id,
+							title: t,
+							sortKey: keyBetween(last, null),
+							dueAt: (due ?? parse.dueAt)?.getTime() ?? null,
+							dueAllDay: due ? true : parse.dueAllDay,
+							priority: parse.priority,
+						}),
+					),
+				))
+			)
+				return;
 			setSelectedId(null);
 			setDue(null);
 			setPickerOpen(false);
 			// Serial entry: clear and keep the sheet open (Enter = add another).
 			setRaw("");
+
+			const labelIds: string[] = [];
+			for (const name of labelsToAttach) {
+				const existing = wsLabels.find(
+					(l) => l.name.toLowerCase() === name.toLowerCase(),
+				);
+				if (existing) labelIds.push(existing.id);
+				else {
+					const lid = randomId();
+					if (
+						!(await run(
+							zero.mutate(
+								mutators.label.create({ id: lid, workspaceId: targetWs, name }),
+							),
+						))
+					)
+						return;
+					labelIds.push(lid);
+				}
+			}
+			if (
+				labelIds.length > 0 &&
+				!(await run(
+					zero.mutate(mutators.taskLabel.set({ taskId: id, labelIds })),
+				))
+			)
+				return;
+			setAdded({ list: targetName, id: randomId() });
 			inputRef.current?.focus();
 		} catch (e) {
 			setError(mutationErrorMessage(e, m.quickadd_failed));

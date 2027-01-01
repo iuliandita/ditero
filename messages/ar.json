@@ -477,6 +477,7 @@
 	"quickadd_failed": "تعذّرت إضافة المهمة.",
 	"quickadd_chip_remove": "إزالة {token}",
 	"list_add_chip_keep": "إبقاء {token} كنص",
+	"list_add_refused": "تعذّرت إضافة هذا العنصر.",
 	"group_assigned_to_me": "المسندة إليّ",
 	"group_unassigned": "غير مسندة",
 	"group_unknown_user": "شخص ما",
@@ -612,6 +613,20 @@
 	"subtasks_collapse": "طيّ المهام الفرعية",
 	"task_detail_title": "تفاصيل المهمة",
 	"task_detail_title_field": "عنوان المهمة",
+	"task_unsaved_drafts": "مسودات مهام غير محفوظة",
+	"task_drafts_sign_out_warning": "إذا سجّلت الخروج، ستفقد مسودات المهام غير المحفوظة.",
+	"task_drafts_leave_warning": "إذا تابعت، ستفقد مسودات المهام غير المحفوظة.",
+	"task_title_required": "أدخل عنوانًا للمهمة.",
+	"task_title_discard_draft": "تجاهل مسودة العنوان",
+	"task_title_unsaved": "لديك عنوان غير محفوظ.",
+	"task_title_conflict": "تغيّر العنوان المحفوظ أثناء تعديله.",
+	"task_title_replace": "استبدال العنوان المحفوظ",
+	"task_title_saved": "العنوان المحفوظ",
+	"task_notes_discard_draft": "تجاهل مسودة الملاحظات",
+	"task_notes_unsaved": "لديك ملاحظات غير محفوظة.",
+	"task_notes_conflict": "تغيّرت الملاحظات المحفوظة أثناء تعديلك لها.",
+	"task_notes_replace": "استبدال الملاحظات المحفوظة",
+	"task_notes_saved": "الملاحظات المحفوظة",
 	"task_field_notes": "ملاحظات",
 	"task_field_due": "الاستحقاق",
 	"task_field_priority": "الأولوية",
@@ -1552,6 +1567,8 @@
 	"comment_edit_label": "تعديل التعليق",
 	"comment_delete_action": "حذف التعليق",
 	"comment_save": "حفظ",
+	"comment_attachments_waiting_for_sync": "تعليقك في قائمة الانتظار. أعد الاتصال واضغط على إرسال لرفع الملفات.",
+	"comment_retry_file_upload": "أعد محاولة رفع الملفات",
 	"comment_cancel": "إلغاء",
 	"comment_input_label": "أضف تعليقًا",
 	"comment_send_action": "إرسال التعليق",
@@ -1702,6 +1719,65 @@
 	],
 	"mutator_error_denied": "ليس لديك إذن للقيام بذلك.",
 	"mutator_error_label_name_taken": "توجد بالفعل علامة بهذا الاسم.",
+	"template_list_title_limit": "عنوان القائمة طويل جدًا. {limit}",
+	"template_list_rows_limit": "يحتوي قالب القائمة هذا على عدد كبير جدًا من المهام والمهام الفرعية. {limit}",
+	"template_task_subtasks_limit": "تحتوي المهمة «{task}» على عدد كبير جدًا من المهام الفرعية. {limit}",
+	"template_task_title_limit": "عنوان المهمة «{task}» طويل جدًا. {limit}",
+	"template_task_content_limit": "محتوى المهمة «{task}» طويل جدًا. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=zero": "الحد الأقصى لعدد الأحرف هو {countNum}.",
+				"plural=one": "الحد الأقصى حرف واحد ({countNum}).",
+				"plural=two": "الحد الأقصى حرفان ({countNum}).",
+				"plural=few": "الحد الأقصى {countNum} أحرف.",
+				"plural=many": "الحد الأقصى {countNum} حرفًا.",
+				"plural=other": "الحد الأقصى لعدد الأحرف هو {countNum}."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=zero": "الحد الأقصى لعدد العناصر هو {countNum}.",
+				"plural=one": "الحد الأقصى عنصر واحد ({countNum}).",
+				"plural=two": "الحد الأقصى عنصران ({countNum}).",
+				"plural=few": "الحد الأقصى {countNum} عناصر.",
+				"plural=many": "الحد الأقصى {countNum} عنصرًا.",
+				"plural=other": "الحد الأقصى لعدد العناصر هو {countNum}."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=zero": "الحد الأقصى لحجم التغيير هو {countNum} بايت. قلّل المحتوى وحاول مجددًا.",
+				"plural=one": "الحد الأقصى بايت واحد ({countNum}). قلّل المحتوى وحاول مجددًا.",
+				"plural=two": "الحد الأقصى بايتان ({countNum}). قلّل المحتوى وحاول مجددًا.",
+				"plural=few": "الحد الأقصى {countNum} بايتات. قلّل المحتوى وحاول مجددًا.",
+				"plural=many": "الحد الأقصى {countNum} بايتًا. قلّل المحتوى وحاول مجددًا.",
+				"plural=other": "الحد الأقصى لحجم التغيير هو {countNum} بايت. قلّل المحتوى وحاول مجددًا."
+			}
+		}
+	],
 	"modal_close_label": "إغلاق",
 	"action_close": "إغلاق",
 	"action_undo": "تراجع",

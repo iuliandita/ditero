@@ -33,6 +33,7 @@ import {
 import { taskWorkflow } from "../cli/task-workflow.ts";
 import { webhookWorkflow } from "../cli/webhook-workflow.ts";
 import { clientBuild } from "../clients/build-info.ts";
+import { CONTENT_LIMITS } from "../domain/content-limits.ts";
 import { PUBLIC_API_ID, PUBLIC_API_PAGE_SIZE } from "../domain/public-api.ts";
 import {
 	type ApiCommentOperation,
@@ -1103,8 +1104,7 @@ export function createDiteroMcp(
 	const updateTaskCommentTool = server.registerTool(
 		"update_task_comment",
 		{
-			description:
-				"Edit the observed native author's comment with original workspace/list, expectedState, exact untrimmed body and caller UUID. One PATCH within 64 KiB, no character cap, mention event, hidden reads or retries. Current original-workspace author/write authority required including replay. Imported comments cannot be edited. Immutable acknowledgment survives deletion/recreation; retry identical IDs/body/key after uncertainty.",
+			description: `Edit the observed native author's comment with original workspace/list, expectedState, exact untrimmed body and caller UUID. One PATCH with a ${CONTENT_LIMITS.comment}-character body limit and a 64 KiB JSON limit, without mention events, hidden reads or retries. Current original-workspace author/write authority required including replay. Imported comments cannot be edited. Immutable acknowledgment survives deletion/recreation; retry identical IDs/body/key after uncertainty.`,
 			inputSchema: guardedCommentInput(
 				z
 					.object({

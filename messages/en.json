@@ -465,6 +465,7 @@
 	"quickadd_failed": "Could not add the task.",
 	"quickadd_chip_remove": "Remove {token}",
 	"list_add_chip_keep": "Keep {token} as text",
+	"list_add_refused": "Couldn’t add this item.",
 	"group_assigned_to_me": "Assigned to me",
 	"group_unassigned": "Unassigned",
 	"group_unknown_user": "Someone",
@@ -596,6 +597,20 @@
 	"subtasks_collapse": "Collapse subtasks",
 	"task_detail_title": "Task details",
 	"task_detail_title_field": "Task title",
+	"task_unsaved_drafts": "Unsaved task drafts",
+	"task_drafts_sign_out_warning": "Signing out will discard your unsaved task drafts.",
+	"task_drafts_leave_warning": "Continuing will discard your unsaved task drafts.",
+	"task_title_required": "Enter a task title.",
+	"task_title_discard_draft": "Discard title draft",
+	"task_title_unsaved": "You have an unsaved title.",
+	"task_title_conflict": "The saved title changed while you were editing.",
+	"task_title_replace": "Replace saved title",
+	"task_title_saved": "Saved title",
+	"task_notes_discard_draft": "Discard notes draft",
+	"task_notes_unsaved": "You have unsaved notes.",
+	"task_notes_conflict": "Saved notes changed while you were editing.",
+	"task_notes_replace": "Replace saved notes",
+	"task_notes_saved": "Saved notes",
 	"task_field_notes": "Notes",
 	"task_field_due": "Due",
 	"task_field_priority": "Priority",
@@ -1444,6 +1459,8 @@
 	"comment_edit_label": "Edit comment",
 	"comment_delete_action": "Delete comment",
 	"comment_save": "Save",
+	"comment_attachments_waiting_for_sync": "Your comment is queued. Reconnect and press Send to upload the files.",
+	"comment_retry_file_upload": "Retry file upload",
 	"comment_cancel": "Cancel",
 	"comment_input_label": "Add a comment",
 	"comment_send_action": "Send comment",
@@ -1586,6 +1603,53 @@
 	],
 	"mutator_error_denied": "You do not have permission to do that.",
 	"mutator_error_label_name_taken": "A label with that name already exists.",
+	"template_list_title_limit": "The list title is too long. {limit}",
+	"template_list_rows_limit": "This list template contains too many tasks and subtasks. {limit}",
+	"template_task_subtasks_limit": "The task “{task}” has too many subtasks. {limit}",
+	"template_task_title_limit": "The title of “{task}” is too long. {limit}",
+	"template_task_content_limit": "The content of “{task}” is too long. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Use at most {countNum} character.",
+				"plural=other": "Use at most {countNum} characters."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Choose at most {countNum} item.",
+				"plural=other": "Choose at most {countNum} items."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "This change can use at most {countNum} byte. Reduce the amount of content and try again.",
+				"plural=other": "This change can use at most {countNum} bytes. Reduce the amount of content and try again."
+			}
+		}
+	],
 	"modal_close_label": "Close",
 	"action_close": "Close",
 	"action_undo": "Undo",

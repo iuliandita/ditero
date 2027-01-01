@@ -5,6 +5,10 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool, PoolClient } from "pg";
 import * as tables from "../../db/schema.ts";
 import {
+	CONTENT_LIMITS,
+	exceedsContentLength,
+} from "../../domain/content-limits.ts";
+import {
 	parseMentionEmails,
 	parseMentions,
 	personMatchesHandle,
@@ -162,6 +166,16 @@ export async function writeApiComment(
 					if (replay.snapshot.commentId !== receipt.comment_id)
 						throw new Error("Comment receipt identity mismatch");
 				}
+				if (
+					!replay &&
+					"body" in input &&
+					exceedsContentLength(input.body, CONTENT_LIMITS.comment)
+				)
+					throw new PublicApiError(
+						400,
+						"invalid-comment",
+						"Invalid comment request",
+					);
 				const workspaceId = replay?.originalWorkspaceId ?? input.workspaceId;
 				const member = await client.query<{ role: string }>(
 					"select role from membership where workspace_id=$1 and user_id=$2 for share",

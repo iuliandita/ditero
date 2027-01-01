@@ -1,10 +1,11 @@
 import type { Transaction } from "@rocicorp/zero";
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import * as tables from "../../src/db/schema.ts";
+import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import { STARTER_TEMPLATES } from "../../src/domain/template.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { queries } from "../../src/zero/queries.ts";
@@ -496,6 +497,46 @@ describe("domain mutators", () => {
 		);
 		const after = await db.query.taskLabel.findMany();
 		expect(after.filter((r) => r.taskId === "t1")).toHaveLength(1);
+	});
+
+	test("a writer can remove one label from a legacy oversized label set", async () => {
+		const labelIds = Array.from(
+			{ length: CONTENT_LIMITS.taskLabels + 2 },
+			(_, n) => `legacy-label-${n}`,
+		);
+		const taskId = "legacy-label-task";
+		await call(
+			mutators.task.create,
+			{ id: "member" },
+			{ id: taskId, listId: "l1", title: "Legacy labels", sortKey: "a7" },
+		);
+		try {
+			await db
+				.insert(tables.label)
+				.values(labelIds.map((id) => ({ id, workspaceId: "w1", name: id })));
+			await db.insert(tables.taskLabel).values(
+				labelIds.map((labelId) => ({
+					id: `link-${labelId}`,
+					taskId,
+					labelId,
+				})),
+			);
+			const args = { taskId, labelId: labelIds[0] };
+			await expect(
+				call(mutators.taskLabel.remove, { id: "viewer" }, args),
+			).rejects.toThrow("access denied");
+			await call(mutators.taskLabel.remove, { id: "member" }, args);
+			await call(mutators.taskLabel.remove, { id: "member" }, args);
+			const links = await db.query.taskLabel.findMany({
+				where: eq(tables.taskLabel.taskId, taskId),
+			});
+			expect(links.map((link) => link.labelId).sort()).toEqual(
+				labelIds.slice(1).sort(),
+			);
+		} finally {
+			await db.delete(tables.task).where(eq(tables.task.id, taskId));
+			await db.delete(tables.label).where(inArray(tables.label.id, labelIds));
+		}
 	});
 
 	// The one test proving the mutator and the client agree on the code: the

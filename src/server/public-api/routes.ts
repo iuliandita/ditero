@@ -1216,7 +1216,9 @@ export function publicApiRoutes(
 					"update",
 					params.id,
 					params.commentId,
-					parseApiCommentUpdate(await boundedJson(request, 65536)),
+					parseApiCommentUpdate(await boundedJson(request, 65536), {
+						allowLegacyReplay: true,
+					}),
 					requestId,
 				);
 			}),

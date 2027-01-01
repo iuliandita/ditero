@@ -7,21 +7,25 @@ import { useIsDesktop } from "./use-media-query.ts";
 // fall back to the stacked layout below 672px (Tailwind's @2xl container).
 export const WIDE_CONTENT_PX = 672;
 
-let openPanels = 0;
+type TaskPanel = { id: string; docked: boolean; dismiss: () => void };
+let openPanels: readonly TaskPanel[] = [];
 const listeners = new Set<() => void>();
 
 function emit() {
 	for (const listener of listeners) listener();
 }
 
-/** Called by the docked TaskDetail while mounted; returns the release. */
-export function markTaskPanelOpen(): () => void {
-	openPanels += 1;
+export function markTaskPanelOpen(panel: TaskPanel): () => void {
+	openPanels = [...openPanels, panel];
 	emit();
 	return () => {
-		openPanels -= 1;
+		openPanels = openPanels.filter((open) => open !== panel);
 		emit();
 	};
+}
+
+export function useOpenTaskPanels() {
+	return useSyncExternalStore(subscribe, () => openPanels);
 }
 
 function subscribe(listener: () => void) {
@@ -32,7 +36,7 @@ function subscribe(listener: () => void) {
 export function useTaskPanelOpen(): boolean {
 	return useSyncExternalStore(
 		subscribe,
-		() => openPanels > 0,
+		() => openPanels.some((panel) => panel.docked),
 		() => false,
 	);
 }

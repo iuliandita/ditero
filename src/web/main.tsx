@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import * as m from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 import { App } from "./App.tsx";
+import { useConfirm } from "./components/ui/confirm.tsx";
 import { installCryptoVectorHarness } from "./dev/crypto-vectors.ts";
 import {
 	applyDisplayPreferences,
@@ -11,6 +12,7 @@ import {
 } from "./lib/display-preferences.ts";
 import { applyDocumentLocale } from "./lib/locale.ts";
 import { activatePwaUpdate, registerPwa } from "./lib/pwa.ts";
+import { confirmDraftDeparture } from "./lib/task-draft-navigation.ts";
 import { applyTheme, readLocalTheme } from "./lib/theme.ts";
 import {
 	retirementErrorMessage,
@@ -38,6 +40,7 @@ declare global {
 }
 
 function PwaUpdate() {
+	const confirm = useConfirm();
 	const [waiting, setWaiting] = useState<ServiceWorker | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [failure, setFailure] = useState<string | null>(null);
@@ -73,10 +76,16 @@ function PwaUpdate() {
 							() => retireZeroClients(),
 							navigator.serviceWorker,
 							() => window.location.reload(),
-						).catch((error: unknown) => {
-							setBusy(false);
-							setFailure(retirementErrorMessage(error));
-						});
+							() =>
+								confirmDraftDeparture(confirm, {
+									body: m.task_drafts_leave_warning(),
+									confirmLabel: m.native_authorize_reload(),
+								}),
+						)
+							.catch((error: unknown) => {
+								setFailure(retirementErrorMessage(error));
+							})
+							.finally(() => setBusy(false));
 					}}
 				>
 					{m.native_authorize_reload()}
@@ -98,7 +107,8 @@ const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
 createRoot(root).render(
 	<StrictMode>
-		<App />
-		<PwaUpdate />
+		<App>
+			<PwaUpdate />
+		</App>
 	</StrictMode>,
 );

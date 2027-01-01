@@ -3,6 +3,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
 import {
 	goToSettings,
+	openDetails,
 	openMobileLists,
 	sidebarLists,
 	signUp,
@@ -422,11 +423,28 @@ test("desktop: an expired sign-in keeps queued edits until the user signs in aga
 	await expectNoSeriousA11y(page, "sync popover (sign in again)");
 	expect(await serverHasTask(title)).toBe(false);
 
+	await indicator.click();
+	await expect(popover).toBeHidden();
+	await openDetails(page, title);
+	await page.getByTestId("task-detail-title").fill("");
+	await indicator.click();
+	await expect(popover).toBeVisible();
+	await popover.getByTestId("sync-sign-in").click();
+	const confirmation = page.getByTestId("confirm-dialog");
+	await expect(confirmation).toContainText(
+		"Continuing will discard your unsaved task drafts.",
+	);
+	await confirmation.getByTestId("confirm-cancel").click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(indicator).toHaveAttribute("data-phase", "reauth");
+
 	refuseAuth = false;
 	await expireSession(email);
 	const expiredToken = await page.request.get("/api/auth/token");
 	expect(expiredToken.status()).toBe(401);
+	if (!(await popover.isVisible())) await indicator.click();
 	await popover.getByTestId("sync-sign-in").click();
+	await confirmation.getByTestId("confirm-accept").click();
 	await page.getByTestId("email").fill(email);
 	await page.getByTestId("password").fill("pw-123456");
 	await page.getByTestId("signin").click();

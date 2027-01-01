@@ -13,11 +13,13 @@ import {
 	localeOptions,
 } from "../../lib/language-switcher.ts";
 import { applyDocumentLocale, type Locale } from "../../lib/locale.ts";
+import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
 import {
 	captureZeroClientOwner,
 	retirementErrorMessage,
 } from "../../lib/zero-lifecycle.ts";
 import { Button } from "../ui/button.tsx";
+import { useConfirm } from "../ui/confirm.tsx";
 import { useSnackbar } from "../ui/snackbar.tsx";
 
 // Mounted both pre-auth (Login) and post-auth (settings). `persistLocale` is
@@ -36,6 +38,7 @@ export function LanguageSwitcher({
 	const pendingRef = useRef(false);
 	const mounted = useRef(true);
 	const { show } = useSnackbar();
+	const confirm = useConfirm();
 	const choice = useRef<ReturnType<typeof createLocaleChangeAction> | null>(
 		null,
 	);
@@ -53,6 +56,11 @@ export function LanguageSwitcher({
 			setLocale,
 			applyDocumentLocale,
 			persistLocale,
+			confirmDeparture: () =>
+				confirmDraftDeparture(confirm, {
+					body: m.task_drafts_leave_warning(),
+					confirmLabel: m.native_authorize_reload(),
+				}),
 			isOwnerActive: captureZeroClientOwner() ?? (() => mounted.current),
 			isChildMounted: () => mounted.current,
 			onPending: (busy) => {

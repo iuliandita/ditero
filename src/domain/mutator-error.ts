@@ -6,6 +6,8 @@
 
 export const MUTATOR_ERROR_CODES = [
 	"denied",
+	"content_limit",
+	"comment_parent_missing",
 	"label_name_taken",
 	"workspace_last_owner",
 	"workspace_personal_leave",
@@ -55,4 +57,36 @@ export function mutatorErrorNames(e: unknown): string[] {
 	} catch {
 		return [];
 	}
+}
+
+export type ContentLimitUnit = "characters" | "items" | "bytes";
+
+export class ContentLimitError extends MutatorError {
+	constructor(
+		readonly unit: ContentLimitUnit,
+		readonly limit: number,
+		reason = "input too large",
+	) {
+		super("content_limit", `${reason} [limit:${unit}:${limit}]`);
+	}
+}
+
+export function mutatorContentLimit(
+	error: unknown,
+): { unit: ContentLimitUnit; limit: number } | null {
+	const message =
+		error instanceof Error
+			? error.message
+			: typeof error === "string"
+				? error
+				: "";
+	const match =
+		/\[limit:(characters|items|bytes):([0-9]+)\] \[code:content_limit\]$/.exec(
+			message,
+		);
+	if (!match) return null;
+	const limit = Number(match[2]);
+	return Number.isSafeInteger(limit)
+		? { unit: match[1] as ContentLimitUnit, limit }
+		: null;
 }

@@ -25,6 +25,10 @@ import {
 } from "@/components/ui/sheet";
 import { useIsDesktop } from "@/lib/use-media-query";
 import {
+	CONTENT_LIMITS,
+	exceedsContentLength,
+} from "../../../domain/content-limits.ts";
+import {
 	MAX_PANEL_LIMIT,
 	MIN_PANEL_LIMIT,
 	PANEL_SPANS,
@@ -39,6 +43,7 @@ import type {
 } from "../../../domain/view-filter.ts";
 import { m } from "../../../paraglide/messages.js";
 import { useUserPref } from "../../hooks/useUserPref.ts";
+import { contentLimitMessage } from "../../lib/mutator-messages.ts";
 import { FilterBuilder } from "../views/FilterBuilder.tsx";
 import { SORT_FIELD_LABELS, SORT_FIELDS } from "../views/filter-options.ts";
 import { SIZE_LABEL } from "./PanelFrame.tsx";
@@ -158,7 +163,7 @@ export function AddPanelDialog({
 	workspaces: { id: string; name: string }[];
 	// Synced habit-kind tasks (tasks on lists of kind "habits").
 	habitTasks: { id: string; title: string }[];
-	onSubmit: (panel: Panel) => void;
+	onSubmit: (panel: Panel, onError: (message: string) => void) => Promise<void>;
 }): JSX.Element {
 	const isDesktop = useIsDesktop();
 	const baseId = useId();
@@ -264,36 +269,51 @@ export function AddPanelDialog({
 		);
 	}
 
-	function submit() {
+	const [error, setError] = useState<string | null>(null);
+	const [saving, setSaving] = useState(false);
+
+	async function submit() {
 		if (!canSave || type === null) return;
 		const trimmed = title.trim();
-		const base = {
-			id: initial?.id ?? randomId(),
-			size,
-			...(trimmed ? { title: trimmed } : {}),
-		};
-		if (type === "streak") {
-			onSubmit({ ...base, type: "streak", habitIds });
+		if (saving) return;
+		if (exceedsContentLength(trimmed, CONTENT_LIMITS.panelTitle)) {
+			setError(contentLimitMessage("characters", CONTENT_LIMITS.panelTitle));
 			return;
 		}
-		if (type === "focus") {
-			onSubmit({ ...base, type: "focus", range });
-			return;
+		setError(null);
+		setSaving(true);
+		try {
+			const base = {
+				id: initial?.id ?? randomId(),
+				size,
+				...(trimmed ? { title: trimmed } : {}),
+			};
+			if (type === "streak") {
+				await onSubmit({ ...base, type: "streak", habitIds }, setError);
+				return;
+			}
+			if (type === "focus") {
+				await onSubmit({ ...base, type: "focus", range }, setError);
+				return;
+			}
+			const source: PanelSource =
+				sourceMode === "view"
+					? { kind: "view", viewId }
+					: { kind: "inline", filter, sort, workspaceScope: scope };
+			await onSubmit(
+				type === "tasks"
+					? {
+							...base,
+							type: "tasks",
+							source,
+							...(limitNum !== null ? { limit: limitNum } : {}),
+						}
+					: { ...base, type: "counter", source },
+				setError,
+			);
+		} finally {
+			setSaving(false);
 		}
-		const source: PanelSource =
-			sourceMode === "view"
-				? { kind: "view", viewId }
-				: { kind: "inline", filter, sort, workspaceScope: scope };
-		onSubmit(
-			type === "tasks"
-				? {
-						...base,
-						type: "tasks",
-						source,
-						...(limitNum !== null ? { limit: limitNum } : {}),
-					}
-				: { ...base, type: "counter", source },
-		);
 	}
 
 	const typeStep = (
@@ -609,7 +629,6 @@ export function AddPanelDialog({
 				<Input
 					id={`${baseId}-title`}
 					data-testid="panel-title"
-					maxLength={120}
 					placeholder={m.panel_title_placeholder()}
 					value={title}
 					onChange={(e) => setTitle(e.target.value)}
@@ -647,10 +666,16 @@ export function AddPanelDialog({
 					{blockedReason}
 				</p>
 			)}
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+
 			<Button
 				type="button"
 				data-testid="panel-save"
-				disabled={!canSave}
+				disabled={!canSave || saving}
 				className={blockedReason ? undefined : "ms-auto"}
 				onClick={submit}
 			>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useZero } from "@rocicorp/zero/react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { randomId } from "../../../domain/random-id.ts";
 import type { Role } from "../../../domain/role.ts";
 import { keyBetween } from "../../../domain/sort-key.ts";
@@ -11,6 +11,7 @@ import { mutators } from "../../../zero/mutators.ts";
 import { queries } from "../../../zero/queries.ts";
 import type { schema, Template } from "../../../zero/schema.gen.ts";
 import { isolated } from "../../lib/bidi.tsx";
+import { runMutation } from "../../lib/run-mutation.ts";
 import { useConfirm } from "../ui/confirm.tsx";
 import { RowActions } from "../ui/row-actions.tsx";
 import { templateActions } from "./templateActions.ts";
@@ -34,6 +35,7 @@ export function TemplateManager({
 }) {
 	const zero = useZero<typeof schema>();
 	const confirm = useConfirm();
+	const [error, setError] = useState<string | null>(null);
 	const [allTemplates] = useQuery(queries.templates.mine());
 	const [allLists] = useQuery(queries.lists.mine());
 
@@ -58,21 +60,21 @@ export function TemplateManager({
 		return keyBetween(last, null);
 	}, [allLists, workspaceId]);
 
-	function instantiate(template: Template) {
+	async function instantiate(template: Template) {
 		const listId = randomId();
-		void zero
-			.mutate(
+		setError(null);
+		const created = await runMutation(
+			zero.mutate(
 				mutators.template.instantiateList({
 					templateId: template.id,
 					workspaceId,
 					listId,
 					sortKey: nextSortKey,
 				}),
-			)
-			.client.then(
-				() => onUsed?.(listId),
-				(e) => console.error("template.instantiateList failed", e),
-			);
+			),
+			setError,
+		);
+		if (created) onUsed?.(listId);
 	}
 
 	async function remove(template: Template) {
@@ -96,6 +98,12 @@ export function TemplateManager({
 			<h3 id="template-manager-heading" className="text-sm font-semibold">
 				{m.templates_heading()}
 			</h3>
+
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
 
 			{templates.length === 0 ? (
 				<p className="mt-4 py-6 text-center text-xs text-muted-foreground">

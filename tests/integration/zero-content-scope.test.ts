@@ -422,7 +422,7 @@ test.each([
 	).toEqual(before);
 });
 
-test("a repeated comment id cannot collect another mention", async () => {
+test("comment creation replays without another mention until the comment is edited", async () => {
 	await call(mutators.task.create, {
 		id: "cs-own-task",
 		listId: "cs-list",
@@ -452,12 +452,28 @@ test("a repeated comment id cannot collect another mention", async () => {
 			},
 		},
 	]);
+	await expect(call(mutators.comment.add, args)).resolves.toBeUndefined();
+	expect(pending).toHaveLength(1);
+
+	const editedBody = "Edited @Owner";
+	await call(mutators.comment.edit, { id: args.id, body: editedBody });
 	await expect(call(mutators.comment.add, args)).rejects.toThrow(
 		/creation conflicts/,
 	);
+	const target = { id: args.id, taskId: args.taskId };
+	await expect(
+		call(mutators.comment.confirmAttachmentParent, target),
+	).resolves.toBeUndefined();
+	await expect(
+		call(mutators.comment.confirmAttachmentParent, target, "cs-owner"),
+	).rejects.toThrow(/comment_parent_missing/);
 	expect(pending).toHaveLength(1);
 	expect(
 		(await admin.query("select id,body from comment where id='cs-comment'"))
 			.rows,
-	).toEqual([{ id: "cs-comment", body: "Hello @Owner" }]);
+	).toEqual([{ id: "cs-comment", body: editedBody }]);
+	await call(mutators.comment.delete, { id: args.id });
+	await expect(
+		call(mutators.comment.confirmAttachmentParent, target),
+	).rejects.toThrow(/comment_parent_missing/);
 });

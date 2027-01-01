@@ -24,6 +24,7 @@ import {
 	type NativePushState,
 	type NativeTaskLinkNavigation,
 } from "../../../src/web/lib/native-account.tsx";
+import { TaskDraftProvider } from "../../../src/web/lib/TaskDraftProvider.tsx";
 import { AppZeroProvider } from "../../../src/web/lib/zero.tsx";
 import {
 	retirementErrorMessage,
@@ -77,7 +78,9 @@ function NativeWorkspace({ active }: { active: Active }) {
 			runtime={active.runtime.e2e}
 			autoLockMinutes={pref.e2eAutoLockMinutes}
 		>
-			<Workspace />
+			<TaskDraftProvider>
+				<Workspace />
+			</TaskDraftProvider>
 		</KeyringProvider>
 	);
 }

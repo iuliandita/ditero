@@ -5,6 +5,7 @@
 // deterministic seeded id generator so client and server converge; tests can
 // pass `crypto.randomUUID` to prove ids are fresh per call.
 import { z } from "zod";
+import { CONTENT_LIMITS, utf16String } from "./content-limits.ts";
 import type { ListKind } from "./icon-map.ts";
 
 export type TemplateTask = {
@@ -47,14 +48,55 @@ const LIST_KINDS = [
 ] as const satisfies readonly ListKind[];
 const listKind = z.enum(LIST_KINDS);
 
+const listContentShape = {
+	kind: z.literal("list"),
+	listKind,
+	icon: z.string().optional(),
+};
 export const templateContentSchema = z.discriminatedUnion("kind", [
-	z.object({
-		kind: z.literal("list"),
-		listKind,
-		icon: z.string().optional(),
-		tasks: z.array(taskSchema),
-	}),
+	z.object({ ...listContentShape, tasks: z.array(taskSchema) }),
 	z.object({ kind: z.literal("task"), task: taskSchema }),
+]);
+
+// Keep stored snapshots readable and reusable. Content supplied with a new
+// mutation uses the same text limits as the rows it creates.
+const writeSubtaskSchema = subtaskSchema
+	.extend({
+		title: z.string().min(1).max(CONTENT_LIMITS.title),
+		notes: z.string().max(CONTENT_LIMITS.notes).optional(),
+		quantity: utf16String(CONTENT_LIMITS.quantity).optional(),
+		unit: utf16String(CONTENT_LIMITS.unit).optional(),
+		category: z.string().max(CONTENT_LIMITS.category).optional(),
+	})
+	.strict();
+const writeTaskSchema = writeSubtaskSchema.extend({
+	subtasks: z
+		.array(writeSubtaskSchema)
+		.max(CONTENT_LIMITS.templateSubtasks)
+		.optional(),
+});
+export const templateWriteContentSchema = z.discriminatedUnion("kind", [
+	z
+		.strictObject({
+			...listContentShape,
+			icon: z.string().max(CONTENT_LIMITS.listIcon).optional(),
+			tasks: z.array(writeTaskSchema).max(CONTENT_LIMITS.templateTasks),
+		})
+		.superRefine(({ tasks }, ctx) => {
+			const rows = tasks.reduce(
+				(count, row) => count + 1 + (row.subtasks?.length ?? 0),
+				0,
+			);
+			if (rows > CONTENT_LIMITS.templateRows)
+				ctx.addIssue({
+					code: "too_big",
+					origin: "array",
+					maximum: CONTENT_LIMITS.templateRows,
+					inclusive: true,
+					path: ["tasks"],
+				});
+		}),
+	z.strictObject({ kind: z.literal("task"), task: writeTaskSchema }),
 ]);
 
 // --- snapshot (row -> timeless content) ---

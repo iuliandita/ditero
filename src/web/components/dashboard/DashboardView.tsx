@@ -22,7 +22,7 @@ import {
 	MAX_PANELS,
 	type Panel,
 	type PanelSize,
-	panelsSchema,
+	panelsDisplaySchema,
 	type ResolvedSource,
 	resolvePanelSource,
 } from "../../../domain/dashboard.ts";
@@ -171,7 +171,10 @@ export function DashboardView({
 }: {
 	dashboard: Dashboard;
 	canEdit: boolean;
-	onUpdate: (panels: Panel[]) => void;
+	onUpdate: (
+		panels: Panel[],
+		onError: (message: string) => void,
+	) => Promise<boolean>;
 	onEditDashboard: () => void;
 	onDeleteDashboard: () => void;
 	// Absent on phones, which always land on Today.
@@ -196,15 +199,17 @@ export function DashboardView({
 	// drops the surface back to view chrome instead of stranding failing writes.
 	const [editRequested, setEditRequested] = useState(false);
 	const [panelDialog, setPanelDialog] = useState<PanelDialogState>(null);
+	const [error, setError] = useState<string | null>(null);
 	const sensors = useReorderSensors();
 	// Panels are synced JSON a co-member could have corrupted out-of-band; a
 	// malformed array renders an inline error block, never a crash. The Edit
 	// toggle stays absent in that state (nothing on the surface is editable).
 	const parsed = useMemo(
-		() => panelsSchema.safeParse(dashboard.panels),
+		() => panelsDisplaySchema.safeParse(dashboard.panels),
 		[dashboard.panels],
 	);
-	const panels = parsed.success ? parsed.data : [];
+	// Round-trip stored panels without normalizing legacy filter content on resize or reorder.
+	const panels = parsed.success ? (dashboard.panels as unknown as Panel[]) : [];
 	const editing = editRequested && canEdit && parsed.success;
 
 	const viewsById = useMemo(
@@ -238,10 +243,10 @@ export function DashboardView({
 	}, [panels, viewsById]);
 
 	function resizePanel(id: string, size: PanelSize) {
-		onUpdate(panels.map((p) => (p.id === id ? { ...p, size } : p)));
+		void update(panels.map((p) => (p.id === id ? { ...p, size } : p)));
 	}
 	function removePanel(id: string) {
-		onUpdate(panels.filter((p) => p.id !== id));
+		void update(panels.filter((p) => p.id !== id));
 	}
 	function onDragEnd(e: DragEndEvent) {
 		const { active, over } = e;
@@ -249,15 +254,25 @@ export function DashboardView({
 		const from = panels.findIndex((p) => p.id === active.id);
 		const to = panels.findIndex((p) => p.id === over.id);
 		if (from < 0 || to < 0) return;
-		onUpdate(arrayMove(panels, from, to));
+		void update(arrayMove(panels, from, to));
 	}
-	function submitPanel(panel: Panel) {
-		if (panelDialog?.mode === "edit") {
-			onUpdate(panels.map((p) => (p.id === panel.id ? panel : p)));
-		} else {
-			onUpdate([...panels, panel]);
-		}
-		setPanelDialog(null);
+	function update(next: Panel[]) {
+		setError(null);
+		return onUpdate(next, setError);
+	}
+
+	async function submitPanel(panel: Panel, onError: (message: string) => void) {
+		const next =
+			panelDialog?.mode === "edit"
+				? panels.map((p) => (p.id === panel.id ? panel : p))
+				: [...panels, panel];
+		if (
+			await onUpdate(next, (message) => {
+				setError(message);
+				onError(message);
+			})
+		)
+			setPanelDialog(null);
 	}
 
 	// The referenced view's name feeds the derived header label (shell doc §1)
@@ -500,6 +515,12 @@ export function DashboardView({
 				</DropdownMenu>
 			</div>
 			{body}
+			{error && !panelDialog && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
+
 			{panelDialog && (
 				<AddPanelDialog
 					// Remount per target so edit prefill never leaks between panels.

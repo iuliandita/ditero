@@ -1,3 +1,5 @@
+import type { DraftDeparture } from "./task-draft-navigation.ts";
+
 export function canRegisterPwa(
 	location: Pick<Location, "protocol" | "hostname">,
 	native: boolean,
@@ -20,7 +22,12 @@ export async function activatePwaUpdate(
 		"addEventListener" | "removeEventListener" | "controller"
 	>,
 	reload: () => void,
+	confirmDeparture?: () => Promise<DraftDeparture | null>,
 ): Promise<void> {
+	const navigate = confirmDeparture
+		? await confirmDeparture()
+		: (reload: () => void) => reload();
+	if (!navigate) return;
 	let observedActivation = false;
 	let finishActivation: (() => void) | undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,7 +54,7 @@ export async function activatePwaUpdate(
 			});
 		}
 		// Activation alone never authorizes reload before durable retirement.
-		reload();
+		navigate(reload);
 	} finally {
 		if (timer !== undefined) clearTimeout(timer);
 		container.removeEventListener("controllerchange", changed);

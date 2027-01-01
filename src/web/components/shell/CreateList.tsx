@@ -17,6 +17,7 @@ import {
 	SheetTrigger,
 } from "@/components/ui/sheet";
 import { ListIcon } from "@/lib/list-icon";
+import { runMutation } from "@/lib/run-mutation";
 import { useIsDesktop } from "@/lib/use-media-query";
 import { type ListKind, suggestIcon } from "../../../domain/icon-map.ts";
 import { randomId } from "../../../domain/random-id.ts";
@@ -285,39 +286,60 @@ function Form({
 				// Starters expand server-side in one tx (atomic, same path as DB
 				// templates) rather than a client-side list+tasks loop.
 				if (content && content.kind === "list") {
-					await zero.mutate(
-						mutators.template.instantiateContent({
-							content,
-							workspaceId,
-							listId,
-							sortKey,
-							name: t || defaultName(content),
-							...(folder ? { folderId: folder } : {}),
-						}),
-					).client;
+					if (
+						!(await runMutation(
+							zero.mutate(
+								mutators.template.instantiateContent({
+									content,
+									workspaceId,
+									listId,
+									sortKey,
+									name: t || defaultName(content),
+									...(folder ? { folderId: folder } : {}),
+								}),
+							),
+							setError,
+							m.create_list_failed,
+						))
+					)
+						return;
 				}
 			} else if (templateSel.startsWith("ws:")) {
-				await zero.mutate(
-					mutators.template.instantiateList({
-						templateId: templateSel.slice(3),
-						...(t ? { name: t } : {}),
-						workspaceId,
-						listId,
-						sortKey,
-					}),
-				).client;
+				if (
+					!(await runMutation(
+						zero.mutate(
+							mutators.template.instantiateList({
+								templateId: templateSel.slice(3),
+								...(t ? { name: t } : {}),
+								workspaceId,
+								listId,
+								sortKey,
+							}),
+						),
+						setError,
+						m.create_list_failed,
+					))
+				)
+					return;
 			} else {
-				await zero.mutate(
-					mutators.list.create({
-						id: listId,
-						workspaceId,
-						title: t,
-						kind,
-						sortKey,
-						icon: suggestIcon(t, kind),
-						...(folder ? { folderId: folder } : {}),
-					}),
-				).client;
+				if (
+					!(await runMutation(
+						zero.mutate(
+							mutators.list.create({
+								id: listId,
+								workspaceId,
+								title: t,
+								kind,
+								sortKey,
+								icon: suggestIcon(t, kind),
+								...(folder ? { folderId: folder } : {}),
+							}),
+						),
+						setError,
+						m.create_list_failed,
+					))
+				)
+					return;
 			}
 			setTitle("");
 			setTemplateSel(BLANK);

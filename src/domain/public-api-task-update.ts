@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import { isoDateTimeSchema } from "./iso-datetime.ts";
 import { PUBLIC_API_ID, PublicApiError } from "./public-api.ts";
 
@@ -36,8 +37,8 @@ export const apiTaskUpdateSchema = z
 		expectedState: stateToken,
 		patch: z
 			.object({
-				title: z.string().trim().min(1).max(500).optional(),
-				notes: z.string().max(32_768).nullable().optional(),
+				title: z.string().trim().min(1).max(CONTENT_LIMITS.title).optional(),
+				notes: z.string().max(CONTENT_LIMITS.notes).nullable().optional(),
 				dueAt: instant
 					.transform((value) => new Date(value).toISOString())
 					.nullable()

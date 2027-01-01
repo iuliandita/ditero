@@ -4,7 +4,9 @@
 // reaches the DOM -- the caller's translated fallback does, and the raw error
 // goes to the console instead.
 import {
+	type ContentLimitUnit,
 	type MutatorErrorCode,
+	mutatorContentLimit,
 	mutatorErrorCode,
 	mutatorErrorNames,
 } from "../../domain/mutator-error.ts";
@@ -13,6 +15,13 @@ import { getLocale } from "../../paraglide/runtime.js";
 
 const MUTATOR_ERROR_MESSAGES: Record<MutatorErrorCode, (e: unknown) => string> =
 	{
+		content_limit: (error) => {
+			const limit = mutatorContentLimit(error);
+			return limit
+				? contentLimitMessage(limit.unit, limit.limit)
+				: m.mutation_failed();
+		},
+		comment_parent_missing: () => m.attachment_error_upload_failed(),
 		denied: () => m.mutator_error_denied(),
 		guardian_has_managed_members: (e) =>
 			m.mutator_error_guardian_has_managed_members({
@@ -22,6 +31,20 @@ const MUTATOR_ERROR_MESSAGES: Record<MutatorErrorCode, (e: unknown) => string> =
 		workspace_personal_leave: () => m.workspace_leave_personal(),
 		label_name_taken: () => m.mutator_error_label_name_taken(),
 	};
+
+export function contentLimitMessage(
+	unit: ContentLimitUnit,
+	count: number,
+): string {
+	switch (unit) {
+		case "characters":
+			return m.mutator_limit_characters({ count });
+		case "items":
+			return m.mutator_limit_items({ count });
+		case "bytes":
+			return m.mutator_limit_bytes({ count });
+	}
+}
 
 export function mutationErrorMessage(
 	e: unknown,

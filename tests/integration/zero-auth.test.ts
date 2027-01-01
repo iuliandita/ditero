@@ -4,6 +4,8 @@ import { makeSignature } from "better-auth/crypto";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
+import { mutatorContentLimit } from "../../src/domain/mutator-error.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
 import {
@@ -251,6 +253,14 @@ async function request(
 					timestamp: Date.now(),
 					requestID: randomUUID(),
 				};
+	return zeroRequest(endpoint, token, body);
+}
+
+function zeroRequest(
+	endpoint: "query" | "mutate",
+	token: string,
+	body: unknown,
+) {
 	return app.handle(
 		new Request(
 			`${origin}/api/zero/${endpoint}?schema=${upstream}&appID=ditero`,
@@ -286,6 +296,67 @@ async function nativeClaims(f: Fixture) {
 	if (!session) throw new Error("Native fixture missing");
 	return nativeZeroPayload(session);
 }
+
+test("an older client's oversized mutation advances the queue and leaves legacy fields editable independently", async () => {
+	const f = await fixture();
+	const token = await browserToken(f);
+	const legacyTitle = "L".repeat(CONTENT_LIMITS.title + 1);
+	await admin.query("update task set title=$1 where id=$2", [
+		legacyTitle,
+		f.taskId,
+	]);
+	const clientID = randomUUID();
+	const body = {
+		clientGroupID: randomUUID(),
+		pushVersion: 1,
+		timestamp: Date.now(),
+		requestID: randomUUID(),
+		mutations: [
+			{
+				id: 1,
+				args: [{ id: f.taskId, title: "x".repeat(CONTENT_LIMITS.title + 1) }],
+			},
+			{ id: 2, args: [{ id: f.taskId, notes: "Follow-up accepted" }] },
+		].map(({ id, args }) => ({
+			type: "custom",
+			name: "task.update",
+			id,
+			args,
+			clientID,
+			timestamp: Date.now(),
+		})),
+	};
+	const response = await zeroRequest("mutate", token, body);
+	expect(response.status).toBe(200);
+	const push = (await response.json()) as {
+		kind: string;
+		mutations: { result: { error?: string; message?: string } }[];
+	};
+	expect(push).toMatchObject({
+		kind: "MutateResponse",
+		mutations: [
+			{ id: { clientID, id: 1 }, result: { error: "app" } },
+			{ id: { clientID, id: 2 }, result: {} },
+		],
+	});
+	expect(push.mutations[1].result).toEqual({});
+	expect(mutatorContentLimit(push.mutations[0].result.message)).toEqual({
+		unit: "characters",
+		limit: CONTENT_LIMITS.title,
+	});
+	expect(
+		(
+			await admin.query(
+				`select "lastMutationID" from "${upstream}".clients where "clientID"=$1`,
+				[clientID],
+			)
+		).rows,
+	).toEqual([{ lastMutationID: "2" }]);
+	expect(
+		(await admin.query("select title, notes from task where id=$1", [f.taskId]))
+			.rows,
+	).toEqual([{ title: legacyTitle, notes: "Follow-up accepted" }]);
+});
 
 test.each([
 	"browser",

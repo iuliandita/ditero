@@ -25,6 +25,8 @@ import {
 import { useConfirm } from "../components/ui/confirm.tsx";
 import { canActOnOwned, type RowAction } from "../components/ui/row-action.ts";
 import type { SavedView } from "../hooks/useViews.ts";
+import { runMutation } from "../lib/run-mutation.ts";
+import { templateLimitMessage } from "../lib/template-limit-message.ts";
 import { dashboardHomeRef } from "../views/home-ref.ts";
 
 type ManagerState = { mode: "create" } | { mode: "edit"; id: string };
@@ -99,8 +101,14 @@ export function useWorkspaceRowActions({
 					.sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1)),
 			})),
 		);
-		void zero
-			.mutate(
+		const limit = templateLimitMessage(list.title, content);
+		if (limit) {
+			setContainerError(limit);
+			return;
+		}
+		setContainerError(null);
+		void runMutation(
+			zero.mutate(
 				mutators.template.save({
 					id: randomId(),
 					workspaceId: list.workspaceId,
@@ -109,8 +117,9 @@ export function useWorkspaceRowActions({
 					content,
 					...(list.icon != null ? { icon: list.icon } : {}),
 				}),
-			)
-			.client.catch((e) => console.error("template.save failed", e));
+			),
+			setContainerError,
+		);
 	}
 
 	async function deleteList(list: List) {

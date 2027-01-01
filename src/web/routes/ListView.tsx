@@ -68,6 +68,7 @@ import { RowActionItems, RowActions } from "../components/ui/row-actions.tsx";
 import { useRowSelection } from "../hooks/useRowSelection.ts";
 import { useTaskImportActivationMap } from "../hooks/useTaskImportActivation.ts";
 import { useTaskToggle } from "../hooks/useTaskToggle.ts";
+import { templateLimitMessage } from "../lib/template-limit-message.ts";
 
 // `hide` stays a stored value but renders exactly like sink since #348 (both
 // collapse completed rows into a group), so the menu offers only the two
@@ -395,6 +396,11 @@ export function ListView({
 			subtasks: subtasksByParent.get(p.id) ?? [],
 		}));
 		const content = snapshotList({ kind, icon: openList.icon }, rows);
+		const limit = templateLimitMessage(openList.title, content);
+		if (limit) {
+			setError(limit);
+			return;
+		}
 		void run(
 			zero.mutate(
 				mutators.template.save({

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, test } from "vitest";
 import { compactCommentSnapshot } from "../server/public-api/comment-observation.ts";
 import { publicApiOpenApi } from "../server/public-api/openapi.ts";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 import {
 	apiCommentAckSchema,
 	apiCommentIdSchema,
@@ -32,23 +33,21 @@ const snapshot = {
 	provenanceRedactedAt: null,
 };
 describe("public comment contracts", () => {
-	test("native create limits preserve empty body and whitespace; edit remains uncapped", () => {
-		expect(parseApiCommentCreate(create).body).toBe(create.body);
-		expect(parseApiCommentCreate({ ...create, body: "" }).body).toBe("");
-		expect(() =>
-			parseApiCommentCreate({ ...create, body: "x".repeat(10000) }),
-		).not.toThrow();
-		expect(() =>
-			parseApiCommentCreate({ ...create, body: "x".repeat(10001) }),
-		).toThrow();
-		expect(
-			parseApiCommentUpdate({
-				...scope,
-				expectedState: token,
-				body: "x".repeat(20000),
-			}).body.length,
-		).toBe(20000);
+	test("native create and edit share a body cap and preserve empty body and whitespace", () => {
+		const update = { ...scope, expectedState: token, body: create.body };
+		for (const parse of [
+			(body: string) => parseApiCommentCreate({ ...create, body }),
+			(body: string) => parseApiCommentUpdate({ ...update, body }),
+		]) {
+			expect(parse(create.body).body).toBe(create.body);
+			expect(parse("").body).toBe("");
+			expect(parse("x".repeat(CONTENT_LIMITS.comment)).body.length).toBe(
+				CONTENT_LIMITS.comment,
+			);
+			expect(() => parse("x".repeat(CONTENT_LIMITS.comment + 1))).toThrow();
+		}
 	});
+
 	test("reject hostile descriptors without invoking accessors and reject implicit fields", () => {
 		let touched = false;
 		const getter = { ...create };

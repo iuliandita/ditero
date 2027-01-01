@@ -11,6 +11,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import * as tables from "../../src/db/schema.ts";
+import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { queries } from "../../src/zero/queries.ts";
 import { type Schema, schema } from "../../src/zero/schema.gen.ts";
@@ -510,6 +511,66 @@ describe("dashboard panel validation", () => {
 				},
 			),
 		).rejects.toThrow(/invalid dashboard panels/);
+	});
+
+	test("updates carry legacy panel content through layout changes and reject new over-limit content", async () => {
+		const id = "dash-personal";
+		const original = await dashRow(id);
+		const legacy = {
+			id: "legacy",
+			type: "tasks",
+			size: "m",
+			source: {
+				kind: "inline",
+				filter: {
+					op: "and",
+					conditions: [
+						{
+							field: "list",
+							operator: "in",
+							value: Array.from(
+								{ length: CONTENT_LIMITS.filterValues + 1 },
+								(_, idx) => `list-${idx}`,
+							),
+						},
+					],
+				},
+				sort: { field: "sortKey", dir: "asc" },
+				workspaceScope: {
+					mode: "subset",
+					ids: Array.from(
+						{ length: CONTENT_LIMITS.workspaceSubset + 1 },
+						(_, idx) => `workspace-${idx}`,
+					),
+				},
+			},
+		};
+		const focus = { id: "focus", type: "focus", size: "s", range: "today" };
+		const update = (panels: ReadonlyJSONValue) =>
+			call(mutators.dashboard.update, { id: "dash-a" }, { id, panels });
+		try {
+			await db
+				.update(tables.dashboard)
+				.set({ panels: [legacy, focus] })
+				.where(eq(tables.dashboard.id, id));
+			const resized = { ...legacy, size: "l" };
+			const next = [focus, resized, { ...focus, id: "new" }];
+			await update(next);
+			expect((await dashRow(id))?.panels).toEqual(next);
+			await expect(update([{ ...resized, id: "copy" }])).rejects.toThrow(
+				/\[code:content_limit\]/,
+			);
+			await expect(
+				update([{ ...resized, title: "Changed content" }]),
+			).rejects.toThrow(/\[code:content_limit\]/);
+			await update([focus, resized]);
+			expect((await dashRow(id))?.panels).toEqual([focus, resized]);
+		} finally {
+			await db
+				.update(tables.dashboard)
+				.set({ panels: original?.panels })
+				.where(eq(tables.dashboard.id, id));
+		}
 	});
 });
 
