@@ -1,12 +1,18 @@
 import { generateKeyBetween } from "fractional-indexing";
 import { z } from "zod";
 import { CONTENT_LIMITS } from "./content-limits.ts";
+import { maxSealedTextLength, type SealedTextField } from "./e2e/text.ts";
+import { PRIVATE_ID_PREFIX } from "./private-id.ts";
 import { privateField, privateId } from "./private-workspace.ts";
 import { presetToRRule, rruleToPreset } from "./recurrence.ts";
 
 const MAX_PRIVATE_ARGUMENT_BYTES = 256 * 1024;
 
-export const privateContentId = z.string().refine(privateId);
+const PRIVATE_ID_LENGTH = PRIVATE_ID_PREFIX.length + 36;
+export const privateContentId = z
+	.string()
+	.length(PRIVATE_ID_LENGTH)
+	.refine(privateId);
 export const privateKeyVersion = z.number().int().min(1).max(2_147_483_647);
 
 export const PRIVATE_TASK_TEXT_COLUMNS = [
@@ -22,27 +28,41 @@ const sortKey = z
 	.max(CONTENT_LIMITS.sortKey)
 	.regex(/^[A-Za-z][A-Za-z0-9]+$/)
 	.pipe(
-		z.string().refine((value) => {
-			try {
-				generateKeyBetween(value, null);
-				return true;
-			} catch {
-				return false;
-			}
-		}),
+		z
+			.string()
+			.max(CONTENT_LIMITS.sortKey)
+			.refine((value) => {
+				try {
+					generateKeyBetween(value, null);
+					return true;
+				} catch {
+					return false;
+				}
+			}),
 	);
 
 const privateRule = z
 	.string()
+	.max(CONTENT_LIMITS.recurrenceRule)
 	.regex(
 		/^FREQ=((DAILY|YEARLY);INTERVAL=[1-9][0-9]{0,3}|MONTHLY;INTERVAL=[1-9][0-9]{0,3};BYMONTHDAY=([1-9]|[12][0-9]|3[01])|WEEKLY;INTERVAL=[1-9][0-9]{0,3};BYDAY=(MO|TU|WE|TH|FR|SA|SU)(,(MO|TU|WE|TH|FR|SA|SU)){0,6})$/,
 	)
 	.pipe(
-		z.string().refine((value) => {
-			const preset = rruleToPreset(value);
-			return preset !== null && presetToRRule(preset) === value;
-		}),
+		z
+			.string()
+			.max(CONTENT_LIMITS.recurrenceRule)
+			.refine((value) => {
+				try {
+					const preset = rruleToPreset(value);
+					return preset !== null && presetToRRule(preset) === value;
+				} catch {
+					return false;
+				}
+			}),
 	);
+
+const sealed = (field: SealedTextField) =>
+	z.string().max(maxSealedTextLength(field));
 
 const reference = {
 	workspaceId: privateContentId,
@@ -50,10 +70,10 @@ const reference = {
 	keyVersion: privateKeyVersion,
 };
 const taskFields = {
-	notes: z.string().nullish(),
-	quantity: z.string().nullish(),
-	unit: z.string().nullish(),
-	category: z.string().nullish(),
+	notes: sealed("task.notes").nullish(),
+	quantity: sealed("task.quantity").nullish(),
+	unit: sealed("task.unit").nullish(),
+	category: sealed("task.category").nullish(),
 	dueAt: z
 		.number()
 		.int()
@@ -90,7 +110,7 @@ export const privateMutationInputs = {
 	"privateList.create": z
 		.strictObject({
 			...reference,
-			title: z.string(),
+			title: sealed("list.title"),
 			kind: z.enum(["tasks", "shopping", "checklist", "project", "habits"]),
 			sortKey,
 		})
@@ -98,18 +118,19 @@ export const privateMutationInputs = {
 	"privateList.update": z
 		.strictObject({
 			...reference,
-			title: z.string().optional(),
+			title: sealed("list.title").optional(),
 			completedDisplay: z.enum(["sink", "keep", "hide"]).optional(),
 			sortKey: sortKey.optional(),
 		})
 		.refine(hasPatch)
 		.refine(listFieldsMatch),
+	"privateList.delete": z.strictObject(reference),
 	"privateTask.create": z
 		.strictObject({
 			...reference,
 			...taskFields,
 			listId: privateContentId,
-			title: z.string(),
+			title: sealed("task.title"),
 			sortKey,
 			parentId: privateContentId.nullish(),
 		})
@@ -118,7 +139,7 @@ export const privateMutationInputs = {
 		.strictObject({
 			...reference,
 			...taskFields,
-			title: z.string().optional(),
+			title: sealed("task.title").optional(),
 			sortKey: sortKey.optional(),
 			done: z.literal(false).optional(),
 			rrule: privateRule.nullish(),
@@ -126,6 +147,12 @@ export const privateMutationInputs = {
 		})
 		.refine(hasPatch)
 		.refine(taskFieldsMatch),
+	"privateTask.move": z.strictObject({
+		...reference,
+		listId: privateContentId,
+		sortKey,
+	}),
+	"privateTask.delete": z.strictObject(reference),
 };
 
 export const PRIVATE_TEXT_MUTATORS = [
@@ -141,20 +168,21 @@ export function isPrivateTextMutator(name: string): name is PrivateTextMutator {
 	return allowed.includes(name);
 }
 
-type PrivateEdit<Name extends PrivateTextMutator> = z.infer<
+export type PrivateMutationName = keyof typeof privateMutationInputs;
+type PrivateEdit<Name extends PrivateMutationName> = z.infer<
 	(typeof privateMutationInputs)[Name]
 >;
 
 // The push has already been decoded as JSON. Bound that argument before
 // validating envelopes, and keep parser issues out of refusals and logs.
-export function parsePrivateEdit<Name extends PrivateTextMutator>(
+export function parsePrivateEdit<Name extends PrivateMutationName>(
 	name: Name,
 	input: unknown,
 ): PrivateEdit<Name> | null;
 export function parsePrivateEdit(
-	name: PrivateTextMutator,
+	name: PrivateMutationName,
 	input: unknown,
-): PrivateEdit<PrivateTextMutator> | null {
+): PrivateEdit<PrivateMutationName> | null {
 	let json: string | undefined;
 	try {
 		json = JSON.stringify(input);

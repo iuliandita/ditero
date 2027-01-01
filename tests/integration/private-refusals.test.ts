@@ -18,6 +18,7 @@ import {
 	sealText,
 } from "../../src/domain/e2e/text.ts";
 import { E2E_ACCOUNT_HEADER } from "../../src/domain/e2e/wire.ts";
+import { MutatorError } from "../../src/domain/mutator-error.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import {
@@ -70,7 +71,7 @@ vi.mock("../../src/zero/mutators.ts", async (original) => {
 					code: "40001",
 				});
 			}
-			if (!fixture.accept) throw new Error("access denied");
+			if (!fixture.accept) throw new MutatorError("denied", "access denied");
 		});
 	return {
 		...actual,
@@ -385,7 +386,10 @@ test("keeps only the sealed fields of the four text edits, once per mutation", a
 	const errors = await push(who, body);
 	expect(errors).toEqual(
 		body.mutations.map(() =>
-			expect.objectContaining({ error: "app", message: "access denied" }),
+			expect.objectContaining({
+				error: "app",
+				message: "access denied [code:denied]",
+			}),
 		),
 	);
 	expect(fixture.calls).toBe(4);
