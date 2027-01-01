@@ -7,6 +7,114 @@ Back up your database and attachments before upgrading, and retain the original
 encryption keys and service secrets. Breaking changes remain possible throughout
 the `0.x` prereleases.
 
+## 0.1.0-beta.6
+
+This release fixes security issues in Zero, Elysia and Bun. Upgrade soon, and
+upgrade the app and Zero images together.
+
+### Before you upgrade
+
+1. Ask people to open Ditero online, so devices can send their offline edits.
+   Then stop the app and Zero and take a
+   [coordinated backup](docs/runbooks/backup-restore.md) of PostgreSQL,
+   attachments and secrets. Keep it until you no longer need to roll back.
+2. Use this release's deployment files with your existing project name and volumes.
+   Update or remove image pins from the earlier release: `DITERO_IMAGE_TAG`,
+   `DITERO_ZERO_IMAGE_TAG`, Helm tags and digests, and Kustomize `images` entries,
+   which match only the exact earlier tag.
+3. Zero no longer connects as a superuser. What to do depends on the install:
+   - Bundled Compose: add a new random `DITERO_ZERO_DB_PASSWORD` to your
+     environment file and keep every existing secret. Startup stops and names the
+     variable if it is missing.
+   - CloudNativePG: apply the updated manifests, then check that the operator has
+     removed the superuser attribute from `ditero_zero`.
+   - Helm, Kustomize or Compose with an external PostgreSQL: follow the
+     [handoff steps](docs/runbooks/database-roles.md#external-postgresql-handoff)
+     and put the `ditero_zero` login in Zero's database URL.
+   - All-in-one: no new credential is needed. This release does not publish the
+     bundle image, and upgrading an existing bundle has not been tested end to end.
+   - If you set `ZERO_APP_PUBLICATIONS`, remove it. The default is now
+     `ditero_sync`. An earlier value of `ditero_public` still copies every table;
+     after the upgrade, also [remove its grants](docs/runbooks/database-roles.md#clean-up).
+4. If you run migrations yourself, apply 0098 through 0101 before starting the app.
+   If you grant privileges table by table, give the runtime role access to
+   `key_grant_notice` and `refused_edit`, and `EXECUTE` on `native_push_targets`
+   and `prune_refused_edits`. Startup checks only the last one.
+5. An unknown `DITERO_DISCOVERY` value now stops startup; unset still means `email`.
+   If you set it through Helm's `app.extraEnv`, move it to `app.discovery`.
+
+### After you upgrade
+
+- Zero rebuilds its copy of the data once. Queued offline edits are still accepted,
+  subject to the new size limits. Check that a new edit reaches a second browser.
+- Reload open browser tabs. Start any unfinished two-factor sign-in, account link or
+  device approval again.
+- Telegram in webhook mode: each bot now has its own delivery secret. Keep
+  `DITERO_TELEGRAM_WEBHOOK_SECRET` set and check the log for the new registration.
+  Button presses fail until it succeeds.
+- Zero replica snapshots and Litestream backups from earlier releases contain
+  session, account and key tables. Delete them once you no longer need them for
+  rollback, or protect them like a database dump.
+
+### If you have to roll back
+
+- Set `ZERO_APP_PUBLICATIONS=ditero_sync` on Zero before starting beta.5. Without
+  it, beta.5 drops Zero's bookkeeping and rejects queued edits. Bundled Compose
+  needs a second setting; see the
+  [rollback steps](docs/runbooks/database-roles.md#roll-back).
+- The all-in-one bundle can only go back by restoring the backup, which discards
+  later changes.
+- Beta.5 reopens the security issues below and deletes damaged local databases
+  together with their unsent edits.
+
+### Security
+
+- Updates Zero to 1.11.6 with a fix for its WebSocket handoff, Elysia to 1.4.34
+  and Bun to 1.4.5 on Alpine 3.24
+  ([#1453](https://github.com/iuliandita/ditero/issues/1453),
+  [#1454](https://github.com/iuliandita/ditero/issues/1454),
+  [#1455](https://github.com/iuliandita/ditero/issues/1455)).
+- Zero reads only the synced columns and no longer copies sessions, accounts or
+  keys.
+- Adding or removing a sign-in method, approving a device, deleting an account and
+  creating an access token or calendar feed ask for your password or a recent
+  sign-in. Accounts without a password sign in again.
+- Native sign-in shows where the request came from.
+- Signing out removes the local copy of your data from the browser, unless you keep
+  unsynced edits or the browser blocks the removal. A session that expires or is
+  ended from another device leaves the copy in place.
+- `DITERO_DISCOVERY=private` limits email lookup to people who share a workspace.
+- Limits on webhook and other outbound replies now work. A target that answers
+  with too much data counts as a permanent failure
+  ([#1456](https://github.com/iuliandita/ditero/issues/1456)).
+
+### Offline edits and sync
+
+- Unsent edits survive app updates, long idle periods and sync resets. Earlier
+  clients lost them when an update changed the synced tables.
+- A damaged local database is set aside instead of deleted, and a fresh one is
+  loaded. You can read, copy and download edits left in an earlier database, up to
+  2,000 at a time. They are not sent for you.
+- When the server refuses an edit, its author can read and copy the text in the
+  browser for up to 30 days.
+- If the browser's list of databases is damaged, Ditero runs without local storage
+  and says how to repair it. Clearing site data repairs it but deletes unsent
+  edits.
+- Temporary database errors no longer make the server reject an edit.
+- Text and list sizes have limits, and a draft that is too long stays in place.
+  Comments edited through the API are limited to 10,000 characters.
+
+### Other changes
+
+- Reopening a task takes back the Karma points it earned since this upgrade. Habits
+  logged for days more than 30 days ago earn none.
+- Notices about workspace keys and other changes are queued together with the change,
+  so a restart in between does not lose them.
+- Deleting an account works when its personal workspace has another member.
+- Export retries when the account is busy, and the phone composer keeps focus.
+- The Debian app image remains excluded
+  ([#1267](https://github.com/iuliandita/ditero/issues/1267)).
+
 ## 0.1.0-beta.5 - 2026-11-07
 
 - Improves invitation and workspace membership rules, attachment lifecycle and

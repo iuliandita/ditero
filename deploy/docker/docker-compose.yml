@@ -26,7 +26,7 @@
 # alongside the app image so the stack runs without a checkout; `up --build`
 # builds it from this tree instead.
 x-zero-image: &zero-image
-  image: ghcr.io/iuliandita/ditero:${DITERO_ZERO_IMAGE_TAG:-${DITERO_IMAGE_TAG:-0.1.0-beta.5}-zero}
+  image: ghcr.io/iuliandita/ditero:${DITERO_ZERO_IMAGE_TAG:-${DITERO_IMAGE_TAG:-0.1.0-beta.6}-zero}
   build:
     context: ../..
     dockerfile: deploy/docker/Dockerfile
@@ -37,7 +37,7 @@ services:
     # This file needs images of its own version. `up --build` builds them from
     # this tree; a release's Compose archive names that release's images. Set
     # DITERO_IMAGE_TAG to nightly to opt into development builds.
-    image: ghcr.io/iuliandita/ditero:${DITERO_IMAGE_TAG:-0.1.0-beta.5}
+    image: ghcr.io/iuliandita/ditero:${DITERO_IMAGE_TAG:-0.1.0-beta.6}
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
