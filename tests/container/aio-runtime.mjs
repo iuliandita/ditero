@@ -173,6 +173,56 @@ function databaseIdentity(id) {
 	assert.equal(result.at(-1), "COMMIT");
 	return result[1];
 }
+const psql = (id, sql) =>
+	docker(
+		[
+			...["exec", "-i", id, "psql", "--no-psqlrc", "--quiet"],
+			...["--host=/run/ditero/postgres", "--username=ditero_pgadmin"],
+			...["--dbname=ditero", "--tuples-only", "--no-align"],
+			...["--set", "ON_ERROR_STOP=1"],
+		],
+		{ input: sql },
+	).stdout.trim();
+// The Zero login reads the published tables only, and nothing else reaches the
+// replica file.
+function checkZeroAccess(name, rows) {
+	const published = psql(
+		rows.postgres.Id,
+		"select tablename from pg_publication_tables where pubname='ditero_sync' order by tablename collate \"C\"",
+	);
+	const probe = `const {createRequire}=require("node:module");const zero=createRequire(require("node:fs").realpathSync("/opt/app/node_modules/@rocicorp/zero/package.json"));const Database=zero("@rocicorp/zero-sqlite3");const db=new Database("/var/lib/ditero/zero/replica.db",{readonly:true});console.log(db.prepare("select name from sqlite_master where type='table'").all().map((r)=>r.name).filter((n)=>/^[a-z]/.test(n)&&!n.includes(".")&&!n.startsWith("sqlite_")).sort().join("\\n"))`;
+	const replicated = () =>
+		docker(["exec", rows.zero.Id, "node", "-e", probe], {
+			allowFailure: true,
+		}).stdout.trim();
+	const until = Date.now() + 60_000;
+	while (replicated() !== published && Date.now() < until) pause();
+	check(`${name} Zero login and replica hold only synced tables`, () => {
+		assert.equal(
+			psql(
+				rows.postgres.Id,
+				"select rolsuper, rolcreaterole, rolcreatedb, rolreplication, rolbypassrls from pg_roles where rolname='ditero_zero'",
+			),
+			"f|f|f|t|t",
+		);
+		assert.ok(published.includes("task"));
+		assert.equal(
+			psql(
+				rows.postgres.Id,
+				`select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
+				where n.nspname in ('public','server_private') and c.relkind in ('r','p')
+				and has_any_column_privilege('ditero_zero', c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+				order by c.relname collate "C"`,
+			),
+			published,
+		);
+		assert.equal(replicated(), published);
+		assert.equal(
+			psql(rows.postgres.Id, "select count(*) from pg_event_trigger"),
+			"0",
+		);
+	});
+}
 function rejection(config, name, expected) {
 	assert.match(name, /^[a-z0-9-]+$/);
 	const file = join(fixture, `${name}.json`);
@@ -347,6 +397,7 @@ try {
 	}
 	const identity = databaseIdentity(rows.postgres.Id);
 	checks.push("all current migrations and PostgreSQL identity");
+	checkZeroAccess("fresh", rows);
 	const sentinel = randomBytes(32).toString("hex");
 	exec(
 		rows.api.Id,
@@ -362,6 +413,19 @@ try {
 		]),
 	);
 	phase = "retained restart";
+	// Give the volume what an older bundle left behind: a superuser Zero login
+	// that owns DDL triggers and publishes every table in public.
+	compose(["stop", "--timeout", "30", "zero"], { timeout: 60_000 });
+	psql(
+		rows.postgres.Id,
+		`alter role ditero_zero superuser;
+		set session authorization ditero_zero;
+		create function zero_0.old_ddl() returns event_trigger language plpgsql as 'begin end';
+		create event trigger zero_ddl_start_0 on ddl_command_start execute function zero_0.old_ddl();
+		create event trigger zero_ddl_end_0 on ddl_command_end execute function zero_0.old_ddl();
+		create publication _zero_public_0 for tables in schema public;
+		update zero_0."shardConfig" set "ddlDetection"=true, publications='{_zero_metadata_0,_zero_public_0}';`,
+	);
 	compose(["stop", "--timeout", "30"], { timeout: 120_000 });
 	compose(["up", "--detach", "--no-build", "--pull", "never"], {
 		timeout: 300_000,
@@ -384,6 +448,7 @@ try {
 				volumes[name],
 			);
 	});
+	checkZeroAccess("upgraded", retained);
 	phase = "scoped unsafe-input rejection";
 	const wrongFile = structuredClone(config);
 	wrongFile.services.api.environment.DITERO_RUNTIME_DB_PASSWORD_FILE =

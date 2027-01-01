@@ -15,6 +15,7 @@ schema=zero_0
 export POSTGRES_PASSWORD=zero-shard-postgres-password
 export DITERO_MIGRATION_DB_PASSWORD=zero-shard-migration-password
 export DITERO_RUNTIME_DB_PASSWORD=zero-shard-runtime-password
+export DITERO_ZERO_DB_PASSWORD=zero-shard-zero-password
 export BETTER_AUTH_SECRET=zero-shard-container-only-secret
 export DITERO_ENCRYPTION_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 export ZERO_ADMIN_PASSWORD=zero-shard-admin-password
@@ -124,7 +125,7 @@ for role in ditero_runtime ditero_migrator; do
 
 	case $role in
 	ditero_runtime) consequence="every mutation would fail" ;;
-	*) consequence="every migration would fail once zero-cache's DDL trigger exists" ;;
+	*) consequence="a migration would fail wherever zero-cache can install its DDL trigger" ;;
 	esac
 
 	usable=$(psql_as "$role" "$password" \
@@ -166,6 +167,25 @@ published=$(psql_as postgres "$POSTGRES_PASSWORD" --command "
  select count(*) from pg_publication_tables where schemaname='server_private'
  or tablename='focus_interval_clock'")
 [ "$published" = "0" ] || { echo "private focus clocks are published" >&2; exit 1; }
+
+# The Zero login owns its shard and nothing in the app's schemas.
+zero_access=$(psql_as ditero_zero "$DITERO_ZERO_DB_PASSWORD" --command "
+ select not rolsuper and not rolcreaterole and not rolcreatedb
+ and pg_get_userbyid((select nspowner from pg_namespace where nspname='$schema'))=current_user
+ and has_column_privilege('task', 'title', 'SELECT')
+ and not has_table_privilege('invite', 'SELECT')
+ and not has_column_privilege('invite', 'token', 'SELECT')
+ and not has_table_privilege('task', 'INSERT,UPDATE,DELETE,TRUNCATE')
+ and not has_schema_privilege('public', 'CREATE')
+ and not has_schema_privilege('server_private', 'USAGE')
+ and not exists (select 1 from pg_class c join pg_namespace n on n.oid=c.relnamespace
+  where n.nspname in ('public', 'server_private') and c.relowner=pg_roles.oid)
+ from pg_roles where rolname=current_user")
+[ "$zero_access" = "t" ] || { echo "the Zero login holds the wrong privileges" >&2; exit 1; }
+if psql_as ditero_zero "$DITERO_ZERO_DB_PASSWORD" --command "select count(*) from user_secret" >/dev/null 2>&1; then
+	echo "the Zero login can read user_secret" >&2
+	exit 1
+fi
 
 grant_access=$(psql_as ditero_runtime "$DITERO_RUNTIME_DB_PASSWORD" --command "
  select has_column_privilege('key_grant_request', 'state', 'UPDATE')

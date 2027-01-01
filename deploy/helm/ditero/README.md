@@ -43,6 +43,9 @@ The runtime role must not own application tables, inherit the migration owner,
 be a superuser, or have `BYPASSRLS`. Production startup verifies that restriction.
 The application entrypoint applies migrations before starting; take a database
 backup before upgrading. The chart does not provision or migrate database roles.
+Zero needs no superuser; it replicates only the `ditero_sync` publication that the
+app's migrations create. Create its login and read the upgrade and rollback notes
+in the [database roles runbook](https://github.com/iuliandita/ditero/blob/develop/docs/runbooks/database-roles.md#zero-login-and-publication).
 
 ## Install
 

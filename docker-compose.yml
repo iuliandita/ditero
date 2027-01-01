@@ -22,6 +22,8 @@ services:
       context: .
       dockerfile: deploy/docker/Dockerfile
       target: zero-runtime
+    # Zero needs the publication the first `bun run db:migrate` creates.
+    restart: on-failure
     depends_on:
       upstream-db:
         condition: service_healthy

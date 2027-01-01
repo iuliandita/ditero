@@ -35,11 +35,12 @@ spec:
     - name: ditero_zero
       ensure: present
       login: true
-      superuser: true
+      superuser: false
       createdb: false
       createrole: false
       inherit: false
       replication: true
+      bypassrls: true
       passwordSecret:
         name: ditero-db-zero
   postgresql:

@@ -23,6 +23,7 @@ type ObjectRow = {
 				name: string;
 				superuser: boolean;
 				bypassrls?: boolean;
+				replication?: boolean;
 				inherit: boolean;
 				passwordSecret: { name: string };
 			}[];
@@ -75,7 +76,9 @@ function bindings(rows: ObjectRow[], namespace: string, prefix: string) {
 	const zero = cluster.spec.managed.roles.find(
 		(role) => role.name === "ditero_zero",
 	);
-	assert.equal(zero?.superuser, true);
+	assert.equal(zero?.superuser, false);
+	assert.equal(zero?.bypassrls, true);
+	assert.equal(zero?.replication, true);
 	assert.equal(zero?.passwordSecret.name, "ditero-db-zero");
 }
 

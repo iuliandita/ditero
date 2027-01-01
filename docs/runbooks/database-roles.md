@@ -10,7 +10,7 @@ Use three database logins:
 
 - A migration owner that owns the database schema but is not a superuser.
 - A runtime login with DML privileges but no RLS-table ownership, privileged role membership, `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, or `REPLICATION`.
-- A direct Zero login with the replication and schema privileges required by Zero.
+- A direct Zero login that is not a superuser, reads only the synced tables, and holds `REPLICATION` and `BYPASSRLS`. See [Zero login and publication](#zero-login-and-publication).
 
 Create the owner and runtime roles before the first migration. As a database administrator, adapt and run:
 
@@ -238,8 +238,8 @@ revoke all on server_private.focus_interval_clock from ditero_runtime;
 grant select, insert, update on server_private.focus_interval_clock to ditero_runtime;
 ```
 
-Do not grant Zero access to this schema or include it in any publication. Both the
-default Zero publication and `ditero_public` below publish only `public`. Before
+Do not grant Zero access to this schema or include it in any publication.
+`ditero_sync` below publishes only the synced tables in `public`. Before
 upgrading, back up the full database, stop Zero, apply migrations and verify role
 grants. Deployments upgrading from develop need no cache rebuild: develop never
 had these focus tables. Only local caches built from earlier branch rounds that
@@ -248,63 +248,317 @@ old cache files. Verify fresh-client sync and absence from `pg_publication_table
 browser edits. Intermediate builds querying the old public table need a matching
 database rollback from backup; the preceding published release ignores the table.
 
-## Non-superuser Zero login and publication
+## Zero login and publication
 
-As an administrator connected to the `ditero` database, create a dedicated Zero
-login before starting Zero:
+Zero copies every published table into its replica file and any Litestream
+backup of it. Migration `0098_zero_sync_publication` therefore creates the
+publication `ditero_sync` with exactly the tables and columns in the client's sync
+schema. Sessions, accounts, tokens, `user_secret`, `user_key_secret` and
+`membership_key` are not in it, and neither are the server-only columns of synced
+tables, such as `invite.token`, `notification_channel.config`,
+`attachment.upload_token` and `user.email`. The Zero image uses `ditero_sync`
+unless `ZERO_APP_PUBLICATIONS` names something else.
+
+| Deployment | Who creates `ditero_zero` | Password |
+| --- | --- | --- |
+| Bundled Compose | the one-shot `zero-db-role` service, on every start; the app waits for it to succeed | `DITERO_ZERO_DB_PASSWORD` or `DITERO_ZERO_DB_PASSWORD_FILE` |
+| CloudNativePG | `managed.roles` and the bootstrap SQL | Secret `ditero-db-zero` |
+| All-in-one bundle | PostgreSQL initialization | `ZERO_DATABASE_PASSWORD_FILE` |
+| Helm, Kustomize or Compose with external PostgreSQL | you, with the SQL below | in the Zero DSN |
+
+For external PostgreSQL, run this as an administrator connected to the `ditero`
+database, before the application migrates:
 
 ```sql
 create role ditero_zero login password 'replace-me'
   nosuperuser nocreatedb nocreaterole noinherit replication bypassrls;
+```
+
+The migration grants a role with this name `CONNECT` and `CREATE` on the
+database, `USAGE` on `public`, and `SELECT` on the published columns. If the role
+has another name or was created after the migration, grant them as the migration
+owner:
+
+```sql
 grant connect, create on database ditero to ditero_zero;
 grant usage on schema public to ditero_zero;
-grant select on all tables in schema public to ditero_zero;
+select format('grant select (%s) on %I.%I to ditero_zero',
+    (select string_agg(quote_ident(name), ', ') from unnest(attnames) as name),
+    schemaname, tablename)
+  from pg_publication_tables where pubname = 'ditero_sync' \gexec
+```
+
+Create the shard and grants in the next section before the first Zero start, and
+set `DITERO_ZERO_DATABASE_URL` to this login's percent-encoded DSN.
+
+Why Zero 1.11.1 needs each privilege:
+
+- `REPLICATION` creates and reads the logical replication slot.
+- `BYPASSRLS` keeps the initial copy complete. Five synced tables have row
+  security; without it PostgreSQL silently leaves their rows out. Zero refuses to
+  start in that case.
+- Database `CREATE` lets Zero create its own schemas (`zero`, `zero_0`,
+  `zero_0/cdc`, `zero_0/cvr`) and its metadata publication.
+- `SELECT` on the published columns is for the initial copy.
+
+It does not need superuser. PostgreSQL 18 allows only superusers to create event
+triggers, so Zero cannot install its schema-change triggers and logs that it runs
+in a degraded mode. The entrypoint compares the synced columns with the replica at
+each start and rebuilds the replica after a migration changed them. Run
+migrations before starting Zero, as every packaged deployment does. Keep
+automatic reset enabled (Zero's default); a migration applied under a running
+Zero makes it exit with `MissingEventTriggerSupport` and resync on restart.
+
+**The Zero credential is still sensitive.** The login cannot query the
+unpublished tables and columns, write application tables or run administrative commands. But
+PostgreSQL does not limit `REPLICATION` to a publication: whoever holds the
+password can open a slot with another output plugin and decode later changes to
+any table, or stream a physical base backup through a database replication
+connection. PostgreSQL offers no narrower privilege that still runs Zero. Keep
+the credential out of the application and restrict who can reach the port.
+
+Bundled Compose refuses to adopt objects it did not create. `zero-db-role` stops,
+changes nothing and names the problem when `ditero_sync` does not come from the
+migrations or was changed by hand, when an existing `ditero_zero` is a member of
+another role, or when it owns or can use anything beyond Zero's schemas and the
+published columns. Remove a table added by hand with
+`alter publication ditero_sync drop table ...`.
+
+If you keep Zero's CVRs or change log in another database of the bundled server,
+set the same DSN on both Zero services in your Compose override. `zero-db-role`
+then grants `ditero_zero` `CONNECT` and `CREATE` there and accepts those grants:
+
+```yaml
+services:
+  zero-db-role:
+    environment: &zero-databases
+      ZERO_CHANGE_DB: postgres://ditero_zero:PASSWORD@upstream-db:5432/zero_change
+  zero-cache:
+    environment: *zero-databases
+```
+
+### Changing what Zero syncs
+
+`tests/integration/zero-publication.test.ts` fails when the publication and the
+generated Zero schema differ, and prints the expected column list. A published
+table needs a primary key, and the list must contain it: PostgreSQL otherwise
+rejects every update and delete on that table. Leave a server-only column out of
+`drizzle-zero.config.ts` and it stays out of Zero without a publication change.
+
+PostgreSQL cannot edit one column list, so replace the table's entry. To add a
+synced column, append this to the migration that creates it, with the complete
+list, repeat the grant for the new column, and record the result:
+
+```sql
+alter publication ditero_sync drop table public.list;
+alter publication ditero_sync add table public.list (id, workspace_id, /* ... */ new_column);
+do $$ begin
+  if exists (select 1 from pg_roles where rolname = 'ditero_zero') then
+    grant select (new_column) on public.list to ditero_zero;
+  end if;
+end $$;
+comment on publication ditero_sync is 'managed by ditero migrations: sha256 ...';
+```
+
+- The comment holds a digest of every published table and column. `zero-db-role`
+  refuses a publication that does not match it, which is how it notices a change
+  made by hand. The test prints the comment it expects; copy it from there after
+  any change to a published name, including a renamed table or column.
+- A new synced table needs only `add table` and the grant.
+- To stop syncing a column, publish the list without it and
+  `revoke select (old_column) on public.list from ditero_zero` in the same
+  conditional block. Otherwise `zero-db-role` refuses the leftover grant.
+- PostgreSQL refuses to drop or retype a published column. Drop the table from the
+  publication first, change the column, then add the table again. Never use
+  `drop column ... cascade`: it silently removes the whole table from the
+  publication. Renaming a column needs only the new comment.
+
+All statements of a release's migrations run in one transaction, so Zero never
+sees the table missing. Zero resyncs its replica at the next start.
+
+## Zero login upgrade and rollback
+
+Earlier releases connected Zero as a superuser and published every table in
+`public`. Upgrading moves existing installs to the login and publication above.
+The new publication makes Zero rebuild its replica once. Browser data and queued
+edits stay valid, because the upgrade keeps Zero's client records in place
+instead of recreating the shard. Client versions and formats are unchanged.
+
+1. Take the coordinated PostgreSQL, attachment and secret backup.
+2. Prepare the role:
+   - Bundled Compose: use this release's Compose file and add
+     `DITERO_ZERO_DB_PASSWORD` to the existing private environment file. Choose a
+     new random value; keep every existing secret. Without it, `zero-db-role`
+     stops with a message naming the variable, before changing anything.
+   - CloudNativePG: apply the updated manifests. The operator changes the role.
+   - All-in-one: nothing to add. The bundle changes the role at the next start.
+   - External PostgreSQL: follow [the handoff below](#external-postgresql-handoff)
+     instead of steps 3 and 4. Do not keep a superuser or shared administrator
+     login such as `postgres` in the Zero DSN.
+   - `ZERO_APP_PUBLICATIONS=ditero_public` from an older version of this guide
+     stays in effect and still copies every table. Remove the setting, then clean
+     up below.
+3. Stop the app and Zero, then start the new release. Migrations run first, then
+   Zero logs `Zero now replicates only ditero_sync; resyncing`.
+4. Verify that a new edit reaches a second browser.
+
+### External PostgreSQL handoff
+
+Use this whether Zero connected as `postgres`, as another administrator or as a
+`ditero_zero` superuser. Zero's event triggers and its old publication belong to
+that administrator; `ditero_zero` cannot remove them, and Zero does not start until
+they are gone.
+
+1. Stop the app and Zero.
+2. Create `ditero_zero` with the SQL [above](#zero-login-and-publication) if it
+   does not exist.
+3. Connect to the `ditero` database with `psql` as the administrator that owns
+   Zero's objects, or as a superuser, and run the following. It stops without
+   changes if Zero is still connected.
+
+   If you set `ZERO_APP_ID` or `ZERO_SHARD_NUM` on Zero, put those values in the
+   two `\set` lines here and in step 5.
+
+   ```sql
+   -- Administrator: hand Zero's objects to ditero_zero. Zero must be stopped.
+   \set app_id zero
+   \set shard_num 0
+   \set ON_ERROR_STOP on
+   select :'app_id' || '_' || :'shard_num' as shard,
+     :'app_id' || '_ddl_start_' || :'shard_num' as ddl_start,
+     :'app_id' || '_ddl_end_' || :'shard_num' as ddl_end,
+     '_' || :'app_id' || '_public_' || :'shard_num' as every_table \gset
+   begin;
+   select 'do $$ begin raise exception ''Zero is still connected; stop it first''; end $$'
+     from pg_replication_slots
+     where active and starts_with(slot_name, :'shard' || '_') limit 1 \gexec
+   drop event trigger if exists :"ddl_start";
+   drop event trigger if exists :"ddl_end";
+   drop publication if exists :"every_table";
+   alter role ditero_zero nosuperuser nocreatedb nocreaterole noinherit
+     replication bypassrls;
+   with zero as (
+     select oid, nspname from pg_namespace
+     where nspname in (:'app_id', :'shard', :'shard' || '/cdc', :'shard' || '/cvr')
+   )
+   select format('alter schema %I owner to ditero_zero', nspname) from zero
+   union all
+   select format('alter %s %I.%I owner to ditero_zero',
+       case c.relkind when 'S' then 'sequence' else 'table' end, nspname, relname)
+     from pg_class c join zero on zero.oid = c.relnamespace
+     where c.relkind in ('r', 'p', 'S') and not exists (
+       select 1 from pg_depend d where d.classid = 'pg_class'::regclass
+         and d.objid = c.oid and d.deptype in ('a', 'i'))
+   union all
+   select format('alter routine %s owner to ditero_zero', p.oid::regprocedure)
+     from pg_proc p join zero on zero.oid = p.pronamespace
+   union all
+   select format('alter publication %I owner to ditero_zero', pubname)
+     from pg_publication where pubname = '_' || :'app_id' || '_metadata_' || :'shard_num'
+   \gexec
+   grant usage on schema :"shard" to ditero_runtime, ditero_migrator;
+   alter default privileges for role ditero_zero in schema :"shard"
+     grant select, insert, update, delete on tables to ditero_runtime, ditero_migrator;
+   alter default privileges for role ditero_zero in schema :"shard"
+     grant usage, select, update on sequences to ditero_runtime, ditero_migrator;
+   commit;
+   ```
+
+   If `ZERO_CVR_DB` or `ZERO_CHANGE_DB` names another database, also run the
+   `\set` lines, the `\gset` query and the `with zero as ... \gexec` statement
+   there, and grant `ditero_zero` `CREATE` on it.
+4. Set `DITERO_ZERO_DATABASE_URL`, or the matching Kubernetes Secret values, to the
+   `ditero_zero` DSN. Start only the app of the new release and wait until it is
+   healthy; its migrations create `ditero_sync` and grant its columns.
+5. Before starting Zero, connect with exactly that DSN and check the login. Every
+   column must show `t`:
+
+   ```sql
+   -- Zero's login: every column must be t.
+   \set app_id zero
+   \set shard_num 0
+   select :'app_id' || '_' || :'shard_num' as shard \gset
+   select current_user = 'ditero_zero' and not rolsuper and rolreplication
+       and rolbypassrls as role,
+     has_database_privilege(current_database(), 'CREATE') as creates_schemas,
+     not exists (select 1 from pg_namespace
+       where nspname in (:'app_id', :'shard', :'shard' || '/cdc', :'shard' || '/cvr')
+         and nspowner <> r.oid) as owns_schemas,
+     not exists (select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+       where n.nspname in (:'app_id', :'shard', :'shard' || '/cdc', :'shard' || '/cvr')
+         and c.relowner <> r.oid) as owns_tables,
+     not exists (select 1 from pg_event_trigger
+         where starts_with(evtname, :'app_id' || '_ddl_'))
+       and not exists (select 1 from pg_publication
+         where pubname = '_' || :'app_id' || '_public_' || :'shard_num')
+       as old_objects_gone,
+     exists (select 1 from pg_publication where pubname = 'ditero_sync')
+       and not exists (select 1 from pg_publication_tables p, unnest(p.attnames) as name
+         where p.pubname = 'ditero_sync' and not has_column_privilege(
+           format('%I.%I', p.schemaname, p.tablename), name, 'SELECT'))
+       as reads_published_columns
+   from pg_roles r where rolname = current_user;
+   ```
+6. Start Zero. It logs `Zero now replicates only ditero_sync; resyncing`. Verify
+   that a new edit reaches a second browser.
+7. If the previous Zero login was a dedicated superuser with another name, drop it
+   or remove its `SUPERUSER` attribute.
+
+### Clean up
+
+If you ran the older recipe in this guide, remove its broad grants as an
+administrator once Zero runs on `ditero_sync`:
+
+```sql
+drop publication if exists ditero_public;
 alter default privileges for role ditero_migrator in schema public
-  grant select on tables to ditero_zero;
-
-create publication ditero_public for tables in schema public
-  with (publish_via_partition_root = true);
+  revoke select on tables from ditero_zero;
+revoke select on all tables in schema public from ditero_zero;
+select format('grant select (%s) on %I.%I to ditero_zero',
+    (select string_agg(quote_ident(name), ', ') from unnest(attnames) as name),
+    schemaname, tablename)
+  from pg_publication_tables where pubname = 'ditero_sync' \gexec
 ```
 
-The schema publication requires an administrator/superuser and includes future
-tables in `public`. This includes authentication and key tables excluded from
-the browser schema: RLS does not restrict the replication login or remove those
-rows from the replica and its backups. Treat Zero storage and backup credentials
-as privileged database access. Zero creates its own internal publication and
-CDC/CVR schemas;
-database `CREATE` permits that lifecycle. `REPLICATION` permits logical decoding
-and `BYPASSRLS` permits complete initial snapshots. This is a privileged service
-login, never the application runtime login or a browser credential. Providers must
-allow these attributes and logical replication; ordinary database ownership alone
-does not grant them.
+Zero drops the superseded replication slot after it has been unused for five
+minutes. Old copies are not rewritten: **replica volume snapshots and Litestream
+backups made by an earlier release still contain the sensitive tables and usable
+invite tokens.** Delete
+them once you no longer need them for rollback, or protect them like a database
+dump.
 
-Create the shard and grants below before the first Zero start. Then set
-`DITERO_ZERO_DATABASE_URL` to this login's percent-encoded DSN and configure:
+### Roll back
 
-```sh
-ZERO_APP_PUBLICATIONS=ditero_public
-ZERO_AUTO_RESET=true
-```
+Stop the app and Zero before starting the previous release and its deployment
+files. Leave the migration, the role and `DITERO_ZERO_DB_PASSWORD` in place.
 
-Compose forwards both settings; empty values are treated as unset. For Helm, add
-them to `zero.extraEnv` as string values. Automatic reset rebuilds the disposable
-Zero replica when replication/schema changes require it. It does not replace
-PostgreSQL backups or guarantee repair of every failed initial sync.
+- Bundled Compose: the previous release connects Zero as `postgres` unless told
+  otherwise. Add both lines to the private environment file, with the password
+  percent-encoded:
 
-Run application migrations and wait for app `/health` before starting Zero.
-Without superuser DDL event triggers, Zero uses degraded schema-change detection;
-keep automatic reset enabled and verify fresh-client sync after migrations.
-`MissingEventTriggerSupport` with a tables-created-or-dropped diagnostic means
-Zero observed schema changes it cannot replicate incrementally. Capture its
-previous log, stop Zero, finish migrations, and restart using the documented reset
-setting. Do not grant the app runtime superuser access to repair this failure.
+  ```sh
+  DITERO_ZERO_DATABASE_URL=postgres://ditero_zero:PASSWORD@upstream-db:5432/ditero
+  ZERO_APP_PUBLICATIONS=ditero_sync
+  ```
+
+  Remove both again when you return to this release.
+- Helm, Kustomize and external PostgreSQL: keep the `ditero_zero` DSN and set
+  `ZERO_APP_PUBLICATIONS=ditero_sync` on Zero.
+- CloudNativePG: set `ZERO_APP_PUBLICATIONS=ditero_sync` on Zero. The previous
+  manifests make `ditero_zero` a superuser again.
+- All-in-one: the previous bundle needs a superuser Zero login and does not accept
+  `ZERO_APP_PUBLICATIONS`. Restore the backup from step 1; that discards later
+  changes.
+
+Without `ZERO_APP_PUBLICATIONS`, the previous release drops Zero's shard schema,
+which rejects queued edits and removes the application's grants on it.
 
 ## Zero's shard schema
 
-zero-cache stores per-client sync bookkeeping in a shard schema (`zero_0` by default) that it creates on first boot, owned by the role it connects as. Both application roles need access to it:
+zero-cache stores per-client sync bookkeeping in a shard schema (`zero_0` by default), owned by `ditero_zero`. Bundled Compose, CloudNativePG and the all-in-one bundle set it up; do it yourself for external PostgreSQL. Both application roles need access to it:
 
 - The runtime role writes each client's `lastMutationID` there inside the mutation's own transaction. Without access, the stack reports every container healthy and then fails **every** mutation with `permission denied for schema zero_0`.
-- The migration role triggers Zero's DDL event trigger whenever a migration runs, and that trigger executes as the role issuing the DDL.
+- The migration role needs it only where Zero connects as a superuser: Zero then installs a DDL event trigger that executes as the role issuing the DDL.
 
 Grant both roles before the first boot. Create the schema yourself so the default privileges can be scoped to it, since zero-cache creates its tables later:
 
@@ -396,8 +650,8 @@ readable passwords. PostgreSQL's `postgres` UID differs between image variants;
 inspect the pinned image's `id postgres`. The application runs as UID 1000.
 The AIO bundle has stricter per-role directories; follow its own guide.
 
-`DITERO_MIGRATION_DB_PASSWORD`, `DITERO_RUNTIME_DB_PASSWORD` and `POSTGRES_PASSWORD`
-are raw passwords. The app and Zero entrypoints percent-encode them in generated
+`DITERO_MIGRATION_DB_PASSWORD`, `DITERO_RUNTIME_DB_PASSWORD`,
+`DITERO_ZERO_DB_PASSWORD` and `POSTGRES_PASSWORD` are raw passwords. The app and Zero entrypoints percent-encode them in generated
 DSNs, including `@:/%#?`. Explicit database URLs must already encode credentials.
 
 The bundled initializer validates both app passwords before SQL and creates all
@@ -414,16 +668,6 @@ volume and start with the original service secrets. For an existing installation
 restore a known-good backup or have an administrator repair the roles/grants using
 the original passwords and correct ownership. Never delete an existing database
 as a generic authentication fix, and do not widen runtime privileges or disable RLS.
-
-## Superuser Zero alternative
-
-On a dedicated database, Zero can instead connect as an administrator/superuser
-(the bundled stack uses `postgres`). Leave `ZERO_APP_PUBLICATIONS` unset so Zero
-manages its default publication and DDL event triggers. Precreate `zero_0` owned
-by that Zero login and use `ALTER DEFAULT PRIVILEGES FOR ROLE` with that login in
-the shard recipe above. Keep runtime/migration shard DML grants scoped to `zero_0`,
-excluding Zero's CDC/CVR internals. The app runtime must remain a separate
-`NOSUPERUSER NOBYPASSRLS` role.
 
 See [Zero's PostgreSQL guide](https://zero.rocicorp.dev/docs/connecting-to-postgres)
 for upstream details; managed providers may impose additional replication limits.

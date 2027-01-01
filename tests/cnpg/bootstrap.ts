@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
+import { schema } from "../../src/zero/schema.gen.ts";
 
 const image =
 	"postgres:18@sha256:4aabea78cf39b90e834caf3af7d602a18565f6fe2508705c8d01aa63245c2e20";
@@ -111,11 +112,29 @@ try {
 		[
 			["ditero_migrator", false, false],
 			["ditero_runtime", false, false],
-			["ditero_zero", true, false],
+			["ditero_zero", false, true],
 		],
 	);
 	await pool.query(
 		"set role ditero_zero; create table zero_0.cnpg_probe (id integer primary key); create schema cnpg_unrelated; create table cnpg_unrelated.hidden (id integer); reset role",
+	);
+	const readable = await pool.query<{ name: string }>(
+		`select c.relname || '.' || a.attname as name from pg_class c
+		 join pg_namespace n on n.oid = c.relnamespace
+		 join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		 where n.nspname in ('public', 'server_private') and c.relkind in ('r', 'p')
+		 and has_column_privilege('ditero_zero', c.oid, a.attnum, 'SELECT,INSERT,UPDATE,REFERENCES')`,
+	);
+	assert.deepEqual(
+		readable.rows.map((row) => row.name).sort(),
+		Object.values(schema.tables)
+			.flatMap((table) =>
+				Object.entries(table.columns).map(
+					([key, column]) =>
+						`${"serverName" in table ? table.serverName : table.name}.${"serverName" in column ? column.serverName : key}`,
+				),
+			)
+			.sort(),
 	);
 	const restrictedPool = new Pool({
 		host: "127.0.0.1",

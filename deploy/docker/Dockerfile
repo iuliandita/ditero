@@ -88,6 +88,7 @@ ENV PATH="/opt/app/node_modules/.bin:${PATH}" \
     ZERO_SERVER_VERSION=1.11.1
 RUN node verify.mjs
 COPY --chmod=755 deploy/docker/secret-file.sh /usr/local/lib/ditero/secret-file.sh
+COPY --chmod=644 deploy/docker/zero-database.mjs /usr/local/lib/ditero/zero-database.mjs
 COPY --chmod=755 deploy/docker/zero-entrypoint.sh /usr/local/bin/ditero-zero-entrypoint
 ENTRYPOINT ["/usr/local/bin/ditero-zero-entrypoint"]
 CMD ["zero-cache"]

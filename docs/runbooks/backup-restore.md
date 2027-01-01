@@ -50,8 +50,10 @@ separately. `pg_dump` does not back up cluster logins or replication slots.
 2. Prepare a compatible PostgreSQL 15+ server with `wal_level=logical`. Recreate
    separate migration, runtime and Zero logins with the original passwords before
    restoring objects owned by them; grant runtime access without owner or
-   `BYPASSRLS` membership. A fresh bundled `upstream-db` initializes these roles
-   from the original deployment secrets.
+   `BYPASSRLS` membership. A fresh bundled `upstream-db` initializes the migration
+   and runtime roles from the original deployment secrets. Create the bundled Zero
+   role with `docker compose ... --profile bundled run --rm zero-db-role`, using the
+   same options as below, before restoring a dump that contains it.
 3. Restore the dump using the administrator/restore role, preserving ownership,
    grants and row security. On the isolated bundled target, with app and Zero
    stopped, run:
@@ -59,9 +61,33 @@ separately. `pg_dump` does not back up cluster logins or replication slots.
    ```sh
    docker compose --env-file deploy/docker/.env \
      -f deploy/docker/docker-compose.yml --profile bundled \
-     exec -T upstream-db pg_restore -U postgres -d ditero \
-     --clean --if-exists --exit-on-error < ditero.dump
+     exec -T upstream-db sh -euc '
+       shard=${DITERO_ZERO_SHARD_SCHEMA:-zero_0}
+       app=${shard%_*} num=${shard##*_}
+       umask 077
+       dir=$(mktemp -d)
+       trap "rm -rf \"$dir\"" EXIT
+       cat > "$dir/dump"
+       pg_restore --list "$dir/dump" > "$dir/all"
+       grep -vE "(EVENT TRIGGER|PUBLICATION).* (${app}_ddl_(start|end)|_${app}_public)_$num " \
+         "$dir/all" > "$dir/list"
+       psql -X -U postgres -d ditero -v ON_ERROR_STOP=1 \
+         -c "drop event trigger if exists ${app}_ddl_start_$num" \
+         -c "drop event trigger if exists ${app}_ddl_end_$num" \
+         -c "drop publication if exists _${app}_public_$num, ditero_sync"
+       pg_restore -U postgres -d ditero --clean --if-exists --exit-on-error \
+         --use-list="$dir/list" "$dir/dump"
+     ' < ditero.dump
    ```
+
+   A dump from before the [Zero login change](#zero-login-and-publication-upgrade)
+   contains Zero's event triggers and its publication of every table. Only a
+   superuser can own those, so restoring them for `ditero_zero` fails, and this
+   release does not use them. The list leaves them out and keeps Zero's schemas,
+   including the client records that queued edits need. Dumps from this release
+   contain neither, so the same command works for both. It first drops the same
+   objects from the target, so it can also be repeated after a failed attempt. It
+   needs free space for one more copy of the dump inside the container.
 4. Restore the matching attachment snapshot before accepting traffic. Extra unreferenced blobs
    from a newer snapshot are harmless; a database row whose blob is missing is not recoverable.
 5. Restore the original deployment configuration, current and fallback field-encryption keys,
@@ -159,11 +185,30 @@ operator may instead use its CSI snapshot mechanism. Retain and encrypt the
 matching configuration and original secrets separately. Decrypt the recovery
 archive and verify every recorded checksum before restoring.
 
-On the fresh target, keep app and Zero replicas at zero while restoring:
+On the fresh target, keep app and Zero replicas at zero while restoring. The list
+leaves out obsolete Zero objects, as in [step 3 above](#restore). `WORKDIR` is a
+writable directory in the pod with space for the dump, such as
+`/var/lib/postgresql/data` on CloudNativePG. If you set `DITERO_ZERO_SHARD_SCHEMA`
+on the app, use the same value for `shard`:
 
 ```sh
-kubectl --context CONTEXT --namespace TARGET exec -i DATABASE_POD -- \
-  pg_restore -U postgres -d ditero --clean --if-exists --exit-on-error < database.dump
+kubectl --context CONTEXT --namespace TARGET exec -i DATABASE_POD -- sh -euc '
+  shard=zero_0
+  app=${shard%_*} num=${shard##*_}
+  umask 077
+  dir=$(mktemp -d WORKDIR/restore.XXXXXX)
+  trap "rm -rf \"$dir\"" EXIT
+  cat > "$dir/dump"
+  pg_restore --list "$dir/dump" > "$dir/all"
+  grep -vE "(EVENT TRIGGER|PUBLICATION).* (${app}_ddl_(start|end)|_${app}_public)_$num " \
+    "$dir/all" > "$dir/list"
+  psql -X -U postgres -d ditero -v ON_ERROR_STOP=1 \
+    -c "drop event trigger if exists ${app}_ddl_start_$num" \
+    -c "drop event trigger if exists ${app}_ddl_end_$num" \
+    -c "drop publication if exists _${app}_public_$num, ditero_sync"
+  pg_restore -U postgres -d ditero --clean --if-exists --exit-on-error \
+    --use-list="$dir/list" "$dir/dump"
+' < database.dump
 ```
 
 Restore the attachment archive into the app claim using a temporary pod with
@@ -200,6 +245,19 @@ Keep the usual coordinated database and attachment backup before migrating. Olde
 continue to work, but only updated clients offer Leave workspace. Application rollback
 can retain this additive migration; do not restore an older database over newer membership
 changes. Leaving and owner removal both require remaining members to rotate file keys.
+
+## Zero Login And Publication Upgrade
+
+Migration 0098 adds the `ditero_sync` publication and grants; it rewrites no rows.
+Take the usual coordinated backup before upgrading, because the all-in-one bundle
+can roll back only by restoring it. Other deployments roll back with the settings
+in the [full procedure](database-roles.md#roll-back). Existing clients keep their
+data, format and queued edits. Zero replica snapshots and Litestream backups made
+before this upgrade still contain session, account and key tables and usable invite
+tokens: delete them when you no longer need them, or protect them like a database
+dump. Restoring an older database dump needs the filtered command in
+[Restore](#restore). External PostgreSQL needs the
+[handoff](database-roles.md#external-postgresql-handoff) before Zero starts.
 
 ## Focus Interval Start Upgrade
 

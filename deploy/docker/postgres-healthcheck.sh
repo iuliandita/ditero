@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+# The initialization server answers on the socket too, but never on TCP.
+pg_isready --quiet --host 127.0.0.1
 pg_isready --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" >/dev/null
 missing=$(psql --no-psqlrc --tuples-only --no-align --set=ON_ERROR_STOP=1 \
 	--username "$POSTGRES_USER" --dbname "$POSTGRES_DB" <<'SQL'

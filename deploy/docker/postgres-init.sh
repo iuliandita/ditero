@@ -11,14 +11,14 @@ fi
 export DITERO_MIGRATION_DB_PASSWORD DITERO_RUNTIME_DB_PASSWORD
 
 # zero-cache keeps its per-shard bookkeeping in a schema it creates on first
-# boot, owned by whichever role it connects as -- `postgres` here. Both app
-# roles have to reach into it:
+# boot, owned by ditero_zero once zero-db-role has run. Both app roles have to
+# reach into it:
 #
 #   - the runtime role, because the push endpoint writes the client's
 #     lastMutationID there inside the mutation's own transaction;
-#   - the migration role, because zero-cache installs a DDL event trigger that
-#     calls into the schema on every migration, and the trigger runs as the
-#     role issuing the DDL.
+#   - the migration role, because a zero-cache with a superuser login installs a
+#     DDL event trigger that calls into the schema on every migration, and the
+#     trigger runs as the role issuing the DDL.
 #
 # The schema is created here, before zero-cache exists, so the default
 # privileges below can be scoped to it: zero-cache then creates its tables
@@ -28,7 +28,18 @@ export DITERO_MIGRATION_DB_PASSWORD DITERO_RUNTIME_DB_PASSWORD
 # internals neither role touches.
 zero_shard_schema=${DITERO_ZERO_SHARD_SCHEMA:-zero_0}
 
-psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction \
+# The roles' passwords must not reach the server log, whatever it is set to log.
+# Same settings as zero-database.mjs, applied before the transaction begins.
+private_logging="-c log_statement=none -c log_min_error_statement=panic \
+ -c log_min_duration_statement=-1 -c log_min_duration_sample=-1 \
+ -c log_statement_sample_rate=0 -c log_transaction_sample_rate=0 \
+ -c log_duration=off -c log_parameter_max_length=0 \
+ -c log_parameter_max_length_on_error=0 -c log_error_verbosity=terse \
+ -c debug_print_parse=off -c debug_print_rewritten=off -c debug_print_plan=off \
+ -c log_statement_stats=off -c log_parser_stats=off -c log_planner_stats=off \
+ -c log_executor_stats=off"
+
+PGOPTIONS=$private_logging psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction \
 	--username "$POSTGRES_USER" --dbname "$POSTGRES_DB" \
 	--set=database_name="$POSTGRES_DB" \
 	--set=zero_shard_schema="$zero_shard_schema" <<'SQL'

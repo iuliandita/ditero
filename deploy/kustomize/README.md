@@ -29,7 +29,11 @@ suitable for Zero's replication connection. Use separate migration-owner,
 restricted runtime, and Zero replication/schema logins. Follow the
 [database roles runbook](../../docs/runbooks/database-roles.md), including the
 `zero_0` schema and scoped default privileges. Runtime must not own application
-tables, inherit the migration owner, be a superuser, or have `BYPASSRLS`.
+tables, inherit the migration owner, be a superuser, or have `BYPASSRLS`. Zero
+needs no superuser either; it replicates only the `ditero_sync` publication that
+the app's migrations create. Read the
+[upgrade and rollback notes](../../docs/runbooks/database-roles.md#zero-login-upgrade-and-rollback)
+when upgrading a deployment whose Zero login is a superuser.
 
 Provision an existing Secret named `ditero-secrets` in the chosen namespace using
 your secret manager or protected delivery mechanism. The base creates no Secret
