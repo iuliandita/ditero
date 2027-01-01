@@ -9,7 +9,10 @@ import {
 	mustGetQuery,
 	type Transaction,
 } from "@rocicorp/zero";
-import { handleMutateRequest, handleQueryRequest } from "@rocicorp/zero/server";
+import {
+	handleMutateRequest,
+	handleTransformRequest,
+} from "@rocicorp/zero/server";
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { APIError } from "better-auth";
 import type { Cron } from "croner";
@@ -658,17 +661,23 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		);
 		if (!caller) return new Response("Unauthorized", { status: 401 });
 		const ctx = { id: caller.id };
-		const result = await handleQueryRequest({
-			handler: (name: string, args: unknown) => {
+		// handleQueryRequest discards arguments after the first before dispatch.
+		const result = await handleTransformRequest(
+			(name, args) => {
 				const q = mustGetQuery(queries, name);
 				assertPrivateCall(PRIVATE_QUERIES, q.queryName, name, caller.kind);
-				return q.fn({ args: args as never, ctx });
+				if (PRIVATE_QUERIES.has(q.queryName) && args.length > 1)
+					throw new Error("Too many query arguments");
+				return q.fn({ args: args[0] as never, ctx });
 			},
 			schema,
 			request,
-			userID: ctx.id,
-		});
-		return result instanceof Response ? result : Response.json(result);
+		);
+		return Response.json(
+			"kind" in result && result.kind === "QueryResponse"
+				? { ...result, userID: ctx.id }
+				: result,
+		);
 	})
 	// Zero mutate endpoint. Authentication is rejected here; authorization runs
 	// inside each mutator server-side.

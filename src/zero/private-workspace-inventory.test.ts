@@ -1,11 +1,36 @@
+import { isMutator, isQuery } from "@rocicorp/zero";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import {
 	hasPrivateMutationId,
 	PRIVATE_ID_PREFIX,
 } from "../domain/private-id.ts";
-import { mutatorDefinitions } from "./mutators.ts";
+import { PRIVATE_MUTATORS, PRIVATE_QUERIES } from "../server/private-calls.ts";
+import {
+	mutatorDefinitions,
+	mutators as registeredMutators,
+} from "./mutators.ts";
+import { queries } from "./queries.ts";
 import { schema } from "./schema.gen.ts";
+
+function registeredNames(value: unknown): string[] {
+	if (isQuery(value)) return [value.queryName];
+	if (isMutator(value)) return [value.mutatorName];
+	return value !== null && typeof value === "object"
+		? Object.values(value).flatMap(registeredNames)
+		: [];
+}
+
+test.each([
+	["queries", queries, PRIVATE_QUERIES],
+	["mutators", registeredMutators, PRIVATE_MUTATORS],
+] as const)("all private %s have dispatch guards", (_, registry, guarded) => {
+	expect(
+		registeredNames(registry)
+			.filter((name) => name.startsWith("private"))
+			.sort(),
+	).toEqual([...guarded].sort());
+});
 
 function stringPaths(schema: z.ZodType, path: string): string[] {
 	if (schema instanceof z.ZodUUID || schema instanceof z.ZodString)
