@@ -24,7 +24,7 @@ are included, with no subscriptions or paid feature unlocks.
 [Website](https://ditero.app/) | [Quick start](#run-it-docker-compose) | [Features](#available-on-develop) | [Documentation](#documentation) | [Roadmap](docs/ROADMAP.md) | [Changelog](CHANGELOG.md) | [Brand assets](assets/brand/README.md)
 
 > **Beta.** The latest published prerelease is
-> [`v0.1.0-beta.5`](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.5),
+> [`v0.1.0-beta.6`](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.6),
 > a `0.x` prerelease with breaking changes possible before `v1.0.0`. It is not
 > stable. The [changelog](CHANGELOG.md) describes it and earlier releases.
 > The native desktop archive-import entry remains unavailable pending transfer
