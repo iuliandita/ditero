@@ -2,6 +2,7 @@ import { Elysia } from "elysia";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { e2eEnabled } from "../../config/e2e.ts";
+import { privateWorkspacePolicy } from "../../config/private-workspaces.ts";
 import { withLiveUserContext, withUserContext } from "../../db/user-context.ts";
 import { KDF_PARAMS } from "../../domain/e2e/kdf.ts";
 import { isWellFormedCommitment } from "../../domain/e2e/wdk-commitment.ts";
@@ -25,6 +26,7 @@ import {
 	e2eBlobSchema as blob,
 	e2ePublicKeySchema as publicKey,
 } from "./input.ts";
+import { privateWorkspaceRoutes } from "./private-workspaces.ts";
 import {
 	type ProvisionFailure,
 	pendingProvisions,
@@ -215,9 +217,11 @@ const enrollBody = z.object({
 	formatVersion,
 });
 
-// The only session field this module reads. Browser Guards satisfy it
-// structurally; the native verifier supplies exactly this and nothing else.
-export type E2EPrincipal = { user: { id: string } };
+// Only the browser guards supply a session candidate for private workspaces.
+export type E2EPrincipal = {
+	user: { id: string };
+	session?: { id: string; userId: string };
+};
 
 export type E2EGuards = {
 	guardedPost: (
@@ -234,8 +238,14 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 	pool: Pool,
 	guards: E2EGuards,
 	basePath: BasePath,
+	policy: () => ReturnType<
+		typeof privateWorkspacePolicy
+	> = privateWorkspacePolicy,
 ) {
-	return new Elysia()
+	const routes = new Elysia();
+	if (basePath === "/api/e2e" && policy().open)
+		routes.use(privateWorkspaceRoutes(pool, guards, policy));
+	return routes
 		.get(
 			`${basePath}/members/:workspaceId/keys`,
 			guards.guardedGet(async (request, session) => {

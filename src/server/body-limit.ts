@@ -1,3 +1,5 @@
+import { privateWorkspacePolicy } from "../config/private-workspaces.ts";
+import { PRIVATE_WORKSPACE_CREATE_MAX_BYTES } from "../domain/private-workspace.ts";
 import {
 	corsPolicy,
 	fixtureConnectionHeaders,
@@ -16,6 +18,12 @@ export function admittedAuthRequest(request: Request): Request {
 
 export function requestBodyLimit(request: Request): number | null {
 	const path = new URL(request.url).pathname;
+	if (
+		request.method === "POST" &&
+		/^\/api\/e2e\/private-workspaces\/?$/.test(path) &&
+		privateWorkspacePolicy().open
+	)
+		return PRIVATE_WORKSPACE_CREATE_MAX_BYTES;
 	// Signed listeners enforce their own limit after rate limiting, on raw bytes.
 	if (
 		/^\/api\/notifications\/(?:slack\/interactions|discord\/interactions|telegram\/webhook)\/?$/.test(
