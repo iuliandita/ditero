@@ -487,6 +487,19 @@ redact the entire calendar-feed secret segment before recording request URLs.
 Do not log raw feed paths, even for errors. Restrict existing log access and
 rotate a feed if its URL has already been recorded or shared unintentionally.
 
+For example, in an nginx `server` block, disable access logging for feed paths
+and forward them to the same upstream used by the rest of the app:
+
+```nginx
+location ^~ /api/v1/calendar-feeds/ {
+    access_log off;
+    proxy_pass http://ditero;
+}
+```
+
+Also prevent error logs and upstream telemetry from recording the path; this
+access-log setting alone does not cover them.
+
 Metadata responses retain only its hint and never recover the URL. Listings return
 up to 100 records, placing all active feeds before the newest expired/revoked history.
 
