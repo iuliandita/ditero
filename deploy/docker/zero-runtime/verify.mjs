@@ -140,7 +140,7 @@ const removedPackages = new Set([
 	"rimraf",
 ]);
 const pinnedPackages = new Map([
-	["gaxios", "7.1.4"],
+	["gaxios", "7.3.1"],
 	["protobufjs", "7.6.6"],
 	["semver", "7.8.6"],
 ]);

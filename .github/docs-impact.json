@@ -12,26 +12,12 @@
 			"note": "Document environment secrets, the Compose release default and the version synchronization command. Prepare beta.5 with Android code 17 and retain prerelease publication limits."
 		},
 		"configuration": {
-			"sourceDigest": "192a8c3fa7dc0feb7df3a7b108f830d220d36249c0ef1ca54320ac28308fbe4f",
-			"docs": [
-				"docs/runbooks/database-roles.md",
-				"docs/runbooks/deployment-settings.md",
-				".env.example",
-				"deploy/docker/aio/README.md"
-			],
-			"note": "Bundled Compose requires DITERO_ZERO_DB_PASSWORD (or its _FILE form) for the new ditero_zero login; a missing value stops zero-db-role with a message before any change. ZERO_APP_PUBLICATIONS now defaults to ditero_sync in the Zero image; explicit values are kept. The Zero entrypoint builds DITERO_ADMIN_DB itself. The all-in-one bundle fixes the same publication and needs no new input."
+			"sourceDigest": "9633bcf15415f2b5ce40938dc6805971864e6827a8798e1d8a1a242b8265bab2",
+			"noImpact": "Two pinned packages inside the Zero image move to current versions (gaxios 7.3.1, tinypool 2.2.0) and the image check expects them. No setting, default or port changes."
 		},
 		"deployment": {
-			"sourceDigest": "807b4730c4a5a1071c918de9520820b0d06d0ea1fc26a0943fca7dc09d502fba",
-			"docs": [
-				"docs/runbooks/database-roles.md",
-				"docs/runbooks/backup-restore.md",
-				"deploy/kustomize/cnpg/README.md",
-				"deploy/kustomize/README.md",
-				"deploy/helm/ditero/README.md",
-				"deploy/docker/aio/README.md"
-			],
-			"note": "Zero runs without superuser in bundled Compose, CloudNativePG and the all-in-one bundle and replicates only synced tables. Compose adds the one-shot zero-db-role service. CloudNativePG sets superuser false and bypassrls true. The bundle changes the retained role in a private start and limits TCP access to the three application roles. Helm and Kustomize take the new publication default from the image. Guides cover the remaining REPLICATION risk, upgrade and rollback per mode."
+			"sourceDigest": "e3193552dda13097536eafb02021a319df3b64dbf3a65a4c1ccef3daa0f392e7",
+			"noImpact": "The Zero image carries newer pinned copies of two packages. Images, services, roles, volumes and upgrade steps stay as documented."
 		},
 		"native": {
 			"sourceDigest": "1ec0ea9bbefd50052eb7f963f0dd1f7011a14c50f6fe35d62556e3476dd53997",
