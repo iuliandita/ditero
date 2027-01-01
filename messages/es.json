@@ -1652,6 +1652,8 @@
 	],
 	"mutator_error_denied": "No tienes permiso para hacer eso.",
 	"mutator_error_label_name_taken": "Ya existe una etiqueta con ese nombre.",
+	"mutator_error_habit_date_invalid": "Elige una fecha válida de hoy o anterior.",
+	"mutator_error_habit_list_required": "Solo puedes registrar ocurrencias de elementos de una lista de hábitos.",
 	"template_list_title_limit": "El título de la lista es demasiado largo. {limit}",
 	"template_list_rows_limit": "Esta plantilla de lista tiene demasiadas tareas y subtareas. {limit}",
 	"template_task_subtasks_limit": "La tarea «{task}» tiene demasiadas subtareas. {limit}",

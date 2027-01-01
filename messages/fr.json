@@ -1652,6 +1652,8 @@
 	],
 	"mutator_error_denied": "Tu n'as pas la permission de faire cela.",
 	"mutator_error_label_name_taken": "Une étiquette portant ce nom existe déjà.",
+	"mutator_error_habit_date_invalid": "Choisis une date valide, aujourd’hui ou avant.",
+	"mutator_error_habit_list_required": "Tu peux uniquement enregistrer des occurrences pour les éléments d’une liste d’habitudes.",
 	"template_list_title_limit": "Le titre de la liste est trop long. {limit}",
 	"template_list_rows_limit": "Ce modèle de liste contient trop de tâches et de sous-tâches. {limit}",
 	"template_task_subtasks_limit": "La tâche « {task} » contient trop de sous-tâches. {limit}",

@@ -201,6 +201,7 @@ export type ZeroTaskLockOptions = {
 	taskIds: string[];
 	targetListIds?: string[];
 	extraUserIds?: string[];
+	relatedUserIds?: string[];
 	includeChildren?: boolean;
 	allowPending?: boolean;
 	allowViewer?: boolean;
@@ -312,6 +313,7 @@ export async function lockZeroTaskWrite(
 			...targetRows.map((row) => field(row, "owner_id")),
 			...observedPairs.map((row) => field(row, "user_id")),
 			...(options.extraUserIds ?? []),
+			...(options.relatedUserIds ?? []),
 		]),
 	].sort();
 	const memberProbe = await probe(

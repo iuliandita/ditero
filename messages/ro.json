@@ -1652,6 +1652,8 @@
 	],
 	"mutator_error_denied": "Nu ai permisiunea să faci asta.",
 	"mutator_error_label_name_taken": "Există deja o etichetă cu acest nume.",
+	"mutator_error_habit_date_invalid": "Alege o dată validă, de azi sau din trecut.",
+	"mutator_error_habit_list_required": "Poți înregistra doar aparițiile elementelor dintr-o listă de obiceiuri.",
 	"template_list_title_limit": "Titlul listei este prea lung. {limit}",
 	"template_list_rows_limit": "Acest șablon de listă conține prea multe sarcini și subsarcini. {limit}",
 	"template_task_subtasks_limit": "Sarcina „{task}” are prea multe subsarcini. {limit}",

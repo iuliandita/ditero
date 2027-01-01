@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { publicApiRoutes } from "../../src/server/public-api/routes.ts";
@@ -7,6 +8,8 @@ import {
 	listPersonalAccessTokens,
 	revokePersonalAccessToken,
 } from "../../src/server/public-api/tokens.ts";
+import { mutators } from "../../src/zero/mutators.ts";
+import { schema } from "../../src/zero/schema.gen.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -109,6 +112,28 @@ test("completion commits native history, karma and owner receipt once", async ()
 	expect(await counts()).toEqual({ history: 1, karma: 1, receipts: 1 });
 	expect((await request()).status).toBe(200);
 	expect(await counts()).toEqual({ history: 1, karma: 1, receipts: 2 });
+});
+
+test("reopening an API-completed task reverses its award and replay stays a no-op", async () => {
+	const key = randomUUID();
+	expect((await request(body, key)).status).toBe(200);
+	expect(await counts()).toEqual({ history: 1, karma: 1, receipts: 1 });
+	await zeroNodePg(schema, runtime).transaction((tx) =>
+		mutators.task.update.fn({
+			tx,
+			ctx: { id: "complete-alice" },
+			args: { id: taskId, done: false },
+		}),
+	);
+	const replay = await request(body, key);
+	expect(replay.status).toBe(200);
+	expect(await replay.json()).toMatchObject({
+		data: { id: taskId, done: false },
+	});
+	expect(await counts()).toEqual({ history: 2, karma: 0, receipts: 1 });
+	expect((await admin.query("select points from karma")).rows).toEqual([
+		{ points: 0 },
+	]);
 });
 test("recurring replay cannot advance another occurrence and stale observations refuse", async () => {
 	const due = "2026-10-04T12:00:00.000Z";

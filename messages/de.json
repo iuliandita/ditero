@@ -1623,6 +1623,8 @@
 	],
 	"mutator_error_denied": "Dazu hast du keine Berechtigung.",
 	"mutator_error_label_name_taken": "Ein Label mit diesem Namen gibt es schon.",
+	"mutator_error_habit_date_invalid": "Wähle ein gültiges Datum, das heute oder früher liegt.",
+	"mutator_error_habit_list_required": "Du kannst nur Einträge aus einer Gewohnheitenliste protokollieren.",
 	"template_list_title_limit": "Der Listentitel ist zu lang. {limit}",
 	"template_list_rows_limit": "Diese Listenvorlage enthält zu viele Aufgaben und Unteraufgaben. {limit}",
 	"template_task_subtasks_limit": "Die Aufgabe „{task}“ hat zu viele Unteraufgaben. {limit}",

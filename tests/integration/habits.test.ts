@@ -242,6 +242,7 @@ async function call<A>(
 }
 
 const DAY = 86_400_000;
+const HABIT_DATE = new Date().toISOString().slice(0, 10);
 const ANCHOR = Date.UTC(2026, 0, 1); // fixed due-date anchor for recurring tasks
 
 const mUsers = [
@@ -385,6 +386,72 @@ async function logRow(habitId: string, date: string) {
 }
 
 describe("M2 habit/recurrence/focus/karma mutators", () => {
+	describe("habit.log bounds", () => {
+		function log(habitId: string, date: string) {
+			return call(
+				mutators.habit.log,
+				{ id: "hm-owner" },
+				{ habitId, date, status: "done" },
+			);
+		}
+
+		test("refuses a task on an ordinary list", async () => {
+			await expect(log("hm-t-plain", HABIT_DATE)).rejects.toThrow(
+				"[code:habit_list_required]",
+			);
+			expect(await logRow("hm-t-plain", HABIT_DATE)).toBeUndefined();
+			expect(await karmaRow("hm-owner")).toBeUndefined();
+		});
+
+		test.each([
+			["2024-02-29", true],
+			["2026-07-14", true], // UTC-12
+			["2026-07-16", true], // UTC+14
+			["2026-07-17", false],
+			["2026-02-29", false],
+			["2026-04-31", false],
+			["0000-01-01", false],
+		])("checks calendar day %s (%s)", async (date, allowed) => {
+			const clock = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(Date.UTC(2026, 6, 15, 11));
+			try {
+				if (allowed) {
+					await log("hm-habit", date);
+					expect(await logRow("hm-habit", date)).toBeDefined();
+				} else {
+					await expect(log("hm-habit", date)).rejects.toThrow(
+						"[code:habit_date_invalid]",
+					);
+					expect(await logRow("hm-habit", date)).toBeUndefined();
+					expect(await karmaRow("hm-owner")).toBeUndefined();
+				}
+			} finally {
+				clock.mockRestore();
+			}
+		});
+
+		test.each([
+			["2026-06-15", 4],
+			["2026-06-14", 0],
+		])("scores a logged occurrence on %s at the UTC window boundary", async (date, delta) => {
+			const clock = vi
+				.spyOn(Date, "now")
+				.mockReturnValue(Date.UTC(2026, 6, 15, 0, 1));
+			try {
+				await log("hm-habit", date);
+				expect(await logRow("hm-habit", date)).toMatchObject({
+					status: "done",
+					karmaDelta: delta,
+				});
+				expect((await karmaRow("hm-owner"))?.points ?? 0).toBe(delta);
+				expect(await eventCount("hm-owner")).toBe(delta > 0 ? 1 : 0);
+			} finally {
+				clock.mockRestore();
+			}
+		});
+	});
+
 	beforeAll(async () => {
 		await mWipe();
 		await db
@@ -773,8 +840,6 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 	});
 
 	describe("habit.log", () => {
-		const DATE = "2026-07-14";
-
 		test.each([
 			["hm-owner", "owner"],
 			["hm-admin", "admin"],
@@ -783,9 +848,9 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.log,
 				{ id: uid },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
-			expect((await logRow("hm-habit", DATE)).status).toBe("done");
+			expect((await logRow("hm-habit", HABIT_DATE)).status).toBe("done");
 		});
 
 		test.each([["hm-viewer"], ["hm-out"]])("%s is denied", async (uid) => {
@@ -793,7 +858,7 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 				call(
 					mutators.habit.log,
 					{ id: uid },
-					{ habitId: "hm-habit", date: DATE, status: "done" },
+					{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 				),
 			).rejects.toThrow(/access denied/);
 		});
@@ -802,7 +867,7 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(4); // habit base 3 + priority 1
 			expect(await eventCount("hm-owner")).toBe(1);
@@ -810,7 +875,7 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(4);
 			expect(await eventCount("hm-owner")).toBe(1);
@@ -820,17 +885,17 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "skipped" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "skipped" },
 			);
-			expect((await logRow("hm-habit", DATE)).status).toBe("skipped");
+			expect((await logRow("hm-habit", HABIT_DATE)).status).toBe("skipped");
 			expect(await karmaRow("hm-owner")).toBeUndefined();
 			// Upsert to done on the same date now awards.
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
-			expect((await logRow("hm-habit", DATE)).status).toBe("done");
+			expect((await logRow("hm-habit", HABIT_DATE)).status).toBe("done");
 			expect((await karmaRow("hm-owner")).points).toBe(4);
 		});
 
@@ -851,7 +916,7 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 					{ id: "hm-owner" },
 					{
 						habitId: "hm-habit",
-						date: DATE,
+						date: HABIT_DATE,
 						status: "maybe" as "done",
 					},
 				),
@@ -860,30 +925,59 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 	});
 
 	describe("habit.unlog", () => {
-		const DATE = "2026-07-14";
-
 		test("previously-done unlog balances the ledger and removes the row", async () => {
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(4);
 			await call(
 				mutators.habit.unlog,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE },
+				{ habitId: "hm-habit", date: HABIT_DATE },
 			);
-			expect(await logRow("hm-habit", DATE)).toBeUndefined();
+			expect(await logRow("hm-habit", HABIT_DATE)).toBeUndefined();
 			expect((await karmaRow("hm-owner")).points).toBe(0); // 4 award + -4 compensation
 			expect(await eventCount("hm-owner")).toBe(2); // award + compensating event
+		});
+
+		test.each([
+			["moved task", HABIT_DATE],
+			["future date", "2099-01-01"],
+			["impossible date", "2026-02-29"],
+		])("removes a legacy log for a %s", async (scenario, date) => {
+			await db.insert(tables.karma).values({ userId: "hm-owner", points: 4 });
+			await db.insert(tables.habitLog).values({
+				id: "hm-legacy-log",
+				habitId: "hm-habit",
+				date,
+				status: "done",
+				completedBy: "hm-owner",
+				karmaDelta: 4,
+			});
+			if (scenario === "moved task") {
+				await call(
+					mutators.task.move,
+					{ id: "hm-owner" },
+					{ id: "hm-habit", listId: "hm-l", sortKey: "a7" },
+				);
+			}
+			const args = { habitId: "hm-habit", date };
+			await expect(
+				call(mutators.habit.unlog, { id: "hm-viewer" }, args),
+			).rejects.toThrow(/access denied/);
+			await call(mutators.habit.unlog, { id: "hm-owner" }, args);
+			expect(await logRow("hm-habit", date)).toBeUndefined();
+			expect((await karmaRow("hm-owner")).points).toBe(0);
+			expect(await eventCount("hm-owner")).toBe(1);
 		});
 
 		test("no row -> no-op", async () => {
 			await call(
 				mutators.habit.unlog,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE },
+				{ habitId: "hm-habit", date: HABIT_DATE },
 			);
 			expect(await karmaRow("hm-owner")).toBeUndefined();
 		});
@@ -1067,28 +1161,54 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 	// from the RECORDED delta (immune to priority change), and non-recurring
 	// task.complete idempotency.
 	describe("karma-inflation regressions", () => {
-		const DATE = "2026-07-14";
-
-		test("done -> skipped revokes the award, then done re-awards exactly once", async () => {
+		test.each([
+			["skipped", true],
+			["unlog", true],
+			["skipped", false],
+			["unlog", false],
+		] as const)("%s compensates the recorded recipient when known (%s)", async (operation, attributed) => {
+			const args = { habitId: "hm-habit", date: HABIT_DATE };
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ ...args, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(4);
-			// Flip to skipped: award revoked, points return to the pre-award value.
+			await db.insert(tables.karma).values({ userId: "hm-member", points: 15 });
+			if (!attributed) {
+				await db
+					.update(tables.habitLog)
+					.set({ completedBy: null })
+					.where(eq(tables.habitLog.habitId, "hm-habit"));
+			}
+			const undo = () =>
+				operation === "skipped"
+					? call(
+							mutators.habit.log,
+							{ id: "hm-member" },
+							{ ...args, status: "skipped" },
+						)
+					: call(mutators.habit.unlog, { id: "hm-member" }, args);
+			await undo();
+			await undo();
+			expect((await karmaRow("hm-member")).points).toBe(15);
+			expect(await eventCount("hm-member")).toBe(0);
+			expect((await karmaRow("hm-owner")).points).toBe(attributed ? 0 : 4);
+			const row = await logRow("hm-habit", HABIT_DATE);
+			if (operation === "skipped") {
+				expect(row).toMatchObject({
+					status: "skipped",
+					completedBy: null,
+					karmaDelta: 0,
+				});
+			} else {
+				expect(row).toBeUndefined();
+			}
+			if (!attributed) return;
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "skipped" },
-			);
-			expect((await karmaRow("hm-owner")).points).toBe(0);
-			expect((await logRow("hm-habit", DATE)).karmaDelta).toBe(0);
-			// Flip back to done: awards once more, not doubled.
-			await call(
-				mutators.habit.log,
-				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ ...args, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(4);
 			// Ledger: +4, -4, +4 = 4 (net one award).
@@ -1098,6 +1218,9 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 				.where(eq(tables.karmaEvent.userId, "hm-owner"));
 			expect(events.reduce((sum, e) => sum + e.delta, 0)).toBe(4);
 			expect(events).toHaveLength(3);
+			expect(events).toContainEqual(
+				expect.objectContaining({ delta: -4, reason: "habit_undo" }),
+			);
 		});
 
 		test("unlog compensates the recorded delta, immune to a priority change", async () => {
@@ -1109,10 +1232,10 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.log,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE, status: "done" },
+				{ habitId: "hm-habit", date: HABIT_DATE, status: "done" },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(7);
-			expect((await logRow("hm-habit", DATE)).karmaDelta).toBe(7);
+			expect((await logRow("hm-habit", HABIT_DATE)).karmaDelta).toBe(7);
 			// Priority later drops to 0; a recompute would compensate only 5 and leave
 			// 2 phantom points. The recorded delta compensates the exact 7.
 			await db
@@ -1122,7 +1245,7 @@ describe("M2 habit/recurrence/focus/karma mutators", () => {
 			await call(
 				mutators.habit.unlog,
 				{ id: "hm-owner" },
-				{ habitId: "hm-habit", date: DATE },
+				{ habitId: "hm-habit", date: HABIT_DATE },
 			);
 			expect((await karmaRow("hm-owner")).points).toBe(0);
 			const events = await db

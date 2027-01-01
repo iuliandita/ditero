@@ -62,11 +62,14 @@ const HABIT = "ak-habit";
 const OTHER_TASK = "ak-task2";
 const taskIds = [TASK, HABIT, OTHER_TASK] as const;
 
-// 2026-08-01T20:00Z is 2026-08-02 local in Pacific/Auckland (UTC+12), so the
-// habit-log date assertion fails if the occurrence is bucketed in UTC.
 const OCCURRENCE = new Date("2026-08-01T20:00:00Z");
+// 20:00 UTC is already the following day in Pacific/Auckland.
+const HABIT_OCCURRENCE = new Date(Date.now() - 86_400_000);
+HABIT_OCCURRENCE.setUTCHours(20, 0, 0, 0);
 const MEMBER_TZ = "Pacific/Auckland";
-const LOCAL_DATE = "2026-08-02";
+const LOCAL_DATE = new Date(HABIT_OCCURRENCE.getTime() + 86_400_000)
+	.toISOString()
+	.slice(0, 10);
 
 type Ctx = { id: string };
 async function call<A>(
@@ -137,7 +140,7 @@ async function seedReminder(
 	await db.insert(tables.reminderState).values({
 		id,
 		taskId: TASK,
-		occurrenceAt: OCCURRENCE,
+		occurrenceAt: fields.taskId === HABIT ? HABIT_OCCURRENCE : OCCURRENCE,
 		recipientUserId,
 		status: "pending",
 		fireCount: 1,
@@ -977,6 +980,105 @@ describe("in-app reminder.ack mutator", () => {
 // that unless the rows they leave are compared directly -- which is how
 // nextAttemptAt came to be cleared on one path and not the other.
 describe("both ack paths leave the same rows", () => {
+	test.each([
+		"task.complete",
+		"task.update",
+		"in_app",
+		"capability",
+	] as const)("%s replaces a stale award link without debiting the old award", async (via) => {
+		await call(mutators.task.complete, { id: OWNER }, { id: TASK });
+		await db
+			.update(tables.task)
+			.set({ done: false, completedAt: null })
+			.where(eq(tables.task.id, TASK));
+
+		if (via === "task.complete") {
+			await call(mutators.task.complete, { id: MEMBER }, { id: TASK });
+		} else if (via === "task.update") {
+			await call(
+				mutators.task.update,
+				{ id: MEMBER },
+				{ id: TASK, done: true },
+			);
+		} else {
+			const reminderId = await seedReminder("ak-stale-award", MEMBER);
+			if (via === "capability") {
+				expect(
+					(await postAck(await mintCapability(reminderId, MEMBER))).status,
+				).toBe(200);
+			} else {
+				await call(mutators.reminder.ack, { id: MEMBER }, { id: reminderId });
+			}
+		}
+		expect((await taskRow(TASK)).done).toBe(true);
+		const ledger = () =>
+			db
+				.select({
+					taskId: tables.karmaEvent.taskId,
+					userId: tables.karmaEvent.userId,
+					delta: tables.karmaEvent.delta,
+				})
+				.from(tables.karmaEvent)
+				.where(inArray(tables.karmaEvent.userId, [MEMBER, OWNER]));
+		const oldAward = { taskId: null, userId: OWNER, delta: 5 };
+		const awards = await ledger();
+		if (via === "task.update") {
+			expect(awards).toEqual([oldAward]);
+		} else {
+			expect(awards).toHaveLength(2);
+			expect(awards).toContainEqual(oldAward);
+			expect(awards).toContainEqual({ taskId: TASK, userId: MEMBER, delta: 5 });
+		}
+		await call(mutators.task.update, { id: OWNER }, { id: TASK, done: false });
+		expect(await ledger()).toEqual([oldAward]);
+		const scores = await db
+			.select({ userId: tables.karma.userId, points: tables.karma.points })
+			.from(tables.karma)
+			.where(inArray(tables.karma.userId, [MEMBER, OWNER]))
+			.orderBy(tables.karma.points);
+		expect(scores).toEqual(
+			via === "task.update"
+				? [{ userId: OWNER, points: 5 }]
+				: [
+						{ userId: MEMBER, points: 0 },
+						{ userId: OWNER, points: 5 },
+					],
+		);
+	});
+
+	test.each([
+		"capability",
+		"in_app",
+	] as const)("%s completion is reversible and an acknowledged reminder cannot complete again", async (via) => {
+		const reminderId = await seedReminder("ak-reversible", MEMBER);
+		const siblingId = await seedReminder("ak-reversible-sibling", OWNER);
+		const siblingToken = await mintCapability(siblingId, OWNER);
+		if (via === "capability") {
+			expect(
+				(await postAck(await mintCapability(reminderId, MEMBER))).status,
+			).toBe(200);
+		} else {
+			await call(mutators.reminder.ack, { id: MEMBER }, { id: reminderId });
+		}
+		expect((await taskRow(TASK)).done).toBe(true);
+		const ledger = () =>
+			db
+				.select()
+				.from(tables.karmaEvent)
+				.where(inArray(tables.karmaEvent.userId, [MEMBER, OWNER]));
+		expect(await ledger()).toMatchObject([{ userId: MEMBER, delta: 5 }]);
+		await call(mutators.task.update, { id: OWNER }, { id: TASK, done: false });
+		await call(mutators.reminder.ack, { id: MEMBER }, { id: reminderId });
+		expect((await postAck(siblingToken)).status).toBe(200);
+		expect((await taskRow(TASK)).done).toBe(false);
+		expect(await ledger()).toEqual([]);
+		const scores = await db
+			.select()
+			.from(tables.karma)
+			.where(inArray(tables.karma.userId, [MEMBER, OWNER]));
+		expect(scores).toMatchObject([{ userId: MEMBER, points: 0 }]);
+	});
+
 	// Fields a reminder_state row carries after an ack, in both directions.
 	const ackShape = (row: typeof tables.reminderState.$inferSelect) => ({
 		status: row.status,
@@ -1036,19 +1138,23 @@ describe("both ack paths leave the same rows", () => {
 		};
 	}
 
-	test("identical karma and habit_log for a habit-kind ack", async () => {
-		const viaRoute = await seedReminder("ak-par3", MEMBER, { taskId: HABIT });
+	test.each([
+		["recent", HABIT_OCCURRENCE, 3],
+		["older", new Date(Date.now() - 32 * 86_400_000), 0],
+	] as const)("identical karma and habit_log for a %s habit-kind ack", async (_age, occurrenceAt, karmaDelta) => {
+		const fields = { taskId: HABIT, occurrenceAt };
+		const viaRoute = await seedReminder("ak-par3", MEMBER, fields);
 		await postAck(await mintCapability(viaRoute, MEMBER));
 		const routeShape = await karmaAndLogShape();
 
 		await wipeVolatile();
-		const viaMutator = await seedReminder("ak-par4", MEMBER, { taskId: HABIT });
+		const viaMutator = await seedReminder("ak-par4", MEMBER, fields);
 		await call(mutators.reminder.ack, { id: MEMBER }, { id: viaMutator });
 
 		expect(await karmaAndLogShape()).toEqual(routeShape);
-		expect(routeShape.logs).toHaveLength(1);
-		expect(routeShape.events).toHaveLength(1);
-		expect(routeShape.karma[0].points).toBeGreaterThan(0);
+		expect(routeShape.logs).toMatchObject([{ status: "done", karmaDelta }]);
+		expect(routeShape.events).toHaveLength(karmaDelta > 0 ? 1 : 0);
+		expect(routeShape.karma[0]?.points ?? 0).toBe(karmaDelta);
 	});
 
 	// The viewer decision is only defensible if it is observable afterwards:

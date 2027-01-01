@@ -30,6 +30,8 @@ const MUTATOR_ERROR_MESSAGES: Record<MutatorErrorCode, (e: unknown) => string> =
 		workspace_last_owner: () => m.workspace_leave_last_owner(),
 		workspace_personal_leave: () => m.workspace_leave_personal(),
 		label_name_taken: () => m.mutator_error_label_name_taken(),
+		habit_date_invalid: () => m.mutator_error_habit_date_invalid(),
+		habit_list_required: () => m.mutator_error_habit_list_required(),
 	};
 
 export function contentLimitMessage(

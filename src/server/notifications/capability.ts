@@ -337,13 +337,14 @@ function drizzleAckStore(tx: DbTransaction): AckStore {
 				completedBy: row.completedBy,
 			});
 		},
-		async awardKarma(userId, delta, reason, date) {
+		async awardKarma(userId, delta, reason, date, taskId) {
 			const now = new Date();
 			const existing = await tx
 				.select({ points: tables.karma.points })
 				.from(tables.karma)
 				.where(eq(tables.karma.userId, userId))
-				.limit(1);
+				.limit(1)
+				.for("no key update");
 			const next = karmaWrite(existing[0]?.points ?? 0, delta);
 			if (existing.length > 0) {
 				await tx
@@ -355,9 +356,16 @@ function drizzleAckStore(tx: DbTransaction): AckStore {
 					.insert(tables.karma)
 					.values({ userId, ...next, updatedAt: now });
 			}
+			if (taskId !== undefined) {
+				await tx
+					.update(tables.karmaEvent)
+					.set({ taskId: null })
+					.where(eq(tables.karmaEvent.taskId, taskId));
+			}
 			await tx.insert(tables.karmaEvent).values({
 				id: randomUUID(),
 				userId,
+				taskId,
 				date,
 				delta,
 				reason,
@@ -557,6 +565,7 @@ export async function redeemAckCapability(
 				throw new AckCompletionDenied(
 					"task activation is incomplete or changed",
 				);
+			if (reminder.status === "acked") return capability.recipient_user_id;
 
 			// Completion runs first so its outcome can be recorded on the row: a
 			// denial throws and rolls everything back, so nothing observes the
