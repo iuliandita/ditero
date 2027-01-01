@@ -27,6 +27,7 @@ import type { OutboxRow } from "../../src/server/notifications/worker.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 import { withZeroUserContext } from "../../src/zero/task-activation.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL required");
@@ -811,7 +812,13 @@ test.each<{ name: string; revoke: (f: Fixture) => Promise<unknown> }>([
 				f.workspaceId,
 			]);
 			const response = await new Elysia()
-				.use(accountDeletionRoutes(impatient, guardsFor(f.a.owner.userId)))
+				.use(
+					accountDeletionRoutes(
+						impatient,
+						guardsFor(f.a.owner.userId),
+						acceptProof,
+					),
+				)
 				.handle(
 					new Request("http://localhost/api/account/delete", {
 						method: "POST",
