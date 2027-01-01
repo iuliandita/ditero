@@ -12,8 +12,8 @@ overrides:
   'protobufjs@7': 7.6.6
   'semver@7': 7.8.6
   'cloudevents@10.0.0>uuid': 11.1.1
-  '@opentelemetry/core@2.7.1': 2.8.0
-  '@opentelemetry/propagator-jaeger@2.7.1': 2.9.0
+  '@opentelemetry/core@2.7.1': 2.12.2
+  '@opentelemetry/propagator-jaeger@2.7.1': 2.12.0
   'fast-uri@3.1.5': 3.1.9
   'fast-uri@4.1.2': 4.2.4
   systeminformation: 5.33.18
