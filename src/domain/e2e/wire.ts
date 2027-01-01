@@ -16,6 +16,7 @@ import {
 // nonce size stays decodable, which a fixed 12-byte split would not be.
 
 export const MAX_WRAPPED_LENGTH = 64 * 1024;
+export const E2E_ACCOUNT_HEADER = "x-ditero-e2e-account";
 
 type WrappedLayout = { nonceBytes: number };
 

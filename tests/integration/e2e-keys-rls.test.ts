@@ -9,6 +9,8 @@ import {
 } from "vitest";
 import zeroConfig from "../../drizzle-zero.config.ts";
 import { withUserContext } from "../../src/db/user-context.ts";
+import { deriveTextKey, sealText } from "../../src/domain/e2e/text.ts";
+import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import {
 	markGrantFailed,
 	myWorkspaceKeys,
@@ -16,6 +18,7 @@ import {
 	requestWorkspaceKey,
 	submitGrant,
 } from "../../src/server/e2e/grants.ts";
+import { readPrivateKeys } from "../../src/server/e2e/private-workspaces.ts";
 import {
 	pendingProvisions,
 	provisionWorkspace,
@@ -102,6 +105,86 @@ const asAlice = <T extends QueryResultRow>(sql: string, values?: unknown[]) =>
 	withUserContext(runtimePool, "u_alice", (c) => c.query<T>(sql, values));
 const asBob = <T extends QueryResultRow>(sql: string, values?: unknown[]) =>
 	withUserContext(runtimePool, "u_bob", (c) => c.query<T>(sql, values));
+
+test("private key reads require the exact owner seat and keep retained wraps out of standard reads", async () => {
+	const workspace = newPrivateId();
+	const other = newPrivateId();
+	for (const id of [workspace, other]) {
+		const key = await deriveTextKey(new Uint8Array(32), id, 1);
+		const name = await sealText("Private test", key, "workspace.name", id);
+		await pool.query(
+			"insert into workspace (id, name, owner_id, kind) values ($1, $2, 'u_alice', 'shared')",
+			[id, name],
+		);
+		await pool.query(
+			"insert into membership (id, user_id, workspace_id, role) values ($1, 'u_alice', $1, 'owner')",
+			[id],
+		);
+	}
+	await pool.query(
+		`insert into workspace_key (id, workspace_id, version, commitment, minted_by, active, retired_at)
+		 values ('wk_retired', $1, 1, 'retired', 'u_alice', false, now()),
+		        ('wk_active', $1, 2, 'active', 'u_alice', true, null),
+		        ('wk_wrong_seat', $1, 3, 'wrong seat', 'u_alice', false, now()),
+		        ('wk_standard', 'ws_alice', 1, 'standard', 'u_alice', true, null)`,
+		[workspace],
+	);
+	// Seed a mismatched wrap as the fixture owner. The runtime can see that own
+	// row through RLS, so the exact membership join has to exclude it.
+	await pool.query(
+		`insert into membership_key (id, membership_id, user_id, workspace_id, key_version,
+		 enc, ciphertext, recipient_public_key, granted_by)
+		 values ('mk_retired', $1, 'u_alice', $1, 1, 'enc', 'ct', 'pk', 'u_alice'),
+		        ('mk_active', $1, 'u_alice', $1, 2, 'enc', 'ct', 'pk', 'u_alice'),
+		        ('mk_wrong_seat', $2, 'u_alice', $1, 3, 'enc', 'ct', 'pk', 'u_alice'),
+		        ('mk_standard', 'm_alice', 'u_alice', 'ws_alice', 1, 'enc', 'ct', 'pk', 'u_alice')`,
+		[workspace, other],
+	);
+	await pool.query(
+		`insert into key_grant_request (id, membership_id, user_id, workspace_id, requested_version)
+		 values ('private_fixture_request', $1, 'u_alice', $1, 1)`,
+		[workspace],
+	);
+	expect(
+		(await asAlice("select id from membership_key where id = 'mk_wrong_seat'"))
+			.rowCount,
+	).toBe(1);
+	const privateKeys = (id: string) =>
+		withUserContext(runtimePool, id, (client) => readPrivateKeys(client, id));
+	const expected = {
+		workspaceId: workspace,
+		enc: "enc",
+		ciphertext: "ct",
+		recipientPublicKey: "pk",
+		requestId: null,
+	};
+	expect(await privateKeys("u_alice")).toEqual([
+		{
+			...expected,
+			membershipKeyId: "mk_retired",
+			keyVersion: 1,
+			commitment: "retired",
+			active: false,
+		},
+		{
+			...expected,
+			membershipKeyId: "mk_active",
+			keyVersion: 2,
+			commitment: "active",
+			active: true,
+		},
+	]);
+	expect(await privateKeys("u_bob")).toEqual([]);
+	const standard = await withUserContext(runtimePool, "u_alice", (client) =>
+		myWorkspaceKeys(client, "u_alice"),
+	);
+	expect(standard.map((row) => row.workspaceId)).toEqual(["ws_alice"]);
+	await pool.query("update workspace set owner_id = 'u_bob' where id = $1", [
+		workspace,
+	]);
+	expect(await privateKeys("u_alice")).toEqual([]);
+	expect(await privateKeys("u_bob")).toEqual([]);
+});
 
 test.each([
 	"member",

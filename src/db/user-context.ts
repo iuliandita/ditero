@@ -12,10 +12,12 @@ export async function withLiveUserContext<T>(
 	pool: Pool,
 	userId: string,
 	callback: (client: PoolClient) => Promise<T>,
+	lock: "key share" | "update" = "key share",
 ): Promise<T> {
 	return withUserContext(pool, userId, async (client) => {
 		const live = await client.query(
-			'select id from "user" where id = $1 and deleted_at is null for key share',
+			`select id from "user" where id = $1 and deleted_at is null
+			 for ${lock === "update" ? "update" : "key share"}`,
 			[userId],
 		);
 		if (live.rowCount !== 1) throw new UserContextError();

@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import { privateWorkspacePolicy } from "../config/private-workspaces.ts";
 
 let app: typeof import("./index.ts").app;
 let pool: typeof import("../db/client.ts").pool | undefined;
@@ -226,9 +227,15 @@ const recordedStandardEdits = [
 	"POST /api/refused-edits/dismiss",
 ];
 
+const guardedPrivateContentRoutes = [
+	"GET /api/e2e/private-workspaces/keys",
+	"POST /api/e2e/private-workspaces",
+];
+
 test("every registered HTTP method and path has a content classification", () => {
 	const classified = [
 		...guardedContentRoutes,
+		...(privateWorkspacePolicy().open ? guardedPrivateContentRoutes : []),
 		...routesWithoutContentReferences,
 		...recordedStandardEdits,
 	];
