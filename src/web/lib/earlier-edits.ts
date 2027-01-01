@@ -1,3 +1,8 @@
+import {
+	type EarlierEditRecovery,
+	readRecoveryGroups,
+} from "./earlier-edit-recovery.ts";
+
 // Zero keeps each client schema version in its own IndexedDB database. A new
 // Zero protocol (1.9 to 1.11) or Ditero schema starts an empty one, and edits
 // that never reached the server stay behind in the earlier one: Zero runs
@@ -69,6 +74,7 @@ export type EarlierEditsScanOptions = {
 const REQUEST_TIMEOUT_MS = 5_000;
 const TOTAL_TIMEOUT_MS = 30_000;
 const MAX_CANDIDATES = 20;
+const MAX_RECOVERY_ROWS = 2_000;
 // As in Zero's collector: how long an unused database is kept.
 const UNUSED_MS = 2 * 24 * 60 * 60 * 1000;
 
@@ -746,4 +752,77 @@ export async function findEarlierUnsyncedEdits(
 	idb: IDBFactory = indexedDB,
 ): Promise<string[]> {
 	return (await scanEarlierUnsyncedEdits(idbName, () => {}, { idb })).found;
+}
+
+export async function readEarlierUnsyncedEdits(
+	idbName: string,
+	{
+		idb = indexedDB,
+		inMemory = false,
+		signal,
+	}: { idb?: IDBFactory; inMemory?: boolean; signal?: AbortSignal } = {},
+): Promise<EarlierEditRecovery> {
+	const result: EarlierEditRecovery = { edits: [], incomplete: false };
+	const scope = databaseScope(idbName);
+	if (!scope) return { ...result, incomplete: true };
+	const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+	const step = () => {
+		signal?.throwIfAborted();
+		const left = deadline - Date.now();
+		if (left <= 0) throw new ScanTimeout();
+		return Math.min(REQUEST_TIMEOUT_MS, left);
+	};
+	try {
+		const own = (await registeredDatabases(idb, step)).filter(
+			(entry) => entry.replicacheName === scope && entry.erasedAt === undefined,
+		);
+		const candidates = own.filter(
+			(entry) => entry.replicacheFormatVersion === FORMAT,
+		);
+		result.incomplete =
+			candidates.length !== own.length || candidates.length > MAX_CANDIDATES;
+		for (const entry of candidates.slice(0, MAX_CANDIDATES)) {
+			const rowsLeft = MAX_RECOVERY_ROWS - result.edits.length;
+			if (rowsLeft === 0) {
+				result.incomplete = true;
+				break;
+			}
+			try {
+				if (databaseScope(entry.name) !== scope)
+					throw new Error("Mismatched database scope");
+				const db = await openExisting(idb, entry.name, step());
+				try {
+					const store = db.transaction(STORE, "readonly").objectStore(STORE);
+					const read = (key: string) => {
+						const ms = step();
+						return request(store.get(key), ms);
+					};
+					const head = await read("h/client-groups");
+					if (
+						head === undefined &&
+						(await request(store.count(), step())) === 0
+					)
+						continue;
+					const recovery = await readRecoveryGroups(
+						read,
+						head,
+						entry.name === idbName &&
+							!inMemory &&
+							entry.corruptAt === undefined,
+					);
+					result.edits.push(...recovery.edits.slice(-rowsLeft));
+					result.incomplete ||=
+						recovery.incomplete || recovery.edits.length > rowsLeft;
+				} finally {
+					db.close();
+				}
+			} catch {
+				result.incomplete = true;
+			}
+		}
+	} catch {
+		result.incomplete = true;
+	}
+	signal?.throwIfAborted();
+	return result;
 }

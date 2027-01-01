@@ -5,6 +5,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useState,
 } from "react";
@@ -17,6 +18,7 @@ import { ConnectionRequiredError } from "./connection-required.ts";
 import {
 	discardDamagedCopy,
 	type EarlierEditsScan,
+	readEarlierUnsyncedEdits,
 	scanOnceOpen,
 	withoutCopies,
 } from "./earlier-edits.ts";
@@ -34,6 +36,7 @@ import { watchZeroAuth } from "./zero-auth.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
 import {
 	createAfterZeroRetirement,
+	isZeroClientOwnerActive,
 	onlyPageWithReplica,
 	registerZeroClient,
 	retirementErrorMessage,
@@ -86,6 +89,8 @@ export function AppZeroProvider({
 	const [client, setClient] = useState<{
 		zero: ZeroClient;
 		endpoint: string;
+		runtime: ZeroRuntime;
+		storageFailure: () => { inMemory: boolean } | undefined;
 		tracker: SyncTracker;
 		refusedEdits: RefusedEdits | null;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
@@ -273,7 +278,7 @@ export function AppZeroProvider({
 			if (created && !cancelled) {
 				setStartupFailed(false);
 				setConnectionFailed(false);
-				setClient(created);
+				setClient({ ...created, runtime });
 				void onlyPageWithReplica(userID)
 					.then((alone) =>
 						scanOnceOpen(
@@ -326,6 +331,38 @@ export function AppZeroProvider({
 		};
 	}, [userID, runtime, startupAttempt]);
 
+	const recoveryOwner = useRef<{ runtime: ZeroRuntime; userID: string } | null>(
+		null,
+	);
+	useLayoutEffect(() => {
+		recoveryOwner.current = { runtime, userID };
+		return () => {
+			recoveryOwner.current = null;
+		};
+	}, [runtime, userID]);
+	const isRecoveryCurrent = useCallback(
+		() =>
+			client !== null &&
+			client.runtime === recoveryOwner.current?.runtime &&
+			client.zero.userID === recoveryOwner.current?.userID &&
+			isZeroClientOwnerActive(client.zero),
+		[client],
+	);
+	const unopened =
+		earlierEdits?.zero === client?.zero && earlierEdits?.scan.unopened;
+	const loadRecovery = useCallback(
+		(signal: AbortSignal) => {
+			if (!client || !isRecoveryCurrent())
+				return Promise.reject(new Error("Local recovery owner changed"));
+			return readEarlierUnsyncedEdits(client.zero.idbName, {
+				inMemory:
+					client.storageFailure()?.inMemory ?? unopened === client.zero.idbName,
+				signal,
+			});
+		},
+		[client, isRecoveryCurrent, unopened],
+	);
+
 	if (startupFailed && connectionFailed)
 		return <ConnectionRequired onRetry={retryStartup} />;
 	if (startupFailed)
@@ -343,15 +380,26 @@ export function AppZeroProvider({
 		);
 	if (!client) return <ShellSkeleton />;
 	const scan =
+		client.runtime === runtime &&
+		client.zero.userID === userID &&
 		earlierEdits?.zero === client.zero
 			? withoutCopies(earlierEdits.scan, deletedCopies)
 			: undefined;
 	const damaged = scan?.damaged?.names;
+	const pickLocalFile =
+		runtime.kind === "native" ? runtime.pickLocalFile : undefined;
 	return (
 		<ZeroProvider zero={client.zero}>
 			{scan && (scan.found.length > 0 || scan.incomplete || damaged) && (
 				<EarlierEditsNotice
+					key={client.zero.clientID}
 					scan={scan}
+					recovery={{
+						load: loadRecovery,
+						isCurrent: isRecoveryCurrent,
+						canDownload: runtime.kind === "browser" || !!pickLocalFile,
+						pickFile: pickLocalFile,
+					}}
 					onDiscardDamaged={
 						damaged &&
 						(async () => {

@@ -113,7 +113,7 @@ async function person() {
 		"insert into task (id, list_id, title, sort_key) values ($1, $2, 'Original', 'a0')",
 		[taskId, listId],
 	);
-	return { userId, cookie, taskId };
+	return { userId, cookie, taskId, workspaceId };
 }
 type Person = Awaited<ReturnType<typeof person>>;
 
@@ -255,6 +255,87 @@ test("keeps the text of a refused edit, once, and nothing of an accepted one", a
 	expect(rows).toHaveLength(4);
 	expect(JSON.stringify(rows)).not.toContain("access denied");
 	expect(await stored(owner)).toEqual([]);
+});
+
+test("keeps the names and template outline of newly supported refusals in the existing store", async () => {
+	const [author, owner] = [await person(), await person()];
+	const workspaceId = owner.workspaceId;
+	const rows = [
+		{
+			name: "dashboard.create",
+			args: {
+				id: randomUUID(),
+				name: "Overview",
+				scope: "workspace",
+				workspaceId,
+				panels: [],
+				sortKey: "a0",
+			},
+		},
+		{
+			name: "dashboard.update",
+			args: { id: randomUUID(), name: "New overview" },
+		},
+		{
+			name: "template.instantiateList",
+			args: {
+				templateId: randomUUID(),
+				listId: randomUUID(),
+				name: "Trip",
+				workspaceId,
+				sortKey: "a0",
+			},
+		},
+		{
+			name: "template.instantiateContent",
+			args: {
+				listId: randomUUID(),
+				name: "Packing list",
+				workspaceId,
+				sortKey: "a0",
+				content: {
+					kind: "list",
+					token: "secret-token",
+					tasks: [
+						{
+							title: "Pack socks",
+							key: "secret-key",
+							notes: { ciphertext: "secret-ciphertext" },
+						},
+					],
+				},
+			},
+		},
+		{
+			name: "workspace.create",
+			args: { id: randomUUID(), membershipId: "invalid", name: "Group trip" },
+		},
+	];
+	expect(await push(author, pushBody(rows))).toEqual(rows.map(() => "app"));
+	expect(
+		(await stored(author)).map(({ mutator, args }) => ({ mutator, args })),
+	).toEqual(
+		rows.map(({ name, args }, i) => ({
+			mutator: name,
+			args:
+				i === 3
+					? { name: args.name, content: { tasks: [{ title: "Pack socks" }] } }
+					: { name: args.name },
+		})),
+	);
+	expect(
+		(await list(author)).edits
+			.map(({ mutator, fields }) => ({ mutator, fields }))
+			.reverse(),
+	).toEqual(
+		rows.map(({ name, args }, i) => ({
+			mutator: name,
+			fields: [
+				{ field: "name", text: args.name },
+				...(i === 3 ? [{ field: "content", text: "- Pack socks" }] : []),
+			],
+		})),
+	);
 });
 
 test("another user can neither read nor dismiss a row, in the routes or in SQL", async () => {

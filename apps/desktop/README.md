@@ -56,6 +56,10 @@ qualification. See [database recovery](../../docs/runbooks/database-roles.md#rec
 Recovery-code downloads use the native system save dialog and account-bound write
 operations. Cancelling leaves the code visible; a failed save shows a retryable error.
 
+The unsynced edits notice offers a read-only list and a JSON download through
+the system save dialog. The file contains plain text. See
+[unsent offline edits](../../docs/runbooks/backup-restore.md#unsent-offline-edits-on-user-devices).
+
 ## Browser-only settings
 
 "Open in browser" in Settings opens the selected server's matching Notifications,

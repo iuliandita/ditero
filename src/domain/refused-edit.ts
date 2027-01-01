@@ -36,7 +36,12 @@ export const TEXT_FIELDS = {
 	"label.update": ["name"],
 	"view.create": ["name"],
 	"view.update": ["name"],
+	"dashboard.create": ["name"],
+	"dashboard.update": ["name"],
 	"template.save": ["name", "content"],
+	"template.instantiateList": ["name"],
+	"template.instantiateContent": ["name", "content"],
+	"workspace.create": ["name"],
 } as const satisfies Record<string, readonly string[]>;
 export type KeptMutator = keyof typeof TEXT_FIELDS;
 export type TextField = (typeof TEXT_FIELDS)[KeptMutator][number];
@@ -51,13 +56,15 @@ export function isKeptMutator(name: string): name is KeptMutator {
 
 type Json = Record<string, unknown>;
 function isRecord(value: unknown): value is Json {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
+	if (typeof value !== "object" || value === null) return false;
+	const prototype = Object.getPrototypeOf(value);
+	return prototype === Object.prototype || prototype === null;
 }
 function text(value: unknown): string {
 	return typeof value === "string" && value.trim() ? value : "";
 }
 
-function outline(task: unknown, indent: string): string[] {
+function outline(task: unknown, indent = ""): string[] {
 	if (!isRecord(task)) return [];
 	const amount = [text(task.quantity), text(task.unit)]
 		.filter(Boolean)
@@ -77,10 +84,8 @@ function outline(task: unknown, indent: string): string[] {
 					.split("\n")
 					.map((line) => inner + line)
 			: []),
-		...(Array.isArray(task.subtasks)
-			? task.subtasks.flatMap((subtask) =>
-					outline(isRecord(subtask) ? { ...subtask, subtasks: [] } : {}, inner),
-				)
+		...(!indent && Array.isArray(task.subtasks)
+			? task.subtasks.flatMap((subtask) => outline(subtask, inner))
 			: []),
 	];
 }
@@ -88,7 +93,28 @@ function outline(task: unknown, indent: string): string[] {
 function templateText(content: unknown): string {
 	if (!isRecord(content)) return "";
 	const tasks = Array.isArray(content.tasks) ? content.tasks : [content.task];
-	return tasks.flatMap((task) => outline(task, "")).join("\n");
+	return tasks.flatMap((task) => outline(task)).join("\n");
+}
+
+function keptTemplateTask(task: unknown, root = true): Json {
+	if (!isRecord(task)) return {};
+	const kept = Object.fromEntries(
+		TASK_FIELDS.filter(
+			(field) => Object.hasOwn(task, field) && typeof task[field] === "string",
+		).map((field) => [field, task[field]]),
+	);
+	if (root && Array.isArray(task.subtasks))
+		kept.subtasks = task.subtasks.map((subtask) =>
+			keptTemplateTask(subtask, false),
+		);
+	return kept;
+}
+
+function keptTemplateContent(content: unknown): Json {
+	if (!isRecord(content)) return {};
+	if (Array.isArray(content.tasks))
+		return { tasks: content.tasks.map((task) => keptTemplateTask(task)) };
+	return { task: keptTemplateTask(content.task) };
 }
 
 // The text a person wrote in this edit; empty for one that carries none. The
@@ -108,20 +134,22 @@ export function authoredText(
 	});
 }
 
-// Only the text fields, so nothing else in the arguments is stored. An unknown
-// mutator keeps plain strings alone: the shape of its objects says nothing here.
+// Keep the outline shape so older servers can still display stored templates.
 export function keptArgs(mutator: string, args: unknown): Json {
 	if (!isRecord(args)) return {};
 	const known = isKeptMutator(mutator);
 	const fields: readonly TextField[] = known
 		? TEXT_FIELDS[mutator]
 		: ALL_FIELDS;
-	return Object.fromEntries(
-		fields
-			.filter((field) => known || typeof args[field] === "string")
-			.filter((field) => Object.hasOwn(args, field))
-			.map((field) => [field, args[field]]),
-	);
+	const kept: Json = {};
+	for (const field of fields) {
+		if (!Object.hasOwn(args, field)) continue;
+		const value = args[field];
+		if (field === "content") {
+			if (known && isRecord(value)) kept[field] = keptTemplateContent(value);
+		} else if (typeof value === "string") kept[field] = value;
+	}
+	return kept;
 }
 
 // Open strings where a newer server may send a value this page does not know.

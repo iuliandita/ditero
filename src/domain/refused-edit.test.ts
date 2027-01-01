@@ -53,6 +53,50 @@ it.each([
 		{ name: "Trip", content: { tasks: [] } },
 	],
 	[
+		"dashboard.create",
+		{ name: "Today", panels: [], notes: "Ignored" },
+		{ name: "Today" },
+	],
+	[
+		"dashboard.update",
+		{ name: "Tomorrow", icon: "sun", notes: "Ignored" },
+		{ name: "Tomorrow" },
+	],
+	[
+		"template.instantiateList",
+		{ name: "Trip", title: "Ignored" },
+		{ name: "Trip" },
+	],
+	[
+		"workspace.create",
+		{ name: "Team", membershipId: "m", notes: "Ignored" },
+		{ name: "Team" },
+	],
+	[
+		"template.instantiateContent",
+		{
+			name: "Trip",
+			content: {
+				kind: "list",
+				token: "secret",
+				tasks: [
+					{
+						title: "Buy tickets",
+						notes: { ciphertext: "secret" },
+						priority: 1,
+						subtasks: [{ title: "Check times", token: "secret" }],
+					},
+				],
+			},
+		},
+		{
+			name: "Trip",
+			content: {
+				tasks: [{ title: "Buy tickets", subtasks: [{ title: "Check times" }] }],
+			},
+		},
+	],
+	[
 		"channel.connect",
 		{ name: "Phone", token: "secret", content: { token: "secret" } },
 		{ name: "Phone" },
@@ -60,6 +104,17 @@ it.each([
 	["task.create", null, {}],
 ])("keeps only the text fields of %s %j", (mutator, args, expected) => {
 	expect(keptArgs(mutator, args)).toEqual(expected);
+});
+
+it.each([
+	"extra text",
+	new Map(),
+	["extra text"],
+	null,
+])("keeps the name of a refused template when its content is %j", (content) => {
+	expect(
+		keptArgs("template.instantiateContent", { name: "Trip", content }),
+	).toEqual({ name: "Trip" });
 });
 
 it("turns a template into an outline and survives a malformed one", () => {
