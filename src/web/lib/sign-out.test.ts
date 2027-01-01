@@ -99,10 +99,13 @@ const schema = createSchema({
 });
 
 // A real client writing to IndexedDB. `ack` applies what the server would send
-// back once it has confirmed the edits.
+// back once it has confirmed the edits. This page does not know a `detached` one.
 async function openClient(
 	userID: string,
-	options: { storageKey?: string; schema?: unknown } = {},
+	{
+		detached = false,
+		...options
+	}: { storageKey?: string; schema?: unknown; detached?: boolean } = {},
 ) {
 	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
 	const zero = new Zero<typeof schema>({
@@ -122,17 +125,19 @@ async function openClient(
 		});
 	await zero.pendingMutations();
 	spy.mockRestore();
-	registerZeroClient(
-		userID,
-		zero,
-		() => {},
-		() => false,
-		{
-			storageFailed: () => false,
-			pendingMutations: () => zero.pendingMutations(),
-		},
-	);
+	if (!detached)
+		registerZeroClient(
+			userID,
+			zero,
+			() => {},
+			() => false,
+			{
+				storageFailed: () => false,
+				pendingMutations: () => zero.pendingMutations(),
+			},
+		);
 	return {
+		close: () => zero.close(),
 		name: zero.idbName,
 		edit: (id: string) =>
 			options.schema
@@ -188,7 +193,7 @@ it("removes the account's synced data once every edit is confirmed", async () =>
 	const client = await openClient(userID);
 	await client.edit("a");
 	await client.ack(1);
-	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 	expect(await holdsData(client.name)).toBe(true);
 	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
 		dataKept: false,
@@ -200,7 +205,7 @@ it("keeps unconfirmed edits by default and deletes them only on request", async 
 	const userID = randomUUID();
 	const kept = await openClient(userID);
 	await kept.edit("a");
-	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
 	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
 		dataKept: true,
 	});
@@ -208,12 +213,32 @@ it("keeps unconfirmed edits by default and deletes them only on request", async 
 
 	const reopened = await openClient(userID);
 	expect(reopened.name).toBe(kept.name);
-	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
 	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
 		dataKept: false,
 	});
 	expect(await holdsData(kept.name)).toBe(false);
 });
+
+it("waits for edits another client left behind while the server confirms them", async () => {
+	const userID = randomUUID();
+	const earlier = await openClient(userID, { detached: true });
+	const unsynced = (graceMs: number) => hasUnsyncedReplicas(userID, graceMs);
+	await earlier.edit("a");
+	await expect.poll(() => unsynced(0), { timeout: 5_000 }).toBe(true);
+	const waiting = unsynced(10_000);
+	await earlier.ack(1);
+	expect(await waiting).toBe(false);
+
+	await earlier.edit("b");
+	await expect.poll(() => unsynced(0), { timeout: 5_000 }).toBe(true);
+	expect(await unsynced(150)).toBe(true);
+	vi.stubGlobal("navigator", { locks, onLine: false });
+	const started = Date.now();
+	expect(await unsynced(10_000)).toBe(true);
+	expect(Date.now() - started).toBeLessThan(5_000);
+	await earlier.close();
+}, 30_000);
 
 it("counts edits an earlier schema version left behind", async () => {
 	const userID = randomUUID();
@@ -222,7 +247,7 @@ it("counts edits an earlier schema version left behind", async () => {
 	await retireZeroClients();
 	const current = await openClient(userID);
 	expect(current.name).not.toBe(older.name);
-	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
 	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
 		dataKept: true,
 	});
@@ -242,7 +267,7 @@ it("leaves other accounts and other servers alone", async () => {
 	await otherServer.edit("a");
 	await retireZeroClients();
 	const current = await openClient(userID, { storageKey: "b" });
-	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
 		dataKept: false,
 	});
@@ -334,7 +359,7 @@ it.each(damageCases)(
 			(await accountDatabases(userID)).map(({ name }) => name).sort(),
 		).toEqual([damaged, `${damaged}~1`]);
 		await current.ack(0);
-		expect(await hasUnsyncedReplicas(userID)).toBe(unsynced);
+		expect(await hasUnsyncedReplicas(userID, 0)).toBe(unsynced);
 		expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
 			dataKept: unsynced,
 		});
@@ -347,7 +372,7 @@ it.each(damageCases)(
 		});
 		expect(await databases()).not.toContain(damaged);
 		// Nothing left counts as unsynced, and the name is not used again.
-		expect(await hasUnsyncedReplicas(userID)).toBe(false);
+		expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 		expect((await openClient(userID)).name).toBe(`${damaged}~1`);
 		await retireZeroClients();
 	},
@@ -366,7 +391,7 @@ it.each([
 			lost.startsWith("h/") ? lost : `c/${rows.get("h/client-groups")}/d`,
 		),
 	);
-	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
 	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
 	expect(await holdsData(name)).toBe(true);
 });
@@ -443,7 +468,7 @@ it("signs out after another tab deleted the database", async () => {
 	await new Promise((resolve) => {
 		indexedDB.deleteDatabase(client.name).onsuccess = resolve;
 	});
-	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
 		dataKept: false,
 	});
@@ -454,13 +479,13 @@ it("leaves another account's damaged copy alone", async () => {
 	const damaged = await leaveDamagedCopy(other);
 	const userID = randomUUID();
 	const current = await openClient(userID);
-	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
 		dataKept: false,
 	});
 	expect(await holdsData(current.name)).toBe(false);
 	expect(await holdsData(damaged)).toBe(true);
-	expect(await hasUnsyncedReplicas(other)).toBe(true);
+	expect(await hasUnsyncedReplicas(other, 0)).toBe(true);
 }, 30_000);
 
 it("offers edits a closed tab saved in the replica this page still has open", async () => {
@@ -473,7 +498,7 @@ it("offers edits a closed tab saved in the replica this page still has open", as
 	await current.ack(0);
 	const [listed] = await accountDatabases(userID);
 	expect(await mayHoldUnsyncedEdits(listed, liveClientIDs())).toBe(true);
-	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
 	await retireZeroClients();
 });
 
@@ -601,7 +626,7 @@ it("does not hold up signing out when the replicas cannot be listed", async () =
 	vi.spyOn(console, "error").mockImplementation(() => {});
 	const userID = randomUUID();
 	vi.spyOn(indexedDB, "databases").mockRejectedValue(new Error("unavailable"));
-	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(false);
 	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
 });
 
