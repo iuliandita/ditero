@@ -9,6 +9,7 @@ const isolated: Omit<Parameters<typeof assertRuntimeRole>[0], "role"> = {
 	privilegedRoles: [],
 	ownedTables: [],
 	canPruneFocusIntervals: true,
+	canPruneRefusedEdits: true,
 };
 
 describe("assertRuntimeRole", () => {
@@ -55,15 +56,18 @@ describe("assertRuntimeRole", () => {
 		);
 	});
 
-	test("provides a quoted grant for missing cleanup execution", () => {
+	test.each([
+		["canPruneFocusIntervals", "prune_focus_intervals"],
+		["canPruneRefusedEdits", "prune_refused_edits"],
+	] as const)("provides a quoted grant for missing %s", (flag, name) => {
 		expect(() =>
 			assertRuntimeRole({
 				role: 'custom"runtime',
 				...isolated,
-				canPruneFocusIntervals: false,
+				[flag]: false,
 			}),
 		).toThrow(
-			'GRANT EXECUTE ON FUNCTION public.prune_focus_intervals() TO "custom""runtime";',
+			`GRANT EXECUTE ON FUNCTION public.${name}() TO "custom""runtime";`,
 		);
 	});
 });

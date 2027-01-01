@@ -196,6 +196,24 @@ describe("deriveSyncPhase", () => {
 			}),
 		).toBe("rejected");
 	});
+
+	it("shows kept edits while connected without hiding an outage", () => {
+		const kept = { ...base, refusals: "kept" as const };
+		expect(deriveSyncPhase({ ...kept, pending: 1 })).toBe("rejected");
+		expect(
+			deriveSyncPhase({
+				...kept,
+				connection: "connecting",
+				offlineSettled: true,
+			}),
+		).toBe("offline");
+	});
+
+	it("never calls it synced while the list of refused edits is unknown", () => {
+		const unknown = { ...base, refusals: "unknown" as const };
+		expect(deriveSyncPhase(unknown)).toBe("unchecked");
+		expect(deriveSyncPhase({ ...unknown, pending: 1 })).toBe("syncing");
+	});
 });
 
 describe("createSyncTracker", () => {
@@ -238,6 +256,28 @@ describe("createSyncTracker", () => {
 		expect(pending.getSnapshot()).toMatchObject({ pending: 0, rejected: true });
 		pending.dismissRejection();
 		expect(pending.getSnapshot().rejected).toBe(false);
+	});
+
+	it("flags a refused text until the list of kept edits shows it", async () => {
+		const tracker = createSyncTracker();
+		const onTextRefused = vi.fn();
+		tracker.onTextRefused(onTextRefused);
+		const refuse = (hasText: boolean) => {
+			tracker.track(
+				{ client: Promise.resolve(ok), server: Promise.resolve(appError) },
+				hasText,
+			);
+			return flush();
+		};
+		await refuse(true);
+		expect(onTextRefused).toHaveBeenCalledOnce();
+		expect(tracker.getSnapshot().rejected).toBe(true);
+		tracker.textRefusalListed();
+		expect(tracker.getSnapshot().rejected).toBe(false);
+		await refuse(false);
+		expect(onTextRefused).toHaveBeenCalledOnce();
+		tracker.textRefusalListed();
+		expect(tracker.getSnapshot().rejected).toBe(true);
 	});
 
 	it("keeps a write dropped with the connection pending until reconnect", async () => {
@@ -326,6 +366,26 @@ describe("trackMutations", () => {
 	});
 });
 
+it.each([
+	["task.update", { id: "t", title: "Tea" }, 1],
+	["task.update", { id: "t", dueAt: 1 }, 0],
+	["task.complete", { id: "t" }, 0],
+])("looks for a kept edit after %s %j is refused: %i", async (mutatorName, args, calls) => {
+	const tracker = createSyncTracker();
+	const onTextRefused = vi.fn();
+	tracker.onTextRefused(onTextRefused);
+	const zero = {
+		mutate: (_request: unknown) => ({
+			client: Promise.resolve(ok),
+			server: Promise.resolve(appError),
+		}),
+	};
+	trackMutations(zero, tracker);
+	zero.mutate({ mutator: { mutatorName }, args });
+	await flush();
+	expect(onTextRefused).toHaveBeenCalledTimes(calls);
+});
+
 it("keeps the offline edit window below the setTimeout ceiling", () => {
 	expect(OFFLINE_EDIT_WINDOW_MS).toBeGreaterThanOrEqual(24 * 60 * 60 * 1000);
 	expect(OFFLINE_EDIT_WINDOW_MS).toBeLessThan(2 ** 31 - 1);
@@ -347,13 +407,15 @@ describe("watchQueuedEdits", () => {
 		const state = { waiting, connected: true };
 		const tracker = createSyncTracker();
 		const pendingMutations = vi.fn(async () => state.waiting);
+		const onDrained = vi.fn();
 		const watch = watchQueuedEdits(
 			{ pendingMutations },
 			tracker,
 			() => state.connected,
+			onDrained,
 		);
 		const pending = () => tracker.getSnapshot().pending;
-		return { state, tracker, pendingMutations, watch, pending };
+		return { state, tracker, pendingMutations, watch, pending, onDrained };
 	}
 
 	it("counts edits from an earlier page until the server confirms them", async () => {
@@ -366,6 +428,20 @@ describe("watchQueuedEdits", () => {
 		expect(pending()).toBe(0);
 		await vi.advanceTimersByTimeAsync(10_000);
 		expect(pendingMutations).toHaveBeenCalledTimes(2);
+	});
+
+	it("reports once when an earlier page's edits have been answered", async () => {
+		const { state, watch, onDrained } = setup(0);
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onDrained).not.toHaveBeenCalled();
+		state.waiting = 1;
+		watch.check();
+		await vi.advanceTimersByTimeAsync(0);
+		expect(onDrained).not.toHaveBeenCalled();
+		state.waiting = 0;
+		await vi.advanceTimersByTimeAsync(5_000);
+		expect(onDrained).toHaveBeenCalledOnce();
 	});
 
 	it("does not count this page's own edits twice", async () => {

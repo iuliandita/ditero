@@ -60,7 +60,7 @@ beforeAll(async () => {
 	);
 	await admin.query(`grant select on membership to "${runtimeRole}"`);
 	await admin.query(
-		`grant execute on function public.prune_focus_intervals() to "${runtimeRole}"`,
+		`grant execute on function public.prune_focus_intervals(), public.prune_refused_edits() to "${runtimeRole}"`,
 	);
 	await admin.query(
 		`insert into "user" (id, name, email, email_verified) values ($1, 'Alice', $1 || '@example.test', true), ($2, 'Bob', $2 || '@example.test', true)`,
@@ -298,17 +298,20 @@ describe("runtime boot privilege inspection", () => {
 		await expect(verifyRuntimeDatabaseRole(runtime)).resolves.toBeUndefined();
 	});
 
-	test("rejects missing prune execution with the exact repair grant", async () => {
+	test.each([
+		"prune_focus_intervals",
+		"prune_refused_edits",
+	])("rejects missing %s execution with the exact repair grant", async (name) => {
 		try {
 			await admin.query(
-				`revoke execute on function public.prune_focus_intervals() from "${runtimeRole}"`,
+				`revoke execute on function public.${name}() from "${runtimeRole}"`,
 			);
 			await expect(verifyRuntimeDatabaseRole(runtime)).rejects.toThrow(
-				`GRANT EXECUTE ON FUNCTION public.prune_focus_intervals() TO "${runtimeRole}";`,
+				`GRANT EXECUTE ON FUNCTION public.${name}() TO "${runtimeRole}";`,
 			);
 		} finally {
 			await admin.query(
-				`grant execute on function public.prune_focus_intervals() to "${runtimeRole}"`,
+				`grant execute on function public.${name}() to "${runtimeRole}"`,
 			);
 		}
 	});
@@ -432,6 +435,43 @@ test("migration preserves custom runtime cleanup authority without granting read
 			(await client.query("select public.prune_focus_intervals() as removed"))
 				.rows[0].removed,
 		).toBeTypeOf("number");
+	} finally {
+		await client.query("rollback");
+		client.release();
+	}
+});
+
+test("only roles with the existing cleanup authority can remove expired refused edits", async () => {
+	await expect(
+		outsider.query("select public.prune_refused_edits()"),
+	).rejects.toMatchObject({
+		code: "42501",
+		message: "permission denied for function prune_refused_edits",
+	});
+	const client = await admin.connect();
+	const customRole = `custom_refused_${suffix}`;
+	const readerRole = `refused_reader_${suffix}`;
+	try {
+		await client.query("begin");
+		await client.query(`create role "${customRole}" noinherit nobypassrls`);
+		await client.query(`create role "${readerRole}" noinherit nobypassrls`);
+		await client.query(
+			`grant execute on function public.prune_focus_intervals() to "${customRole}"`,
+		);
+		const migration = await readFile(
+			new URL("../../drizzle/0101_refused_edit.sql", import.meta.url),
+			"utf8",
+		);
+		await client.query(
+			"drop table refused_edit; drop function public.prune_refused_edits()",
+		);
+		await client.query(migration);
+		const { rows } = await client.query(
+			`select has_function_privilege($1, 'public.prune_refused_edits()', 'EXECUTE') as custom,
+			   has_function_privilege($2, 'public.prune_refused_edits()', 'EXECUTE') as reader`,
+			[customRole, readerRole],
+		);
+		expect(rows).toEqual([{ custom: true, reader: false }]);
 	} finally {
 		await client.query("rollback");
 		client.release();

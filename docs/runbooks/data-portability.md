@@ -417,6 +417,9 @@ Authentication records, sessions, passkeys, invitation tokens, notification cred
 delivery queues, acknowledgement capabilities, and other operational security state
 are excluded. Guardian relationships and managed-account restrictions are authorization
 state and are also excluded, as declared by `boundaries.managedAccounts`.
+Edits the server refused are excluded too. They were never part of the workspace, an import
+could not apply them, and the server removes them after 30 days. Copy text you still need
+from the list of refused edits before then.
 Downloaded JSON contains readable task content; store it accordingly.
 
 ## Limits

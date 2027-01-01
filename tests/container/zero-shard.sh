@@ -205,13 +205,14 @@ grant_access=$(psql_as ditero_runtime "$DITERO_RUNTIME_DB_PASSWORD" --command "
  and not has_column_privilege('membership_key', 'key_version', 'UPDATE')
  and not has_column_privilege('membership_key', 'granted_by', 'UPDATE')
  and not has_column_privilege('membership_key', 'created_at', 'UPDATE')
- and has_function_privilege('public.prune_focus_intervals()', 'EXECUTE')")
+ and has_function_privilege('public.prune_focus_intervals()', 'EXECUTE')
+ and has_function_privilege('public.prune_refused_edits()', 'EXECUTE')")
 [ "$grant_access" = "t" ] || { echo "runtime key-grant or pruning privileges are incorrect" >&2; exit 1; }
 public_execute=$(psql_as postgres "$POSTGRES_PASSWORD" --command "
  select count(*) from pg_proc p, lateral aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
- where p.oid='public.prune_focus_intervals()'::regprocedure and a.grantee=0 and a.privilege_type='EXECUTE'
+ where p.oid in ('public.prune_focus_intervals()'::regprocedure, 'public.prune_refused_edits()'::regprocedure) and a.grantee=0 and a.privilege_type='EXECUTE'
 ")
-[ "$public_execute" = "0" ] || { echo "PUBLIC can prune focus intervals" >&2; exit 1; }
+[ "$public_execute" = "0" ] || { echo "PUBLIC can run a cleanup function" >&2; exit 1; }
 
 # The grants above are what the app's boot check reads. Revoking them must stop
 # the app from starting, or the check is decorative and this test proves nothing

@@ -296,6 +296,27 @@ when a later completion in the updated app replaces the link.
 If another member completes that task in the earlier app, reopening it in the
 updated app takes the linked points from the first member.
 
+## Refused Edits Upgrade
+
+Take the usual coordinated backup, then apply migration 0101 with the migration role
+before starting the updated app. It adds the server-only `refused_edit` table and the
+`prune_refused_edits` function, and grants the function to every role that can already
+run `prune_focus_intervals`. Startup fails with the exact `GRANT` if the runtime role
+lacks it; see [the role guide](database-roles.md#runtime-role-and-key-grant-upgrade).
+The Zero publication and the client schema stay the same, so Zero does not resync and
+queued offline edits are still sent. An older client works unchanged but does not show
+the list.
+
+Dumps include the text of refused edits for up to 30 days, and a restore brings back
+rows that were dismissed after the backup. The hourly job removes those that have
+expired in the meantime.
+
+For an application rollback keep the migration in place. An earlier app ignores the
+table: it records no refused edits and does not remove expired rows. Account deletion in
+an earlier app leaves the rows of that account behind. The updated app removes them once
+they are 30 days old. To remove everything during a longer rollback, run
+`truncate public.refused_edit;` as the migration role.
+
 ## Focus Interval Start Upgrade
 
 Run all focus-interval migrations before deploying the updated application.
@@ -442,7 +463,8 @@ time Ditero opens online, as long as the synced schema is unchanged; edits left
 in several places go out over several starts. Upgrade the app and Zero images
 together: an older Zero image does not retry such an edit after a server error
 until the page reconnects. An edit the new server no
-longer accepts is refused, not applied. If the schema changed, the edits stay in
+longer accepts is refused, not applied; its author can read and copy the text in a
+browser for 30 days (see [Refused Edits](../security.md#refused-edits)). If the schema changed, the edits stay in
 the browser's previous local database and Ditero shows a notice; this version
 cannot send them. The database is kept until they are sent or the site data is
 cleared, so do not clear it while people still need those edits.

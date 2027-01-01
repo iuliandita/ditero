@@ -1,0 +1,134 @@
+import { z } from "zod";
+
+// What the server keeps of an edit it refused, and what its author gets back.
+
+export const REFUSED_EDIT_LIMITS = {
+	rowBytes: 256 * 1024,
+	// Rows that still hold text, and how much they may hold together.
+	rows: 100,
+	userBytes: 4 * 1024 * 1024,
+	// Rows of any kind. Past this nothing more is recorded for the user.
+	totalRows: 1000,
+	days: 30,
+} as const;
+
+export const REFUSAL_REASONS = [
+	"denied",
+	"not_found",
+	"content_limit",
+	"label_name_taken",
+	"unsupported",
+	"other",
+] as const;
+export type RefusalReason = (typeof REFUSAL_REASONS)[number];
+
+const TASK_FIELDS = ["title", "notes", "quantity", "unit", "category"] as const;
+export const TEXT_FIELDS = {
+	"task.create": TASK_FIELDS,
+	"task.update": TASK_FIELDS,
+	"comment.add": ["body"],
+	"comment.edit": ["body"],
+	"list.create": ["title"],
+	"list.update": ["title"],
+	"folder.create": ["name"],
+	"folder.update": ["name"],
+	"label.create": ["name"],
+	"label.update": ["name"],
+	"view.create": ["name"],
+	"view.update": ["name"],
+	"template.save": ["name", "content"],
+} as const satisfies Record<string, readonly string[]>;
+export type KeptMutator = keyof typeof TEXT_FIELDS;
+export type TextField = (typeof TEXT_FIELDS)[KeptMutator][number];
+
+const ALL_FIELDS: readonly TextField[] = [
+	...new Set(Object.values(TEXT_FIELDS).flat()),
+];
+
+export function isKeptMutator(name: string): name is KeptMutator {
+	return Object.hasOwn(TEXT_FIELDS, name);
+}
+
+type Json = Record<string, unknown>;
+function isRecord(value: unknown): value is Json {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function text(value: unknown): string {
+	return typeof value === "string" && value.trim() ? value : "";
+}
+
+function outline(task: unknown, indent: string): string[] {
+	if (!isRecord(task)) return [];
+	const amount = [text(task.quantity), text(task.unit)]
+		.filter(Boolean)
+		.join(" ");
+	const head = [
+		text(task.title),
+		amount && `(${amount})`,
+		text(task.category) && `[${text(task.category)}]`,
+	]
+		.filter(Boolean)
+		.join(" ");
+	const inner = `${indent}  `;
+	return [
+		...(head ? [`${indent}- ${head}`] : []),
+		...(text(task.notes)
+			? text(task.notes)
+					.split("\n")
+					.map((line) => inner + line)
+			: []),
+		...(Array.isArray(task.subtasks)
+			? task.subtasks.flatMap((subtask) =>
+					outline(isRecord(subtask) ? { ...subtask, subtasks: [] } : {}, inner),
+				)
+			: []),
+	];
+}
+
+function templateText(content: unknown): string {
+	if (!isRecord(content)) return "";
+	const tasks = Array.isArray(content.tasks) ? content.tasks : [content.task];
+	return tasks.flatMap((task) => outline(task, "")).join("\n");
+}
+
+// The text a person wrote in this edit; empty for one that carries none. The
+// arguments were refused, so nothing about their shape can be relied on. A name
+// this version does not know is searched for every field we know.
+export function authoredText(
+	mutator: string,
+	args: unknown,
+): { field: TextField; text: string }[] {
+	if (!isRecord(args)) return [];
+	const fields: readonly TextField[] = isKeptMutator(mutator)
+		? TEXT_FIELDS[mutator]
+		: ALL_FIELDS;
+	return fields.flatMap((field) => {
+		const value = field === "content" ? templateText(args[field]) : args[field];
+		return text(value) ? [{ field, text: text(value) }] : [];
+	});
+}
+
+// Open strings where a newer server may send a value this page does not know.
+export const refusedEditListSchema = z.object({
+	owner: z.string(),
+	edits: z.array(
+		z.object({
+			id: z.string(),
+			mutator: z.string(),
+			reason: z.enum(REFUSAL_REASONS).catch("other"),
+			limit: z
+				.object({
+					unit: z.enum(["characters", "items", "bytes"]),
+					count: z.number(),
+				})
+				.nullable(),
+			// Null when the text was over a storage limit and was not kept.
+			fields: z
+				.array(z.object({ field: z.string(), text: z.string() }))
+				.nullable(),
+			createdAt: z.number(),
+		}),
+	),
+});
+export type RefusedEditList = z.infer<typeof refusedEditListSchema>;
+export type RefusedEdit = RefusedEditList["edits"][number];

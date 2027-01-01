@@ -232,7 +232,7 @@ test("pruning failure cannot starve reminder scans after a runtime grant is revo
 			`grant select, insert, update, delete on all tables in schema public to "${role}"`,
 		);
 		await pool.query(
-			`grant execute on function public.prune_focus_intervals() to "${role}"`,
+			`grant execute on function public.prune_focus_intervals(), public.prune_refused_edits() to "${role}"`,
 		);
 		await verifyRuntimeDatabaseRole(runtimePool);
 		await pool.query(

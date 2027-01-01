@@ -396,6 +396,30 @@ raster previews are decoded and re-encoded in the client; SVG and HTML are never
 No external human cryptographer has reviewed this implementation. Independent review remains a
 release requirement for `v1.0.0`.
 
+## Refused Edits
+
+When the server refuses a new or changed task, comment, list, folder, label, view or
+template, it keeps the arguments of that edit in the `refused_edit` table so that the
+author can read, copy and dismiss the text. The row is written in the transaction that
+records the refusal. It holds the account, the Zero client and mutation IDs, the name of
+the action, a reason code and the time. The server's error message is never stored, and
+neither it nor the text is written to the log by this feature. Other refused actions leave
+no row.
+
+Row level security and the `/api/refused-edits` routes limit reading and dismissing to the
+author. Other members, including workspace owners, have no access. The text is readable to
+whoever can read the database or its dumps, like task content. The table is not in the Zero
+publication. A list that a browser has loaded stays in memory only.
+
+Rows are removed when the author dismisses them, after 30 days by an hourly job, or with the
+account. An edit above 256 KiB, or one that would take the account past 100 kept texts or
+4 MiB, is listed without its text. Past 1,000 rows per account nothing more is recorded.
+Data exports do not include these rows; see
+[Data export](runbooks/data-portability.md#other-export-exclusions).
+
+The Android and desktop apps do not show this list yet. They still report that an edit was
+refused, and its text can be read by signing in with a browser.
+
 ## Database Roles
 
 Bundled PostgreSQL creates:
