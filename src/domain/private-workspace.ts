@@ -8,6 +8,8 @@ import { encodeBytes } from "./e2e/wire.ts";
 import { PRIVATE_ID_PREFIX } from "./private-id.ts";
 import { randomId } from "./random-id.ts";
 
+export const PRIVATE_WORKSPACE_CREATE_MAX_BYTES = 4096;
+
 export const PRIVATE_ROW_ID = new RegExp(
 	`^${PRIVATE_ID_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`,
 );

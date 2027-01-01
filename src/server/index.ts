@@ -719,8 +719,8 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	});
 
 // Prod (SERVE_STATIC_DIR set): serve the built web same-origin so web and API
-// share one port (no CORS/trustedOrigins needed). Runs from the NOT_FOUND hook
-// so it only handles routes the API didn't — it never shadows /api/* or /health.
+// share one port (no CORS/trustedOrigins needed). The earlier error handler
+// answers unknown API routes before the static fallback runs.
 // SPA fallback: unknown non-API GETs return index.html for client-side routing.
 // Dev leaves SERVE_STATIC_DIR unset and vite serves the web.
 const staticDir = process.env.SERVE_STATIC_DIR;
@@ -728,11 +728,6 @@ const app = staticDir
 	? routes.onError(async ({ code, request }) => {
 			if (code !== "NOT_FOUND") return;
 			const { pathname } = new URL(request.url);
-			// Return explicit Responses so the 200 isn't overridden by the
-			// NOT_FOUND status Elysia's error hook would otherwise apply.
-			if (pathname.startsWith("/api/")) {
-				return new Response("Not Found", { status: 404 });
-			}
 			const rel = pathname.replace(/^\/+/, "");
 			if (rel) {
 				const asset = Bun.file(join(staticDir, rel));

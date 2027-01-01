@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
 
+export function apiNotFoundResponse(): Response {
+	return new Response("Not Found", {
+		status: 404,
+		headers: { "cache-control": "no-store" },
+	});
+}
+
 export function serverErrorResponse(
 	error: unknown,
 	code = "internal-error",
@@ -48,11 +55,17 @@ export function serverErrorResponse(
 export function handleServerError({
 	code,
 	error,
+	request,
 }: {
 	code: string | number;
 	error: unknown;
+	request: Request;
 }): Response | undefined {
-	if (code === "NOT_FOUND" || (typeof code === "number" && code < 500)) return;
+	if (code === "NOT_FOUND")
+		return new URL(request.url).pathname.startsWith("/api/")
+			? apiNotFoundResponse()
+			: undefined;
+	if (typeof code === "number" && code < 500) return;
 	if (
 		code === "PARSE" ||
 		code === "VALIDATION" ||
