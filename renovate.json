@@ -21,6 +21,25 @@
 		{
 			"matchManagers": ["github-actions"],
 			"groupName": "GitHub Actions"
+		},
+		{
+			"description": "Zero owns these ranges; raise them when Zero does.",
+			"matchManagers": ["npm"],
+			"matchPackageNames": ["@opentelemetry/**"],
+			"matchUpdateTypes": ["major"],
+			"dependencyDashboardApproval": true
+		},
+		{
+			"description": "0.x minors are breaking; raise them when Zero does.",
+			"matchManagers": ["npm"],
+			"matchPackageNames": [
+				"@opentelemetry/api-logs",
+				"@opentelemetry/auto-instrumentations-node",
+				"@opentelemetry/exporter-metrics-otlp-http",
+				"@opentelemetry/sdk-node"
+			],
+			"matchUpdateTypes": ["minor"],
+			"dependencyDashboardApproval": true
 		}
 	]
 }
