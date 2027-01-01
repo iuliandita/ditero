@@ -137,6 +137,9 @@ describe("deriveSyncPhase", () => {
 		const failed = { ...base, storageFailed: true };
 		expect(deriveSyncPhase(failed)).toBe("storage-failed");
 		expect(deriveSyncPhase({ ...failed, pending: 2 })).toBe("storage-failed");
+		expect(deriveSyncPhase({ ...failed, listDamaged: true })).toBe(
+			"storage-damaged",
+		);
 		for (const connection of [
 			"initializing",
 			"connecting",
@@ -332,6 +335,8 @@ describe("refuseUnsavedOfflineEdits", () => {
 		expect(mutate()).toBe(handle);
 		tracker.setStorageFailed();
 		expect(tracker.getSnapshot().storageFailed).toBe(true);
+		tracker.setListDamaged();
+		expect(tracker.getSnapshot().listDamaged).toBe(true);
 		const refused = mutate();
 		expect(calls).toBe(1);
 		// A client-side "zero" failure reads as "not saved" in run-mutation.ts.

@@ -107,6 +107,13 @@ export const PHASE: Record<
 		detail: m.sync_storage_failed_detail,
 		announce: true,
 	},
+	"storage-damaged": {
+		icon: HardDrive,
+		tone: "text-warning",
+		title: m.sync_storage_failed_title,
+		detail: m.sync_storage_damaged_detail,
+		announce: true,
+	},
 	"storage-reauth": {
 		icon: LogIn,
 		tone: "text-destructive",

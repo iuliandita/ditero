@@ -497,6 +497,18 @@ If Ditero cannot open the local database or set a damaged one aside, it also run
 without one. The notice then says if unsent edits are in it, and the next start
 tries again.
 
+If the damage only shows while Ditero runs, later edits can no longer be saved on
+the device. Ditero then says "Not saved on this device" and keeps them only once
+they reach the server. The next start sets the damaged database aside.
+
+The browser also stores a list of its Ditero databases. If that list is damaged,
+Ditero runs without a local database at every start, shows "Local data is
+damaged" and leaves all databases untouched, because it cannot tell which ones
+hold unsent edits. Sign-out then says that some data is still on the device.
+Clear the site or app data to fix this; that also deletes unsent edits.
+Only a list that does not exist yet counts as new; one that is stored without a
+value counts as damaged.
+
 Clients up to 0.1.0-beta.5 did not do this: any upgrade that added, removed or
 renamed an action left unsent edits behind without a notice, and a local database
 unused for two days was deleted even if it held some.

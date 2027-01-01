@@ -56,8 +56,14 @@ export function useSyncStatus(): {
 	const connection = useConnectionState();
 	const tracker = useSyncTracker();
 	const refused = useRefusedEdits();
-	const { pending, rejected, sessionExpired, authRejected, storageFailed } =
-		useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
+	const {
+		pending,
+		rejected,
+		sessionExpired,
+		authRejected,
+		storageFailed,
+		listDamaged,
+	} = useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
 	const browserOnline = useSyncExternalStore(
 		subscribeOnline,
 		() => navigator.onLine,
@@ -90,6 +96,7 @@ export function useSyncStatus(): {
 			authRejected,
 			offlineSettled: graceElapsed || !browserOnline,
 			storageFailed,
+			listDamaged,
 		}),
 		pending: pendingShown,
 		sessionExpired,

@@ -22,6 +22,7 @@ const URGENT: SyncPhase[] = [
 	"storage-offline",
 	"storage-reauth",
 	"storage-failed",
+	"storage-damaged",
 ];
 const QUIET: SyncPhase[] = [
 	"synced",
@@ -53,6 +54,14 @@ describe("SyncNotice", () => {
 	it.each(QUIET)("stays out of the way for %s", (phase) => {
 		status.phase = phase;
 		expect(renderToStaticMarkup(<SyncNotice />)).toBe("");
+	});
+
+	it("advises free space and a restart only where they can help", () => {
+		const advice = /free up storage|restart/i;
+		status.phase = "storage-failed";
+		expect(renderToStaticMarkup(<SyncNotice />)).toMatch(advice);
+		status.phase = "storage-damaged";
+		expect(renderToStaticMarkup(<SyncNotice />)).not.toMatch(advice);
 	});
 
 	it("reports the pending count only when there is one", () => {

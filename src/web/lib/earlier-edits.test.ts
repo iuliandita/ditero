@@ -1,5 +1,6 @@
 import "fake-indexeddb/auto";
 import { randomUUID } from "node:crypto";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeIDBName } from "../../../node_modules/@rocicorp/zero/out/replicache/src/make-idb-name.js";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
@@ -64,6 +65,21 @@ it("ignores drained databases, other accounts and scopes, and itself", async () 
 	).toEqual([]);
 	const self = await earlierClient(`zero-${randomUUID()}-key`, 1);
 	expect(await findEarlierUnsyncedEdits(self)).toEqual([]);
+});
+
+it("does not take a missing registry, or one without a store, for a damaged list", async () => {
+	const name = makeIDBName(`zero-${randomUUID()}-key`, "52.current");
+	const idb = new IDBFactory();
+	const scan = () => scanEarlierUnsyncedEdits(name, () => {}, { idb });
+	expect(await scan()).toEqual({ found: [], incomplete: false });
+	await new Promise<void>((resolve) => {
+		const request = idb.open("replicache-dbs-v0");
+		request.onsuccess = () => {
+			request.result.close();
+			resolve();
+		};
+	});
+	expect(await scan()).toEqual({ found: [], incomplete: true });
 });
 
 afterEach(() => vi.restoreAllMocks());

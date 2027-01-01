@@ -14,13 +14,16 @@ import { collectIDBDatabases } from "../../../node_modules/@rocicorp/zero/out/re
 import { writeHeartbeat } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/heartbeat.js";
 import { IDBDatabasesStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/idb-databases-store.js";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
+import { DeleteClientsManager } from "../../../node_modules/@rocicorp/zero/out/zero-client/src/client/delete-clients-manager.js";
 import {
 	discardDamagedCopy,
 	type EarlierEditsScan,
 	type EarlierEditsScanOptions,
+	forgetDamagedCopy,
 	scanEarlierUnsyncedEdits,
 	scanOnceOpen,
 } from "./earlier-edits.ts";
+import { removeLocalReplicas } from "./sign-out.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const reload = vi.fn();
@@ -462,19 +465,115 @@ it("goes on in memory when the app cannot reload", async () => {
 	await memory.close();
 }, 5_000);
 
-it.each([
-	["the head of its list of edits", "h/client-groups", "h", false],
-	["its list of edits", "h/client-groups", "c", false],
-	["its list of clients", "h/clients", "c", true],
-	["both lists", "h/clients", "both", false],
-])("sets a database aside that lost %s, and never collects it", async (_, head, part, readable) => {
+type Change = (store: IDBObjectStore) => Promise<unknown>;
+const listHash = (store: IDBObjectStore, list: string) =>
+	done(store.get(`h/${list}`)) as Promise<string>;
+const setHead =
+	(list: string, value: unknown): Change =>
+	(store) =>
+		done(store.put(value, `h/${list}`));
+const setChunk =
+	(list: string, part: string, value: unknown): Change =>
+	async (store) =>
+		done(store.put(value, `c/${await listHash(store, list)}/${part}`));
+const setGroup =
+	(change: object): Change =>
+	async (store) => {
+		const { key, groups } = await groupsOf(store);
+		for (const group of Object.values(groups)) Object.assign(group, change);
+		await done(store.put(groups, key));
+	};
+// Commits of the client group, from the newest to the snapshot it builds on.
+const setCommit =
+	(which: "newest" | "snapshot", change: (data: object) => unknown): Change =>
+	async (store) => {
+		let hash = Object.values((await groupsOf(store)).groups)[0].headHash;
+		const load = async () =>
+			(await done(store.get(`c/${hash}/d`))) as {
+				meta: { basisHash: string };
+			};
+		if (which === "snapshot") hash = (await load()).meta.basisHash;
+		const value = change(await load());
+		if (value === undefined) await done(store.delete(`c/${hash}/d`));
+		else await done(store.put(value, `c/${hash}/d`));
+	};
+const setRows =
+	(value: unknown): Change =>
+	async (store) => {
+		const hash = Object.values((await groupsOf(store)).groups)[0].headHash;
+		const { valueHash } = (await done(store.get(`c/${hash}/d`))) as {
+			valueHash: string;
+		};
+		await done(store.put(value, `c/${valueHash}/d`));
+	};
+
+// What the scan can still tell about the unsent edit in the damaged copy.
+type Left = "readable" | "known" | "unknown";
+const damages: [string, Left, Change][] = [
+	["no head of edits", "unknown", (s) => done(s.delete("h/client-groups"))],
+	["a null head of edits", "unknown", setHead("client-groups", null)],
+	["an empty head of edits", "unknown", setHead("client-groups", "")],
+	["a numeric head of edits", "unknown", setHead("client-groups", 7)],
+	["an invalid head of edits", "unknown", setHead("client-groups", "NO HASH")],
+	["a dangling head of edits", "unknown", setHead("client-groups", "0abc")],
+	[
+		"the list of clients as its list of edits",
+		"unknown",
+		async (s) => setHead("client-groups", await listHash(s, "clients"))(s),
+	],
+	[
+		"no list of edits",
+		"unknown",
+		async (s) => done(s.delete(`c/${await listHash(s, "client-groups")}/d`)),
+	],
+	["a null list of edits", "unknown", setChunk("client-groups", "d", null)],
+	["a text list of edits", "unknown", setChunk("client-groups", "d", "x")],
+	["an empty list of edits", "unknown", setChunk("client-groups", "d", {})],
+	["invalid refs of edits", "readable", setChunk("client-groups", "m", "x")],
+	["no counters", "unknown", setGroup({ mutationIDs: null })],
+	["invalid counters", "unknown", setGroup({ mutationIDs: { a: "x" } })],
+	["no mutators", "readable", setGroup({ mutatorNames: null })],
+	["an invalid newest edit", "known", setGroup({ headHash: 5 })],
+	["a dangling newest edit", "known", setGroup({ headHash: "0abc" })],
+	["a null newest edit", "known", setCommit("newest", () => null)],
+	[
+		"a newest edit without details",
+		"known",
+		setCommit("newest", (data) => ({ ...data, meta: null })),
+	],
+	["no snapshot", "readable", setCommit("snapshot", () => undefined)],
+	["a null snapshot", "readable", setCommit("snapshot", () => null)],
+	[
+		"a snapshot without counters",
+		"readable",
+		setCommit("snapshot", (data) => ({
+			...data,
+			meta: { type: 5, basisHash: null, cookieJSON: null },
+		})),
+	],
+	["null rows", "readable", setRows(null)],
+	["text rows", "readable", setRows("x")],
+	["an invalid head of clients", "readable", setHead("clients", 7)],
+	["a dangling head of clients", "readable", setHead("clients", "0abc")],
+	["a null list of clients", "readable", setChunk("clients", "d", null)],
+	["an invalid client", "readable", setChunk("clients", "d", { a: {} })],
+	["invalid refs of clients", "readable", setChunk("clients", "m", 7)],
+	[
+		"neither list",
+		"unknown",
+		async (s) => {
+			await done(s.delete("h/clients"));
+			await done(s.delete("h/client-groups"));
+		},
+	],
+];
+
+it.each(
+	damages,
+)("sets a database aside that has %s, and never collects it", async (what, left, damage) => {
 	const userID = randomUUID();
 	const name = await closeWithUnsentEdits(userID);
-	await onChunks(name, async (store) => {
-		const key = part === "c" ? `c/${await done(store.get(head))}/d` : head;
-		await done(store.delete(key));
-		if (part === "both") await done(store.delete("h/client-groups"));
-	});
+	await onChunks(name, damage);
 	const unused = await closeWithUnsentEdits(randomUUID(), 0);
 	await collect();
 	expect(await listed()).toContain(name);
@@ -482,16 +581,328 @@ it.each([
 	const before = await contents(name);
 	await startAndReload(userID);
 	const client = openClient(userID);
-	await client.pendingMutations();
+	expect(await client.pendingMutations()).toBe(0);
 	expect(client.idbName).toBe(`${name}~1`);
 	expect(await scan(client)).toEqual({
-		found: readable ? [name] : [],
+		found: left === "unknown" ? [] : [name],
 		incomplete: false,
-		damaged: { names: [name], unreadable: readable ? [] : [name] },
+		damaged: { names: [name], unreadable: left === "readable" ? [] : [name] },
 	});
-	expect(await contents(name)).toEqual(before);
+	// Zero reads the rows last, after it listed the new client.
+	if (!what.endsWith(" rows")) expect(await contents(name)).toEqual(before);
 	await client.close();
 });
+
+// None of these stop Zero, and nothing unsent is lost with them.
+it.each<[string, Change]>([
+	["no list of clients", (s) => done(s.delete("h/clients"))],
+	["an empty list of clients", setChunk("clients", "d", {})],
+	[
+		"no refs",
+		async (s) => done(s.delete(`c/${await listHash(s, "clients")}/m`)),
+	],
+])("goes on in a database that has %s", async (_, damage) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await onChunks(name, damage);
+	const client = openClient(userID);
+	expect(await client.pendingMutations()).toBe(1);
+	expect(client.idbName).toBe(name);
+	expect(reload).not.toHaveBeenCalled();
+	await client.close();
+});
+
+it.each([
+	["points nowhere", "0abc"],
+	["is not valid", 7],
+])("connects although the list of deleted clients %s", async (_, head) => {
+	const tab = openReplicache(`zero-${randomUUID()}-key`);
+	await tab.clientGroupID;
+	await settle();
+	await onChunks(tab.idbName, setHead("deleted-clients-v2", head));
+	const manager = new DeleteClientsManager(
+		() => {},
+		tab.perdag,
+		{} as never,
+		tab.clientGroupID,
+		tab.clientID,
+	);
+	expect(await manager.getDeletedClients()).toEqual([]);
+	await tab.close();
+});
+
+// Every database of this browser is in one list, so each test restores it.
+async function withRegistry(change: Change, work: () => Promise<void>) {
+	const registry = "replicache-dbs-v0";
+	const keys = ["dbs", "profileId"];
+	const saved = await onChunks(registry, (store) =>
+		Promise.all(keys.map((key) => done(store.get(key)))),
+	);
+	expect(saved).not.toContain(undefined);
+	await onChunks(registry, change);
+	try {
+		await work();
+	} finally {
+		await onChunks(registry, (store) =>
+			Promise.all(keys.map((key, i) => done(store.put(saved[i], key)))),
+		);
+	}
+}
+
+// Changes the list, or one entry of it, to a value no version ever wrote.
+const list =
+	(value: unknown): Change =>
+	(s) =>
+		done(s.put(value, "dbs"));
+const entry =
+	(change: object): Change =>
+	async (s) => {
+		const dbs = (await done(s.get("dbs"))) as Record<string, object>;
+		const name = Object.keys(dbs).at(-1) as string;
+		await done(s.put({ ...dbs, [name]: { ...dbs[name], ...change } }, "dbs"));
+	};
+const extra =
+	(value: unknown): Change =>
+	async (s) =>
+		done(s.put({ ...((await done(s.get("dbs"))) as object), x: value }, "dbs"));
+
+it.each<[string, Change]>([
+	["text", list("x")],
+	["empty text", list("")],
+	["null", list(null)],
+	["undefined", list(undefined)],
+	["false", list(false)],
+	["zero", list(0)],
+	["an empty array", list([])],
+	["an array", list([1])],
+	["a map", list(new Map())],
+	["a set", list(new Set())],
+	["a date", list(new Date())],
+	["missing an entry", extra(null)],
+	["holding an array as an entry", extra([])],
+	["holding an entry without a name", extra({})],
+	["holding an entry under another name", entry({ name: "other" })],
+	["lacking a storage scope", entry({ replicacheName: undefined })],
+	["holding an invalid storage scope", entry({ replicacheName: 5 })],
+	["lacking a format", entry({ replicacheFormatVersion: undefined })],
+	["holding a format as text", entry({ replicacheFormatVersion: "7" })],
+	["holding an impossible format", entry({ replicacheFormatVersion: NaN })],
+	["lacking a schema version", entry({ schemaVersion: undefined })],
+	["holding an invalid schema version", entry({ schemaVersion: null })],
+	["holding an invalid opening time", entry({ lastOpenedTimestampMS: "x" })],
+	["holding an invalid number of a copy", entry({ generation: null })],
+	["holding an invalid time of damage", entry({ corruptAt: "x" })],
+	["holding an invalid time of erasure", entry({ erasedAt: {} })],
+])("runs in memory and hides nothing while the list of databases is %s", async (_, damage) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	const edits = await contents(name);
+	await withRegistry(damage, async () => {
+		const before = await contents("replicache-dbs-v0");
+		const onStorageFailure = vi.fn();
+		const memory = openClient(userID, { onStorageFailure });
+		expect(await memory.pendingMutations()).toBe(0);
+		await settle();
+		expect(onStorageFailure).toHaveBeenCalledOnce();
+		expect(inMemoryAfter(onStorageFailure)).toEqual({ inMemory: true });
+		expect(await scan(memory, { inMemory: true })).toEqual({
+			found: [],
+			incomplete: true,
+			listDamaged: true,
+		});
+		expect(reload).not.toHaveBeenCalled();
+		await memory.close();
+		for (const discardEdits of [false, true])
+			expect(await removeLocalReplicas(userID, discardEdits)).toEqual({
+				dataKept: true,
+			});
+		await expect(forgetDamagedCopy(name, true)).rejects.toThrow();
+		expect(await contents("replicache-dbs-v0")).toEqual(before);
+		expect(await contents(name)).toEqual(edits);
+	});
+});
+
+// Every version so far wrote the first four fields; the rest are optional.
+const older = (change: object = {}) => {
+	const replicacheName = `zero-${randomUUID()}-abc`;
+	const entry = {
+		name: `rep:${replicacheName}:7:1.schema`,
+		replicacheName,
+		replicacheFormatVersion: 7,
+		schemaVersion: "1.schema",
+		...change,
+	};
+	return { [entry.name]: entry };
+};
+it.each<[string, () => object]>([
+	["written by earlier versions", older],
+	["with an older format", () => older({ replicacheFormatVersion: 5 })],
+	["with a newer format", () => older({ replicacheFormatVersion: 8 })],
+	["without a schema version", () => older({ schemaVersion: "" })],
+	["with an opening time", () => older({ lastOpenedTimestampMS: Date.now() })],
+	["with an unknown field", () => older({ later: "x" })],
+	["with a damaged copy", () => older({ corruptAt: Date.now() })],
+	[
+		"with an emptied copy",
+		() => older({ generation: 1, corruptAt: 0, erasedAt: Date.now() }),
+	],
+])("accepts a list of databases %s", async (_, others) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	const before = others();
+	await withRegistry(
+		async (s) =>
+			done(
+				s.put({ ...((await done(s.get("dbs"))) as object), ...before }, "dbs"),
+			),
+		async () => {
+			const onStorageFailure = vi.fn();
+			const client = openClient(userID, { onStorageFailure });
+			expect(await client.pendingMutations()).toBe(1);
+			expect(client.idbName).toBe(name);
+			expect(await scan(client)).toEqual(nothing);
+			await client.close();
+			expect(onStorageFailure).not.toHaveBeenCalled();
+			expect(
+				await onChunks("replicache-dbs-v0", (s) => done(s.get("dbs"))),
+			).toMatchObject(before);
+			expect(await removeLocalReplicas(userID, true)).toEqual({
+				dataKept: false,
+			});
+		},
+	);
+});
+
+it("starts a new list of databases only when there is none", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await withRegistry(
+		(s) => done(s.delete("dbs")),
+		async () => {
+			expect(await scan({ idbName: name })).toEqual(nothing);
+			expect(await removeLocalReplicas(userID)).toEqual({ dataKept: false });
+			await forgetDamagedCopy(name, false);
+			expect(
+				await onChunks("replicache-dbs-v0", (s) => done(s.count("dbs"))),
+			).toBe(0);
+			const client = openClient(userID);
+			expect(await client.pendingMutations()).toBe(1);
+			expect(await scan(client)).toEqual(nothing);
+			await client.close();
+		},
+	);
+});
+
+it("replaces an invalid profile ID", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await withRegistry(
+		(store) => done(store.put(5, "profileId")),
+		async () => {
+			const client = openClient(userID);
+			expect(await client.pendingMutations()).toBe(1);
+			expect(client.idbName).toBe(name);
+			await client.close();
+		},
+	);
+});
+
+const setAside = async (userID: string) =>
+	(
+		Object.values(
+			(await onChunks("replicache-dbs-v0", (store) =>
+				done(store.get("dbs")),
+			)) as object,
+		) as { name: string; corruptAt?: number }[]
+	).filter((db) => db.name.includes(userID) && db.corruptAt !== undefined);
+
+async function expectHealthy(userID: string, clients: Client[], edits = 0) {
+	for (const client of clients)
+		expect(await client.pendingMutations()).toBe(edits);
+	expect(new Set(clients.map(({ idbName }) => idbName)).size).toBe(1);
+	expect(clients[0].idbName).not.toContain("~");
+	expect(await setAside(userID)).toEqual([]);
+	expect(await scan(clients[0])).toEqual(nothing);
+	expect(reload).not.toHaveBeenCalled();
+	for (const client of clients) await client.close();
+}
+
+it.each([
+	0, 1,
+])("takes no healthy database for a damaged one when tabs start at once, with %s unsent edits", async (edits) => {
+	const userID = randomUUID();
+	if (edits) await closeWithUnsentEdits(userID, edits);
+	const tabs = Array.from({ length: 4 }, () => openClient(userID));
+	await expectHealthy(userID, tabs, edits);
+});
+
+it("takes no healthy database for a damaged one after an update", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	const updated = openClient(userID, {
+		mutators: defineMutators({
+			item: {
+				add: defineMutator(async () => {}),
+				extra: defineMutator(async () => {}),
+			},
+		}),
+	});
+	await expectHealthy(userID, [updated], 1);
+	expect(updated.idbName).toBe(name);
+
+	// A new schema starts an empty database next to the earlier one.
+	const other = openClient(userID, {
+		schema: createSchema({
+			tables: [
+				table("item")
+					.columns({ id: string(), more: string() })
+					.primaryKey("id"),
+			],
+		}),
+	});
+	expect(await other.pendingMutations()).toBe(0);
+	expect(other.idbName).not.toBe(name);
+	expect(await setAside(userID)).toEqual([]);
+	expect(await scan(other)).toEqual({ found: [name], incomplete: false });
+	await other.close();
+});
+
+it.each([
+	0, 1,
+])("takes no database for a damaged one after a start that broke off, with %s unsent edits", async (edits) => {
+	// The browser can stop a start at any write, and the app at any moment.
+	const put = IDBObjectStore.prototype.put;
+	let writes = 0;
+	for (let stop = 0; stop === 0 || stop <= writes; stop++) {
+		const userID = randomUUID();
+		if (edits) await closeWithUnsentEdits(userID, edits);
+		writes = 0;
+		const failing = vi
+			.spyOn(IDBObjectStore.prototype, "put")
+			.mockImplementation(function (this: IDBObjectStore, value, key) {
+				if (++writes > stop) {
+					this.transaction.abort();
+					throw new DOMException("stopped", "AbortError");
+				}
+				return put.call(this, value, key);
+			});
+		const broken = openClient(userID);
+		await broken.pendingMutations();
+		failing.mockRestore();
+		await broken.close();
+		await expectHealthy(userID, [openClient(userID)], edits);
+		if (stop > 50) throw new Error("A start never finished");
+	}
+	for (let ticks = 0; ticks < 40; ticks++) {
+		const userID = randomUUID();
+		if (edits) await closeWithUnsentEdits(userID, edits);
+		const closed = openClient(userID);
+		for (let i = 0; i < ticks; i++)
+			await new Promise((resolve) => setImmediate(resolve));
+		await closed.close();
+		await expectHealthy(userID, [openClient(userID)], edits);
+	}
+}, 30_000);
 
 const confirm = (tab: InstanceType<typeof ReplicacheImpl>) =>
 	tab.poke({
@@ -780,4 +1191,36 @@ it.each([
 	await tab.close();
 	expect(await scan(client)).toEqual(nothing);
 	await client.close();
+});
+
+it.each<[string, Change]>([
+	["a list of edits that is not valid", setChunk("client-groups", "d", "x")],
+	["a list of clients that is not valid", setChunk("clients", "d", "x")],
+	["no newest edit", setCommit("newest", () => undefined)],
+])("says that edits are not saved once its database has %s", async (_, damage) => {
+	const tab = openReplicache(`zero-${randomUUID()}-key`);
+	tab.onClientStateNotFound = vi.fn();
+	tab.onStorageFailure = vi.fn();
+	await tab.mutate.write();
+	await tab.persist();
+	expect(tab.onStorageFailure).not.toHaveBeenCalled();
+	await onChunks(tab.idbName, damage);
+	await tab.mutate.write();
+	await tab.persist();
+	expect(tab.onStorageFailure).toHaveBeenCalledOnce();
+	expect(inMemoryAfter(tab.onStorageFailure as never)).toEqual({
+		inMemory: false,
+	});
+	expect(tab.onClientStateNotFound).not.toHaveBeenCalled();
+	// It goes on from memory and closes only when the server has every edit.
+	await expect(tab.close()).rejects.toMatchObject({ pendingMutations: 2 });
+	await tab.poke({
+		baseCookie: null,
+		pullResponse: {
+			cookie: 1,
+			lastMutationIDChanges: { [tab.clientID]: 2 },
+			patch: [],
+		},
+	} as never);
+	await tab.close();
 });

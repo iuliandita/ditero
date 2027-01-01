@@ -1,3 +1,181 @@
+diff --git a/out/replicache/src/btree/read.js b/out/replicache/src/btree/read.js
+index b973b7ea753d79e7b1f03a0812b86b93ef3e9f05..96aa41a87de5ba1d07fc50f9ae8d9793a03540fc 100644
+--- a/out/replicache/src/btree/read.js
++++ b/out/replicache/src/btree/read.js
+@@ -1,5 +1,7 @@
++import { assertArray } from "../../../shared/src/asserts.js";
+ import { deepEqual } from "../../../shared/src/json.js";
+ import { emptyHash } from "../hash.js";
++import { checkStored } from "../dag/store.js";
+ import { binarySearch, binarySearchFound, emptyDataNodeImpl, findLeaf, isDataNodeImpl, newNodeImpl, parseBTreeNode } from "./node.js";
+ import { getSizeOfEntry } from "../../../shared/src/size-of-value.js";
+ import { computeSplices } from "./splice.js";
+@@ -22,8 +24,12 @@ var BTreeRead = class {
+ 		const cached = this._cache.get(hash);
+ 		if (cached) return cached;
+ 		const chunk = await this._dagRead.mustGetChunk(hash);
+-		const data = parseBTreeNode(chunk.data, this._formatVersion, this.getEntrySize);
+-		const impl = newNodeImpl(data[1], hash, data[0], false);
++		const impl = checkStored(hash, () => {
++			const data = parseBTreeNode(chunk.data, this._formatVersion, this.getEntrySize);
++			// Production builds skip the checks in parseBTreeNode.
++			assertArray(data[1]);
++			return newNodeImpl(data[1], hash, data[0], false);
++		});
+ 		this._cache.set(hash, impl);
+ 		return impl;
+ 	}
+diff --git a/out/replicache/src/dag/store-impl.js b/out/replicache/src/dag/store-impl.js
+index 6e829c2325c4ec235bab2da6e2e407ed98d74f84..cc5ad63ad9a1383366f74c417d31c8bc71f1e39d 100644
+--- a/out/replicache/src/dag/store-impl.js
++++ b/out/replicache/src/dag/store-impl.js
+@@ -3,7 +3,7 @@ import { assertHash } from "../hash.js";
+ import { Chunk, assertRefs, createChunk } from "./chunk.js";
+ import { computeRefCountUpdates } from "./gc.js";
+ import { chunkDataKey, chunkMetaKey, chunkRefCountKey, headKey } from "./key.js";
+-import { mustGetChunk } from "./store.js";
++import { checkStored, mustGetChunk } from "./store.js";
+ //#region ../replicache/src/dag/store-impl.ts
+ var StoreImpl = class {
+ 	#kv;
+@@ -51,12 +51,14 @@ var ReadImpl = class {
+ 			return;
+ 		}
+ 		const refsVal = await refsPromise;
+-		let refs;
+-		if (refsVal !== void 0) {
+-			assertRefs(refsVal);
+-			refs = refsVal;
+-		} else refs = [];
+-		return new Chunk(hash, data, refs);
++		return checkStored(hash, () => {
++			let refs;
++			if (refsVal !== void 0) {
++				assertRefs(refsVal);
++				refs = refsVal;
++			} else refs = [];
++			return new Chunk(hash, data, refs);
++		});
+ 	}
+ 	mustGetChunk(hash) {
+ 		return mustGetChunk(this, hash);
+@@ -64,7 +66,7 @@ var ReadImpl = class {
+ 	async getHead(name) {
+ 		const data = await this._tx.get(headKey(name));
+ 		if (data === void 0) return;
+-		assertHash(data);
++		checkStored(name, () => assertHash(data));
+ 		return data;
+ 	}
+ 	release() {
+diff --git a/out/replicache/src/dag/store.js b/out/replicache/src/dag/store.js
+index f1f104b0acaceb011ae87212595cd2930538d25d..0de245c3cb5103d588d2ad8bf0e3da2012ff76dd 100644
+--- a/out/replicache/src/dag/store.js
++++ b/out/replicache/src/dag/store.js
+@@ -3,11 +3,23 @@ import { assert } from "../../../shared/src/asserts.js";
+ var ChunkNotFoundError = class extends Error {
+ 	name = "ChunkNotFoundError";
+ 	hash;
+-	constructor(hash) {
+-		super(`Chunk not found ${hash}`);
++	constructor(hash, options) {
++		super(options ? `Chunk invalid ${hash}` : `Chunk not found ${hash}`, options);
+ 		this.hash = hash;
+ 	}
+ };
++/**
++* Runs a check of stored data. Data that fails it is as useless as missing data.
++* Only for the check itself: an error from anything else, such as a store that
++* is closing, does not mean that the data is damaged.
++*/
++function checkStored(hash, check) {
++	try {
++		return check();
++	} catch (cause) {
++		throw new ChunkNotFoundError(hash, { cause });
++	}
++}
+ async function mustGetChunk(store, hash) {
+ 	const chunk = await store.getChunk(hash);
+ 	if (chunk) return chunk;
+@@ -19,6 +31,6 @@ async function mustGetHeadHash(name, store) {
+ 	return hash;
+ }
+ //#endregion
+-export { ChunkNotFoundError, mustGetChunk, mustGetHeadHash };
++export { ChunkNotFoundError, checkStored, mustGetChunk, mustGetHeadHash };
+ 
+ //# sourceMappingURL=store.js.map
+\ No newline at end of file
+diff --git a/out/replicache/src/db/commit.js b/out/replicache/src/db/commit.js
+index e94a5468ac6beebf72b10ce08384463d95439a93..424167fe523a41a12a2b28187650d4f2ea30665a 100644
+--- a/out/replicache/src/db/commit.js
++++ b/out/replicache/src/db/commit.js
+@@ -6,7 +6,7 @@ import "../config.js";
+ import { assertDeepFrozen, deepFreeze } from "../frozen-json.js";
+ import { assertHash } from "../hash.js";
+ import { toRefs } from "../dag/chunk.js";
+-import { mustGetHeadHash } from "../dag/store.js";
++import { ChunkNotFoundError, checkStored, mustGetHeadHash } from "../dag/store.js";
+ //#region ../replicache/src/db/commit.ts
+ var DEFAULT_HEAD_NAME = "main";
+ function commitIsLocalDD31(commit) {
+@@ -125,15 +125,21 @@ async function commitChain(fromCommitHash, dagRead) {
+ 	while (!commitIsSnapshot(commit)) {
+ 		const { meta } = commit;
+ 		const { basisHash } = meta;
+-		if (basisHash === null) throw new Error(`Commit ${commit.chunk.hash} has no basis`);
++		if (basisHash === null) throw new ChunkNotFoundError(basisHash);
+ 		commits.push(commit);
+ 		commit = await commitFromHash(basisHash, dagRead);
+ 	}
++	checkStored(commit.chunk.hash, () => assertSnapshotCommitDD31(commit));
+ 	commits.push(commit);
+ 	return commits;
+ }
+ async function commitFromHash(hash, dagRead) {
+-	return fromChunk(await dagRead.mustGetChunk(hash));
++	const chunk = await dagRead.mustGetChunk(hash);
++	return checkStored(hash, () => {
++		// Production builds skip most checks in fromChunk.
++		assertObject(chunk.data.meta);
++		return fromChunk(chunk);
++	});
+ }
+ async function commitFromHead(name, dagRead) {
+ 	return commitFromHash(await mustGetHeadHash(name, dagRead), dagRead);
+diff --git a/out/replicache/src/deleted-clients.js b/out/replicache/src/deleted-clients.js
+index 11bf29a499f4f43932d6b8449ea23b57bb612769..857806fad06ee7e004d832e2f87988bbfe9563d9 100644
+--- a/out/replicache/src/deleted-clients.js
++++ b/out/replicache/src/deleted-clients.js
+@@ -2,6 +2,7 @@ import { stringCompare } from "../../shared/src/string-compare.js";
+ import { deepFreeze } from "./frozen-json.js";
+ import { readonlyArray, readonlyObject, test } from "../../shared/src/valita.js";
+ import { clientGroupIDSchema, clientIDSchema } from "./sync/ids.js";
++import { ChunkNotFoundError } from "./dag/store.js";
+ import { getClients, setClients } from "./persist/clients.js";
+ //#region ../replicache/src/deleted-clients.ts
+ /**
+@@ -47,9 +48,16 @@ async function setDeletedClients(dagWrite, deletedClients) {
+ 	return data;
+ }
+ async function getDeletedClients(dagRead) {
+-	const hash = await dagRead.getHead(DELETED_CLIENTS_HEAD_NAME);
+-	if (hash === void 0) return [];
+-	const chunk = await dagRead.mustGetChunk(hash);
++	let chunk;
++	try {
++		const hash = await dagRead.getHead(DELETED_CLIENTS_HEAD_NAME);
++		if (hash === void 0) return [];
++		chunk = await dagRead.mustGetChunk(hash);
++	} catch (e) {
++		// Every connect reads this list. It only helps the server clean up.
++		if (e instanceof ChunkNotFoundError) return [];
++		throw e;
++	}
+ 	const res = test(chunk.data, deletedClientsSchema);
+ 	if (!res.ok) return [];
+ 	return res.value;
 diff --git a/out/replicache/src/kv/idb-store.d.ts b/out/replicache/src/kv/idb-store.d.ts
 index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d80afb9eb0 100644
 --- a/out/replicache/src/kv/idb-store.d.ts
@@ -170,35 +348,36 @@ index bae90e8..a10edb9 100644
  		await setClientGroups(clientGroups, tx);
  		return clientGroups;
 diff --git a/out/replicache/src/persist/client-groups.js b/out/replicache/src/persist/client-groups.js
-index 0b618a72e91de2bd5138868d20f3c845f923734c..e8292b2677efde68bf679f96f201f0ff421505c1 100644
+index 0b618a72e91de2bd5138868d20f3c845f923734c..60b2807824ff528f46834c261a7dad8f2a8c74a1 100644
 --- a/out/replicache/src/persist/client-groups.js
 +++ b/out/replicache/src/persist/client-groups.js
 @@ -3,6 +3,7 @@ import { deepFreeze } from "../frozen-json.js";
  import { assert as assert$1, readonlyArray, readonlyObject, readonlyRecord, valita_exports } from "../../../shared/src/valita.js";
  import { hashSchema } from "../hash.js";
  import { toRefs } from "../dag/chunk.js";
-+import { ChunkNotFoundError, mustGetChunk } from "../dag/store.js";
++import { ChunkNotFoundError, checkStored, mustGetChunk } from "../dag/store.js";
  import { indexDefinitionsEqual, indexDefinitionsSchema } from "../index-defs.js";
  //#region ../replicache/src/persist/client-groups.ts
  var clientGroupSchema = readonlyObject({
-@@ -78,7 +79,15 @@ function clientGroupMapToChunkData(clientGroups, dagWrite) {
+@@ -78,7 +79,16 @@ function clientGroupMapToChunkData(clientGroups, dagWrite) {
  	return deepFreeze(chunkData);
  }
  async function getClientGroupsAtHash(hash, dagRead) {
 -	return chunkDataToClientGroupMap((await dagRead.getChunk(hash))?.data);
-+	return chunkDataToClientGroupMap((await mustGetChunk(dagRead, hash)).data);
++	const { data } = await mustGetChunk(dagRead, hash);
++	return checkStored(hash, () => chunkDataToClientGroupMap(data));
 +}
 +/**
-+* Only an empty store has no list of client groups. In any other it is lost, and
-+* a new one would hide the mutations in it.
++* Only an empty store has no client groups. In any other they are lost, and a
++* new list would hide the mutations in them.
 +*/
 +async function assertClientGroupsNotLost(dagRead) {
 +	// Without a key, IndexedDB counts every record.
-+	if (!await dagRead.getHead(CLIENT_GROUPS_HEAD_NAME) && await dagRead._tx.has(void 0)) throw new ChunkNotFoundError(CLIENT_GROUPS_HEAD_NAME);
++	if ((await getClientGroups(dagRead)).size === 0 && await dagRead._tx.has(void 0)) throw new ChunkNotFoundError(CLIENT_GROUPS_HEAD_NAME);
  }
  async function getClientGroups(dagRead) {
  	const hash = await dagRead.getHead(CLIENT_GROUPS_HEAD_NAME);
-@@ -145,6 +154,6 @@ async function disableClientGroup(clientGroupID, dagWrite) {
+@@ -145,6 +155,6 @@ async function disableClientGroup(clientGroupID, dagWrite) {
  	}, dagWrite);
  }
  //#endregion
@@ -208,18 +387,19 @@ index 0b618a72e91de2bd5138868d20f3c845f923734c..e8292b2677efde68bf679f96f201f0ff
  //# sourceMappingURL=client-groups.js.map
 \ No newline at end of file
 diff --git a/out/replicache/src/persist/clients.js b/out/replicache/src/persist/clients.js
-index d31a5ca..1911f1d 100644
+index d31a5ca..98ddc42 100644
 --- a/out/replicache/src/persist/clients.js
 +++ b/out/replicache/src/persist/clients.js
-@@ -5,6 +5,7 @@ import { deepFreeze } from "../frozen-json.js";
+@@ -5,14 +5,15 @@ import { deepFreeze } from "../frozen-json.js";
  import { assert as assert$1, readonlyArray, readonlyObject, valita_exports } from "../../../shared/src/valita.js";
  import { hashSchema } from "../hash.js";
  import { toRefs } from "../dag/chunk.js";
-+import { mustGetChunk } from "../dag/store.js";
++import { checkStored, mustGetChunk } from "../dag/store.js";
  import { emptyDataNode } from "../btree/node.js";
  import "../btree/read.js";
- import { assertSnapshotCommitDD31, baseSnapshotFromHash, getRefs, newSnapshotCommitDataDD31, toChunkIndexDefinition } from "../db/commit.js";
-@@ -12,7 +13,7 @@ import "../db/write.js";
+-import { assertSnapshotCommitDD31, baseSnapshotFromHash, getRefs, newSnapshotCommitDataDD31, toChunkIndexDefinition } from "../db/commit.js";
++import { assertSnapshotCommitDD31, baseSnapshotFromHash, commitChain, getRefs, newSnapshotCommitDataDD31, toChunkIndexDefinition } from "../db/commit.js";
+ import "../db/write.js";
  import { indexDefinitionsEqual } from "../index-defs.js";
  import { clientGroupIDSchema } from "../sync/ids.js";
  import { withWrite } from "../with-transactions.js";
@@ -228,16 +408,17 @@ index d31a5ca..1911f1d 100644
  import { makeClientID } from "./make-client-id.js";
  //#region ../replicache/src/persist/clients.ts
  var clientV5Schema = readonlyObject({
-@@ -93,7 +94,7 @@ async function getClients(dagRead) {
+@@ -93,7 +94,8 @@ async function getClients(dagRead) {
  }
  async function getClientsAtHash(hash, dagRead) {
  	if (!hash) return /* @__PURE__ */ new Map();
 -	return chunkDataToClientMap((await dagRead.getChunk(hash))?.data);
-+	return chunkDataToClientMap((await mustGetChunk(dagRead, hash)).data);
++	const { data } = await mustGetChunk(dagRead, hash);
++	return checkStored(hash, () => chunkDataToClientMap(data));
  }
  /**
  * Used to signal that a client does not exist. Maybe it was garbage collected?
-@@ -156,6 +157,7 @@ function initClientV6(newClientID, lc, perdag, mutatorNames, indexes, formatVers
+@@ -156,6 +158,7 @@ function initClientV6(newClientID, lc, perdag, mutatorNames, indexes, formatVers
  				true
  			];
  		}
@@ -245,16 +426,12 @@ index d31a5ca..1911f1d 100644
  		const clients = await getClients(dagWrite);
  		const res = await findMatchingClient(dagWrite, mutatorNames, indexes);
  		if (res.type === 2) {
-@@ -198,12 +200,19 @@ async function findMatchingClient(dagRead, mutatorNames, indexes) {
+@@ -198,12 +201,23 @@ async function findMatchingClient(dagRead, mutatorNames, indexes) {
  	let bestSnapshot;
  	const mutatorNamesSet = new Set(mutatorNames);
  	const clientGroups = await getClientGroups(dagRead);
 -	for (const [clientGroupID, clientGroup] of clientGroups) {
 -		if (!clientGroup.disabled && mutatorNamesEqual(mutatorNamesSet, clientGroup.mutatorNames) && indexDefinitionsEqual(indexes, clientGroup.indexes)) return {
--			type: 2,
--			clientGroupID,
--			headHash: clientGroup.headHash
--		};
 +	/**
 +	* An app update that changes the mutators must not leave unsent mutations
 +	* behind in a group no client opens again, so a group with unsent mutations
@@ -262,11 +439,17 @@ index d31a5ca..1911f1d 100644
 +	*/
 +	const usable = [...clientGroups].filter(([, clientGroup]) => !clientGroup.disabled && indexDefinitionsEqual(indexes, clientGroup.indexes));
 +	const match = usable.find(([, clientGroup]) => clientGroupHasPendingMutations(clientGroup)) ?? usable.find(([, clientGroup]) => mutatorNamesEqual(mutatorNamesSet, clientGroup.mutatorNames));
-+	if (match) return {
-+		type: 2,
-+		clientGroupID: match[0],
-+		headHash: match[1].headHash
-+	};
++	if (match) {
++		// Without all its commits, its mutations can be neither counted nor sent.
++		await commitChain(match[1].headHash, dagRead);
++		return {
+ 			type: 2,
+-			clientGroupID,
+-			headHash: clientGroup.headHash
++			clientGroupID: match[0],
++			headHash: match[1].headHash
+ 		};
++	}
 +	for (const [, clientGroup] of clientGroups) {
  		const clientGroupSnapshotCommit = await baseSnapshotFromHash(clientGroup.headHash, dagRead);
  		assertSnapshotCommitDD31(clientGroupSnapshotCommit);
@@ -322,11 +505,12 @@ index 45c683a..fc240d0 100644
  }
  //#endregion
 diff --git a/out/replicache/src/persist/idb-databases-store.js b/out/replicache/src/persist/idb-databases-store.js
-index 4d6256395352ccca7bb584ed1c33635028f9ede2..28137055aebc29bce40f4e338f1ca413fa30550c 100644
+index 4d6256395352ccca7bb584ed1c33635028f9ede2..09b26b0d095cf3d59063e9e60c17fcd276940e26 100644
 --- a/out/replicache/src/persist/idb-databases-store.js
 +++ b/out/replicache/src/persist/idb-databases-store.js
-@@ -1,12 +1,15 @@
- import { assert, assertNumber, assertObject, assertString } from "../../../shared/src/asserts.js";
+@@ -1,14 +1,22 @@
+-import { assert, assertNumber, assertObject, assertString } from "../../../shared/src/asserts.js";
++import { assert, assertString } from "../../../shared/src/asserts.js";
  import { getBrowserGlobal } from "../../../shared/src/browser-env.js";
  import { deepFreeze } from "../frozen-json.js";
 +import { StorageFailureError } from "../storage-failure.js";
@@ -338,10 +522,34 @@ index 4d6256395352ccca7bb584ed1c33635028f9ede2..28137055aebc29bce40f4e338f1ca413
  var PROFILE_ID_KEY = "profileId";
 +/** More corrupt databases than this within an hour mean a new one will not help. */
 +var MAX_RECENT_CORRUPT = 3;
++/** Arrays, maps and dates pass `assertObject`, and look empty or break later. */
++function assertPlainObject(value) {
++	assert(Object.prototype.toString.call(value) === "[object Object]", "Expected a plain object");
++}
++/** The app's `registryEntries` must accept and refuse the same values. */
  function assertIndexedDBDatabaseRecord(value) {
- 	assertObject(value);
+-	assertObject(value);
++	assertPlainObject(value);
  	for (const [name, db] of Object.entries(value)) {
-@@ -44,6 +47,44 @@ var IDBDatabasesStore = class {
+ 		assertString(name);
+ 		assertIndexedDBDatabase(db);
+@@ -16,12 +24,12 @@ function assertIndexedDBDatabaseRecord(value) {
+ 	}
+ }
+ function assertIndexedDBDatabase(value) {
+-	assertObject(value);
++	assertPlainObject(value);
+ 	assertString(value.name);
+ 	assertString(value.replicacheName);
+-	assertNumber(value.replicacheFormatVersion);
++	assert(Number.isFinite(value.replicacheFormatVersion), "Invalid replicacheFormatVersion");
+ 	assertString(value.schemaVersion);
+-	if (value.lastOpenedTimestampMS !== void 0) assertNumber(value.lastOpenedTimestampMS);
++	for (const key of ["lastOpenedTimestampMS", "generation", "corruptAt", "erasedAt"]) assert(value[key] === void 0 || Number.isFinite(value[key]), () => `Invalid ${key}`);
+ }
+ var IDBDatabasesStore = class {
+ 	#kvStore;
+@@ -44,6 +52,44 @@ var IDBDatabasesStore = class {
  			return dbRecord;
  		});
  	}
@@ -386,6 +594,36 @@ index 4d6256395352ccca7bb584ed1c33635028f9ede2..28137055aebc29bce40f4e338f1ca413
  	clearDatabases() {
  		return withWrite(this.#kvStore, (write) => write.del(DBS_KEY));
  	}
+@@ -63,7 +109,8 @@ var IDBDatabasesStore = class {
+ 	getProfileID() {
+ 		return withWrite(this.#kvStore, async (write) => {
+ 			let profileId = await write.get(PROFILE_ID_KEY);
+-			if (profileId === void 0) {
++			if (typeof profileId !== "string") {
++				profileId = void 0;
+ 				const maybeLocalStorage = getBrowserGlobal("localStorage");
+ 				if (maybeLocalStorage) profileId = maybeLocalStorage.getItem("profileId") ?? void 0;
+ 				if (profileId === void 0) profileId = `p${makeClientID()}`;
+@@ -76,9 +123,16 @@ var IDBDatabasesStore = class {
+ 	}
+ };
+ async function getDatabases(read) {
+-	let dbRecord = await read.get(DBS_KEY);
+-	if (!dbRecord) dbRecord = deepFreeze({});
+-	assertIndexedDBDatabaseRecord(dbRecord);
++	const dbRecord = await read.get(DBS_KEY);
++	// A stored `undefined` is a damaged list, not a missing one.
++	if (dbRecord === void 0 && !await read.has(DBS_KEY)) return deepFreeze({});
++	try {
++		assertIndexedDBDatabaseRecord(dbRecord);
++	} catch (cause) {
++		// Without it, nobody knows which databases exist. Starting a new list would
++		// hide them from the app, which looks for unsent mutations and erases them.
++		throw new StorageFailureError("io-error", "The list of databases is damaged", { cause });
++	}
+ 	return dbRecord;
+ }
+ //#endregion
 diff --git a/out/replicache/src/replicache-impl.d.ts b/out/replicache/src/replicache-impl.d.ts
 index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad5edc6bd3 100644
 --- a/out/replicache/src/replicache-impl.d.ts
@@ -400,7 +638,7 @@ index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad
      /**
       * Push pushes pending changes to the {@link pushURL}.
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..ac2b0f0 100644
+index 0732d55..076abeb 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
 @@ -5,25 +5,27 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
@@ -642,7 +880,7 @@ index 0732d55..ac2b0f0 100644
  	}
  	async maybeEndPull(syncHead, requestID) {
  		for (;;) {
-@@ -741,13 +817,17 @@ var ReplicacheImpl = class {
+@@ -741,25 +817,31 @@ var ReplicacheImpl = class {
  		};
  	}
  	persist() {
@@ -662,7 +900,14 @@ index 0732d55..ac2b0f0 100644
  				if (e instanceof ClientStateNotFoundError) this.#clientStateNotFoundOnClient(clientID);
  				else if (e instanceof InvalidRefCountError) {
  					await this.#handleInvalidRefCount(e);
-@@ -760,6 +840,7 @@ var ReplicacheImpl = class {
+ 					return;
+ 				} else if (this.#closed) this.#lc.debug?.("Exception persisting during close", e);
+ 				else {
+-					const failure = getStorageFailure(e);
++					// Data this client saves on top of is gone, so it can save nothing more.
++					const failure = getStorageFailure(e) ?? (e instanceof ChunkNotFoundError ? new StorageFailureError("io-error", "The local database is damaged", { cause: e }) : void 0);
+ 					if (failure === void 0) throw e;
+ 					this.#handleStorageFailure(failure);
  					return;
  				}
  			}
@@ -670,7 +915,7 @@ index 0732d55..ac2b0f0 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -840,16 +921,16 @@ var ReplicacheImpl = class {
+@@ -840,16 +922,16 @@ var ReplicacheImpl = class {
  	*/
  	#onMemFallBack(failure) {
  		this.#lc.warn?.(`Local store storage failed (${failure.kind}) opening ${this.idbName}; running this instance in memory`, failure);
@@ -690,7 +935,7 @@ index 0732d55..ac2b0f0 100644
  		} catch (e) {
  			this.#lc.error?.("onStorageFailure threw", e);
  		}
-@@ -872,14 +953,18 @@ var ReplicacheImpl = class {
+@@ -872,14 +954,18 @@ var ReplicacheImpl = class {
  	* Disabling the client group is not enough: the corrupt ref count stays in
  	* the underlying kv store and any later write that touches that chunk (for
  	* example rewriting the `clients` chunk when a new client starts) would hit
@@ -715,7 +960,7 @@ index 0732d55..ac2b0f0 100644
  	*/
  	#handleInvalidRefCount(e) {
  		if (this.#storageFailure !== void 0 && this.#storageFailure.kind !== "full") {
-@@ -887,33 +972,67 @@ var ReplicacheImpl = class {
+@@ -887,33 +973,67 @@ var ReplicacheImpl = class {
  			return promiseVoid;
  		}
  		if (this.#corruptDatabaseRecovery === void 0) {
@@ -793,7 +1038,7 @@ index 0732d55..ac2b0f0 100644
  	}
  	async #clientStateNotFoundOnServer() {
  		const clientGroupID = await this.#clientGroupIDPromise;
-@@ -959,6 +1078,8 @@ var ReplicacheImpl = class {
+@@ -959,6 +1079,8 @@ var ReplicacheImpl = class {
  		const clientGroupID = await this.#clientGroupIDPromise;
  		assert(clientGroupID, "Expected clientGroupID to be defined");
  		this.isClientGroupDisabled = true;
@@ -802,7 +1047,7 @@ index 0732d55..ac2b0f0 100644
  		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
  	}
  	#fireOnUpdateNeeded(reason) {
-@@ -1076,8 +1197,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1198,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -815,7 +1060,7 @@ index 0732d55..ac2b0f0 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1270,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1271,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/

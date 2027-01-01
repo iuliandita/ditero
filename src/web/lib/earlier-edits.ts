@@ -42,6 +42,9 @@ export type EarlierEditsScan = {
 	// Some database could not be checked in time (blocked, hung, over the
 	// candidate cap or unreadable), so `found` may be missing entries.
 	incomplete: boolean;
+	// The browser's list of databases is damaged, so none could be checked and
+	// Zero runs in memory.
+	listDamaged?: true;
 	// Also in `found`: what the running client should be using, if it had to go
 	// on in memory. A later start may still send these edits.
 	unopened?: string;
@@ -71,6 +74,8 @@ const UNUSED_MS = 2 * 24 * 60 * 60 * 1000;
 
 class ScanTimeout extends Error {}
 class DatabaseGone extends Error {}
+// Databases missing from a damaged list must not pass for checked or erased.
+class DamagedRegistry extends Error {}
 
 // Rejects when `ms` pass first. `onLate` receives a result that arrives after
 // that, so a late successful open can still be closed.
@@ -139,15 +144,6 @@ function openExisting(
 		ms,
 		(db) => db.close(),
 	);
-}
-
-async function read(
-	db: IDBDatabase,
-	keys: string[],
-	ms: number,
-): Promise<unknown[]> {
-	const store = db.transaction(STORE, "readonly").objectStore(STORE);
-	return Promise.all(keys.map((key) => request(store.get(key), ms)));
 }
 
 // Mirrors Zero's clientGroupHasPendingMutations, apart from `ignored` clients.
@@ -296,6 +292,45 @@ async function storeMayHoldEdits(
 	return edits || unreadable;
 }
 
+// Zero refuses the same lists (`assertIndexedDBDatabaseRecord` in Ditero's Zero
+// patch). If only one of them did, edits would be hidden without a notice.
+function registryEntries(
+	record: unknown,
+): Record<string, RegistryEntry & { name: string }> {
+	const plain = (value: unknown): value is Record<string, unknown> =>
+		Object.prototype.toString.call(value) === "[object Object]";
+	if (
+		!plain(record) ||
+		!Object.entries(record).every(
+			([key, entry]) =>
+				plain(entry) &&
+				entry.name === key &&
+				typeof entry.replicacheName === "string" &&
+				typeof entry.schemaVersion === "string" &&
+				Number.isFinite(entry.replicacheFormatVersion) &&
+				[
+					entry.lastOpenedTimestampMS,
+					entry.generation,
+					entry.corruptAt,
+					entry.erasedAt,
+				].every((value) => value === undefined || Number.isFinite(value)),
+		)
+	)
+		throw new DamagedRegistry();
+	return record as ReturnType<typeof registryEntries>;
+}
+
+async function readRegistry(
+	store: IDBObjectStore,
+	ms: () => number,
+): Promise<ReturnType<typeof registryEntries>> {
+	const record: unknown = await request(store.get("dbs"), ms());
+	// Only a missing key is a new list; a stored `undefined` is a damaged one.
+	if (record === undefined && (await request(store.count("dbs"), ms())) === 0)
+		return {};
+	return registryEntries(record);
+}
+
 // Databases Zero registered that still exist. `step` bounds each request.
 async function registeredDatabases(
 	idb: IDBFactory,
@@ -312,15 +347,10 @@ async function registeredDatabases(
 	if (!listed.has(REGISTRY)) return [];
 	const registry = await openExisting(idb, REGISTRY, step());
 	try {
-		const [record] = await read(registry, ["dbs"], step());
-		return Object.values(
-			(record ?? {}) as Record<string, RegistryEntry>,
-		).flatMap((entry) => {
-			if (typeof entry.name !== "string") return [];
+		const store = registry.transaction(STORE, "readonly").objectStore(STORE);
+		return Object.values(await readRegistry(store, step)).flatMap((entry) => {
 			const version = listed.get(entry.name);
-			return version === undefined
-				? []
-				: [{ ...entry, name: entry.name, version }];
+			return version === undefined ? [] : [{ ...entry, version }];
 		});
 	} finally {
 		registry.close();
@@ -493,10 +523,7 @@ export async function forgetDamagedCopy(
 	try {
 		const tx = registry.transaction(STORE, "readwrite");
 		const store = tx.objectStore(STORE);
-		const record = ((await request(store.get("dbs"), ms())) ?? {}) as Record<
-			string,
-			RegistryEntry
-		>;
+		const record = await readRegistry(store, ms);
 		const entry = record[name];
 		if (entry && entry.erasedAt === undefined)
 			await bounded<void>((resolve, reject) => {
@@ -650,7 +677,8 @@ export async function scanEarlierUnsyncedEdits(
 	let entries: RegisteredDatabase[];
 	try {
 		entries = await registeredDatabases(idb, step);
-	} catch {
+	} catch (error) {
+		if (error instanceof DamagedRegistry) state.listDamaged = true;
 		giveUp();
 		return state;
 	}

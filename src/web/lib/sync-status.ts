@@ -40,7 +40,8 @@ export type ConnectionName =
 // refuses new edits. rejected: the server refused a write. unchecked: connected,
 // but the list of refused edits could not be loaded. storage-failed:
 // this device cannot store edits, so they are kept only once the server has
-// them. storage-offline: the same, while the server is unreachable; new edits
+// them. storage-damaged: the same, and free space or a restart cannot help.
+// storage-offline: the same, while the server is unreachable; new edits
 // are refused (see refuseUnsavedOfflineEdits).
 export type SyncPhase =
 	| "synced"
@@ -52,6 +53,7 @@ export type SyncPhase =
 	| "rejected"
 	| "unchecked"
 	| "storage-failed"
+	| "storage-damaged"
 	| "storage-offline"
 	| "storage-reauth";
 
@@ -66,6 +68,7 @@ export function deriveSyncPhase({
 	authRejected,
 	offlineSettled,
 	storageFailed,
+	listDamaged = false,
 }: {
 	connection: ConnectionName;
 	reason?: string;
@@ -80,6 +83,8 @@ export function deriveSyncPhase({
 	// The browser reports no network, or a reconnect has outlasted the grace.
 	offlineSettled: boolean;
 	storageFailed: boolean;
+	// Set with `storageFailed`: the browser's list of databases is damaged.
+	listDamaged?: boolean;
 }): SyncPhase {
 	const pausedWhileHidden =
 		connection === "disconnected" &&
@@ -94,7 +99,8 @@ export function deriveSyncPhase({
 	// Storage failure must override any wording that promises device durability.
 	if (storageFailed) {
 		if (connection === "needs-auth" && sessionExpired) return "storage-reauth";
-		return connection === "connected" ? "storage-failed" : "storage-offline";
+		if (connection !== "connected") return "storage-offline";
+		return listDamaged ? "storage-damaged" : "storage-failed";
 	}
 	if (connection === "needs-auth" && sessionExpired) return "reauth";
 	if (rejected) return "rejected";
@@ -113,6 +119,7 @@ export type SyncSnapshot = {
 	sessionExpired: boolean;
 	authRejected: boolean;
 	storageFailed: boolean;
+	listDamaged: boolean;
 };
 
 // Counts writes made in this tab that the server has not confirmed. A write
@@ -132,12 +139,14 @@ export function createSyncTracker() {
 	let sessionExpired = false;
 	let authRejected = false;
 	let storageFailed = false;
+	let listDamaged = false;
 	let snapshot: SyncSnapshot = {
 		pending: 0,
 		rejected: false,
 		sessionExpired: false,
 		authRejected: false,
 		storageFailed: false,
+		listDamaged: false,
 	};
 	const listeners = new Set<() => void>();
 
@@ -148,13 +157,15 @@ export function createSyncTracker() {
 			sessionExpired,
 			authRejected,
 			storageFailed,
+			listDamaged,
 		};
 		if (
 			next.pending === snapshot.pending &&
 			next.rejected === snapshot.rejected &&
 			next.sessionExpired === snapshot.sessionExpired &&
 			next.authRejected === snapshot.authRejected &&
-			next.storageFailed === snapshot.storageFailed
+			next.storageFailed === snapshot.storageFailed &&
+			next.listDamaged === snapshot.listDamaged
 		)
 			return;
 		snapshot = next;
@@ -217,6 +228,10 @@ export function createSyncTracker() {
 		// Zero reports a storage failure once per instance and never clears it.
 		setStorageFailed() {
 			storageFailed = true;
+			publish();
+		},
+		setListDamaged() {
+			listDamaged = true;
 			publish();
 		},
 		subscribe(listener: () => void) {

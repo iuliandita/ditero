@@ -8,7 +8,7 @@ import type { EarlierEditsScan } from "../../lib/earlier-edits.ts";
 // Shown again on every start while the earlier database still holds edits, or
 // while the check for them could not finish.
 export function EarlierEditsNotice({
-	scan: { found, incomplete, unopened, damaged },
+	scan: { found, incomplete, listDamaged, unopened, damaged },
 	onDiscardDamaged,
 	onDismiss,
 }: {
@@ -59,7 +59,9 @@ export function EarlierEditsNotice({
 				<p className="font-medium">
 					{found.length > 0
 						? m.sync_earlier_edits_title()
-						: m.sync_earlier_edits_incomplete_title()}
+						: listDamaged
+							? m.sync_list_damaged_title()
+							: m.sync_earlier_edits_incomplete_title()}
 				</p>
 				{earlier && (
 					<p className="text-muted-foreground">
@@ -73,7 +75,9 @@ export function EarlierEditsNotice({
 				)}
 				{incomplete && (
 					<p className="text-muted-foreground">
-						{m.sync_earlier_edits_incomplete_detail()}
+						{listDamaged
+							? m.sync_list_damaged_detail()
+							: m.sync_earlier_edits_incomplete_detail()}
 					</p>
 				)}
 				{damaged && (
