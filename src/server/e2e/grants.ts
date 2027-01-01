@@ -1,9 +1,11 @@
+import { Cron } from "croner";
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
 import { maxQueuedPerUser } from "../../config/worker.ts";
 import type * as tables from "../../db/schema.ts";
-import { enqueueOutbox } from "../notifications/outbox.ts";
+import type { Transaction } from "../notifications/join-transaction.ts";
+import { enqueueOutboxBatch } from "../notifications/outbox.ts";
 import {
 	DEFAULT_PREF,
 	decideQuietHours,
@@ -464,7 +466,7 @@ export async function markGrantFailed(
  * ends up in ntfy servers, Telegram, Discord, Slack and mail spools.
  */
 export async function notifyGrantCapable(
-	database: NodePgDatabase<typeof tables>,
+	database: NodePgDatabase<typeof tables> | Transaction,
 	requestId: string,
 	requesterId: string,
 	now: Date = new Date(),
@@ -504,6 +506,15 @@ export async function notifyGrantCapable(
 		if (rows.length === 0) return 0;
 
 		const recipients = [...new Set(rows.map((row) => row.recipient))];
+		// Queuing locks each recipient. Take them in the order other writers do,
+		// and fail instead of waiting: the first attempt already holds the
+		// requester's and inviter's rows, so waiting for another user could deadlock
+		// with a concurrent assignment, and one long-held row would stall every
+		// notice behind it in the retry.
+		await tx.execute(sql`
+			select id from "user"
+			where id = any(array(select jsonb_array_elements_text(${JSON.stringify(recipients)}::jsonb)))
+			order by id collate "C" for key share nowait`);
 		const prefs = await loadPrefs(tx, recipients);
 		const channels = await loadChannels(tx, recipients);
 		const cap = {
@@ -511,36 +522,121 @@ export async function notifyGrantCapable(
 			refusedLogged: new Set<string>(),
 		};
 
-		let enqueued = 0;
-		for (const row of rows) {
-			const userChannels = channels.get(row.recipient) ?? [];
-			const pref = prefs.get(row.recipient) ?? DEFAULT_PREF;
-			const decision = decideQuietHours(pref, false, now, row.recipient);
-			for (const channelKind of userChannels) {
-				const outcome = await enqueueOutbox(
-					tx,
-					{
-						// No reminder_state row, like every other event notification:
-						// nothing escalates this and dispatch mints no ack capability.
-						reminderStateId: null,
-						recipientUserId: row.recipient,
-						channelKind,
-						payload: {
-							kind: "key_grant",
-							workspaceName: row.workspace_name,
-							workspaceId: row.workspace_id,
-							locale: pref.locale,
-						},
-						// Keyed by the request, so re-running this after a retry does not
-						// notify the same member twice for the same wait.
-						idempotencyKey: `key_grant:${requestId}:${row.recipient}:${channelKind}`,
-						nextAttemptAt: decision.kind === "defer" ? decision.until : now,
+		const outcomes = await enqueueOutboxBatch(
+			tx,
+			rows.flatMap((row) => {
+				const pref = prefs.get(row.recipient) ?? DEFAULT_PREF;
+				const decision = decideQuietHours(pref, false, now, row.recipient);
+				return (channels.get(row.recipient) ?? []).map((channelKind) => ({
+					// No reminder_state row, like every other event notification:
+					// nothing escalates this and dispatch mints no ack capability.
+					reminderStateId: null,
+					recipientUserId: row.recipient,
+					channelKind,
+					payload: {
+						kind: "key_grant",
+						workspaceName: row.workspace_name,
+						workspaceId: row.workspace_id,
+						locale: pref.locale,
 					},
-					cap,
-				);
-				if (outcome === "inserted") enqueued++;
-			}
-		}
-		return enqueued;
+					// Keyed by the request, so re-running this after a retry does not
+					// notify the same member twice for the same wait.
+					idempotencyKey: `key_grant:${requestId}:${row.recipient}:${channelKind}`,
+					nextAttemptAt: decision.kind === "defer" ? decision.until : now,
+				}));
+			}),
+			cap,
+		);
+		return outcomes.filter((outcome) => outcome === "inserted").length;
 	});
+}
+
+/**
+ * Queues the notice for a request in the transaction that creates it.
+ *
+ * A notice that cannot be queued must not cost the newcomer their membership
+ * (design 8.1), so the attempt runs in a savepoint. The owed-notice row is
+ * outside it: whatever goes wrong here, or whenever the process stops, the row
+ * commits with the request and retryGrantNotices finds it.
+ */
+export async function queueGrantNotice(
+	tx: Transaction,
+	requestId: string,
+	requesterId: string,
+): Promise<void> {
+	await tx.execute(sql`
+		insert into key_grant_notice (request_id, requester_id)
+		values (${requestId}, ${requesterId}) on conflict do nothing`);
+	try {
+		await tx.transaction(async (savepoint) => {
+			await savepoint.execute(sql`
+				select request_id from key_grant_notice
+				where request_id = ${requestId} for update nowait`);
+			await notifyGrantCapable(savepoint, requestId, requesterId);
+			await savepoint.execute(
+				sql`delete from key_grant_notice where request_id = ${requestId}`,
+			);
+		});
+	} catch (error) {
+		console.warn("e2e: grant notification left for the retry:", error);
+	}
+}
+
+const NOTICE_RETRY_SECONDS = 15;
+const NOTICE_BATCH = 100;
+
+/**
+ * Queues notices whose first attempt failed. Every replica may run it: a row
+ * being handled elsewhere is skipped. A row that fails, or whose recipient is
+ * locked, is put off for a minute, so it cannot hold up the others.
+ */
+export async function retryGrantNotices(
+	database: NodePgDatabase<typeof tables>,
+): Promise<number> {
+	const { rows: due } = await database.execute<{ request_id: string }>(sql`
+		select request_id from key_grant_notice
+		where next_attempt_at <= now()
+		order by next_attempt_at, request_id limit ${NOTICE_BATCH}`);
+	let queued = 0;
+	for (const { request_id: requestId } of due) {
+		try {
+			queued += await database.transaction(async (tx) => {
+				const { rows } = await tx.execute<{ requester_id: string }>(sql`
+					select requester_id from key_grant_notice
+					where request_id = ${requestId} for update skip locked`);
+				if (!rows[0]) return 0;
+				const count = await notifyGrantCapable(
+					tx,
+					requestId,
+					rows[0].requester_id,
+				);
+				await tx.execute(
+					sql`delete from key_grant_notice where request_id = ${requestId}`,
+				);
+				return count;
+			});
+		} catch (error) {
+			console.error("e2e: grant notification retry failed:", error);
+			await database.execute(sql`
+				update key_grant_notice set next_attempt_at = now() + interval '1 minute'
+				where request_id = ${requestId}`);
+		}
+	}
+	return queued;
+}
+
+export function startGrantNoticeRetry(
+	database: NodePgDatabase<typeof tables>,
+): Cron {
+	return new Cron(
+		"* * * * * *",
+		{ interval: NOTICE_RETRY_SECONDS, protect: true },
+		async () => {
+			try {
+				await retryGrantNotices(database);
+			} catch (error) {
+				console.error("e2e: grant notification retry failed:", error);
+			}
+		},
+	);
 }

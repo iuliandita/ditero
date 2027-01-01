@@ -16,24 +16,28 @@ type Database = NodePgDatabase<typeof tables>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 export type RecipientDatabase = Database | Transaction;
 
-// Recipients come from server-side authority checks. Scope only the native
-// owner rows needed for discovery, and preserve any enclosing caller context.
-export async function withRecipientContext<T>(
+// Live registrations per recipient. Registrations are readable only as their
+// owner; the database function takes each recipient's context in turn, so one
+// statement serves any number of recipients under the same row security.
+export async function loadNativeTargets(
 	database: RecipientDatabase,
-	userId: string,
-	run: (tx: Transaction) => Promise<T>,
-): Promise<T> {
-	return database.transaction(async (tx) => {
-		const { rows } = await tx.execute<{ user_id: string | null }>(
-			sql`select current_setting('ditero.user_id', true) as user_id`,
-		);
-		await tx.execute(sql`select set_config('ditero.user_id', ${userId}, true)`);
-		const result = await run(tx);
-		await tx.execute(
-			sql`select set_config('ditero.user_id', ${rows[0].user_id ?? ""}, true)`,
-		);
-		return result;
-	});
+	userIds: string[],
+): Promise<Map<string, string[]>> {
+	const targets = new Map<string, string[]>();
+	if (userIds.length === 0) return targets;
+	const { rows } = await database.execute<{
+		recipient_id: string;
+		registration_id: string;
+	}>(sql`
+		select recipient_id, registration_id from public.native_push_targets(
+			array(select jsonb_array_elements_text(${JSON.stringify(userIds)}::jsonb)))
+	`);
+	for (const row of rows) {
+		const list = targets.get(row.recipient_id) ?? [];
+		list.push(row.registration_id);
+		targets.set(row.recipient_id, list);
+	}
+	return targets;
 }
 type ChannelKind = (typeof tables.outboxDeliveryKindEnum.enumValues)[number];
 
@@ -107,26 +111,10 @@ export async function loadChannels(
 		list.push(row.kind);
 		channels.set(row.userId, list);
 	}
-	for (const userId of userIds) {
-		const registrations = await withRecipientContext(
-			database,
-			userId,
-			async (tx) => {
-				const { rows } = await tx.execute<{ user_id: string }>(sql`
- select distinct r.user_id from native_push_registration r
- join session s on s.id=r.session_id and s.user_id=r.user_id
- join native_session_link l on l.session_id=s.id and l.user_id=r.user_id and l.device_id=r.device_id
- join user_device d on d.id=r.device_id and d.user_id=r.user_id
- where r.user_id=${userId} and s.expires_at > now() and d.revoked_at is null
- `);
-				return rows;
-			},
-		);
-		for (const row of registrations) {
-			const list = channels.get(row.user_id) ?? [];
-			list.push("nativepush");
-			channels.set(row.user_id, list);
-		}
+	for (const userId of (await loadNativeTargets(database, userIds)).keys()) {
+		const list = channels.get(userId) ?? [];
+		list.push("nativepush");
+		channels.set(userId, list);
 	}
 	return channels;
 }

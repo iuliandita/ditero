@@ -44,6 +44,8 @@ export type OutboxRow = {
 	nativeRegistrationId?: string | null;
 	payload: unknown;
 	attempts: number;
+	// With `attempts`, names this claim: a reclaim changes one or the other.
+	claimedBy: string;
 };
 
 // The seam Task 12 fills. Shaped by what classifyRetry consumes: a send
@@ -151,7 +153,7 @@ export function claimBatchSql(limit: number, replicaId: string) {
 		from claimed c
 		where o.id = c.id
 		returning o.id, o.reminder_state_id, o.recipient_user_id, o.channel_kind,
-		          o.payload, o.attempts, o.native_registration_id
+		          o.payload, o.attempts, o.native_registration_id, o.claimed_by
 	`;
 }
 
@@ -168,6 +170,7 @@ export async function claimBatch(
 		native_registration_id: string | null;
 		payload: unknown;
 		attempts: number;
+		claimed_by: string;
 	}>(claimBatchSql(limit, replicaId));
 	return rows.map((row) => ({
 		id: row.id,
@@ -177,6 +180,7 @@ export async function claimBatch(
 		nativeRegistrationId: row.native_registration_id,
 		payload: row.payload,
 		attempts: row.attempts,
+		claimedBy: row.claimed_by,
 	}));
 }
 
@@ -348,13 +352,14 @@ export async function completeDelivery(
 				retryClass: decision.retryClass,
 				error: result.ok ? null : sanitizeError(result.error),
 			});
-		await recordChannelHealth(
-			tx,
-			row,
-			decision,
-			result.status,
-			result.ok ? undefined : result.errorCode,
-		);
+		if (result.ok || !result.recipientRetired)
+			await recordChannelHealth(
+				tx,
+				row,
+				decision,
+				result.status,
+				result.ok ? undefined : result.errorCode,
+			);
 		return { applied: true, decision };
 	});
 }

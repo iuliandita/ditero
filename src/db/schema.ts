@@ -1913,6 +1913,25 @@ export const keyGrantRequest = pgTable(
 	],
 );
 
+// Owed "someone is waiting for a key" notices. A row is written with its request
+// and deleted with the queued notifications, so a retry can find the ones that
+// were never queued. Identifiers only: key_grant_request is readable only as a
+// member, so the retry needs the requester before it can read the request.
+// Server-only, deliberately absent from drizzle-zero.config.ts.
+export const keyGrantNotice = pgTable(
+	"key_grant_notice",
+	{
+		requestId: text("request_id")
+			.primaryKey()
+			.references(() => keyGrantRequest.id, { onDelete: "cascade" }),
+		requesterId: text("requester_id").notNull(),
+		nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [index("key_grant_notice_due").on(t.nextAttemptAt)],
+);
+
 export const userDevice = pgTable("user_device", {
 	id: text("id").primaryKey(),
 	userId: text("user_id")

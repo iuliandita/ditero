@@ -439,7 +439,7 @@ test("comments declare five strict operations, compact observations and exact tr
 	expect(collection.get.description).toContain("256 KiB");
 	expect(collection.get.description).toContain("without truncation");
 	expect(collection.post.description).toContain("64 KiB");
-	expect(collection.post.description).toContain("after commit");
+	expect(collection.post.description).toContain("in the same transaction");
 	expect(collection.post.description).toContain("no automatic retry");
 	expect(item.patch.description).toContain("64 KiB");
 	expect(item.patch.description).toContain(

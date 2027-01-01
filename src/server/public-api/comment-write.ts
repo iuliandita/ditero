@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
-import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool, PoolClient } from "pg";
-import * as tables from "../../db/schema.ts";
 import {
 	CONTENT_LIMITS,
 	exceedsContentLength,
@@ -29,7 +27,6 @@ import {
 } from "../../zero/task-activation.ts";
 import {
 	type CollectedEvent,
-	enqueueEventsSafely,
 	withEventCollector,
 } from "../notifications/events.ts";
 import {
@@ -38,7 +35,7 @@ import {
 } from "./comment-observation.ts";
 import { taskStateToken, visibleTaskSnapshot } from "./task-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
-import type { FlushApiEvents } from "./write.ts";
+import { type QueueApiEvents, queueApiEvents } from "./write.ts";
 
 const database = (client: PoolClient) =>
 	new ZQLDatabase(
@@ -130,7 +127,7 @@ export async function writeApiComment(
 	commentId: string | null,
 	input: ApiCommentInput,
 	requestId: string,
-	flush?: FlushApiEvents,
+	queue?: QueueApiEvents,
 ): Promise<Response> {
 	const hash = createHash("sha256")
 		.update(canonicalApiCommentRequest(operation, taskId, commentId, input))
@@ -138,7 +135,7 @@ export async function writeApiComment(
 	const events: CollectedEvent[] = [];
 	let held = false;
 	let candidates: string[] = [];
-	const response = await withPersonalAccessToken(
+	return withPersonalAccessToken(
 		pool,
 		token,
 		"write",
@@ -279,7 +276,7 @@ export async function writeApiComment(
 							throw unavailable();
 						recipients.push(collected.recipientUserId);
 					}
-					// Native name resolution runs after insertion; refuse newly unlocked recipients.
+					// The mutator resolves names again; refuse recipients not locked here.
 					if (JSON.stringify(recipients.sort()) !== JSON.stringify(candidates))
 						throw unavailable();
 				}
@@ -314,6 +311,7 @@ export async function writeApiComment(
 					"insert into public_api_request(user_id,request_id,request_hash,resource_kind,comment_id,comment_snapshot,created_at) values($1,$2,$3,'comment',$4,$5::jsonb,statement_timestamp())",
 					[actor.userId, requestId, hash, id, encoded],
 				);
+				await queueApiEvents(client, events, queue);
 				return apiResult(acknowledgment);
 			}),
 		async (client, userId) => {
@@ -396,15 +394,4 @@ export async function writeApiComment(
 			}
 		},
 	);
-	// A replay and a rolled-back mutation never flush events.
-	if (events.length) {
-		if (flush) {
-			try {
-				await flush(events);
-			} catch {
-				console.error("public API event enqueue after commit failed");
-			}
-		} else await enqueueEventsSafely(drizzle(pool, { schema: tables }), events);
-	}
-	return response;
 }

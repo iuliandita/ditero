@@ -46,13 +46,13 @@ const flushed: CollectedEvent[] = [];
 const app = publicApiRoutes(
 	runtime,
 	async () => true,
-	async (events) => {
+	async (events, client) => {
 		for (const item of events) {
 			expect(item.event.kind).toBe("mention");
 			if (item.event.kind === "mention")
 				expect(
 					(
-						await admin.query(
+						await client.query(
 							"select comment_id from public_api_request where comment_id=$1",
 							[item.event.commentId],
 						)
@@ -854,7 +854,7 @@ test("route transport validation refuses invalid UTF8, excessive bytes and hidde
 	expect(empty.snapshot.body).toBe("");
 });
 
-test("rename after candidate recheck refuses the native unlocked mention and rolls back before receipt or flush", async () => {
+test("a rename after the recipients are locked does not add one", async () => {
 	const input = await createBody("@Alice");
 	const key = randomUUID();
 	const barrier = await admin.connect();
@@ -877,7 +877,7 @@ test("rename after candidate recheck refuses the native unlocked mention and rol
 			},
 			{ timeout: 750, interval: 10 },
 		);
-		// This user did not match the pre-lock name scan and is not a list owner/actor.
+		// Did not match while the recipients were read and locked.
 		await admin.query('update "user" set name=$1 where id=$2', [
 			"Alice Renamed",
 			manager,
@@ -888,33 +888,12 @@ test("rename after candidate recheck refuses the native unlocked mention and rol
 		).toBe("Alice Renamed");
 		await barrier.query("commit");
 		const response = await pending;
-		expect(response.status).toBe(503);
-		expect((await response.json()).code).toBe("temporarily-unavailable");
-		expect(
-			(
-				await admin.query(
-					"select count(*)::int as count from comment where task_id=$1",
-					[task],
-				)
-			).rows[0].count,
-		).toBe(1);
-		expect(
-			(
-				await admin.query(
-					"select request_id from public_api_request where user_id=$1 and request_id=$2",
-					[author, key],
-				)
-			).rowCount,
-		).toBe(0);
-		expect(
-			(
-				await admin.query(
-					"select count(*)::int as count from notification_outbox where recipient_user_id=any($1::text[])",
-					[users],
-				)
-			).rows[0].count,
-		).toBe(0);
-		expect(flushed).toHaveLength(0);
+		expect(response.status).toBe(200);
+		// The rename comes after the comment. Telling this member too would take
+		// a lock the comment never planned for.
+		expect(flushed.map((event) => event.recipientUserId).sort()).toEqual(
+			[member, viewer].sort(),
+		);
 	} catch (error) {
 		failures.push(error);
 	} finally {

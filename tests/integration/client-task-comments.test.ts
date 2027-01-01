@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { z } from "zod";
 import journal from "../../drizzle/meta/_journal.json";
@@ -49,14 +49,14 @@ const notices: CollectedEvent[] = [];
 const app = publicApiRoutes(
 	runtime,
 	async () => true,
-	async (events) => {
-		expect(await receiptCount()).toBeGreaterThan(0);
+	async (events, client) => {
+		expect(await receiptCount(client)).toBeGreaterThan(0);
 		for (const entry of events) {
 			if (entry.event.kind !== "mention")
 				throw new Error("Unexpected comment event");
 			expect(
 				(
-					await admin.query(
+					await client.query(
 						"select comment_id from public_api_request where comment_id=$1",
 						[entry.event.commentId],
 					)
@@ -465,9 +465,9 @@ function toolData(value: unknown): unknown {
 		.strict()
 		.parse(value).data;
 }
-async function receiptCount() {
+async function receiptCount(database: Pool | PoolClient = admin) {
 	return (
-		await admin.query(
+		await database.query(
 			"select count(*)::int as count from public_api_request where user_id=any($1::text[])",
 			[[alice, bob]],
 		)

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as tables from "../../db/schema.ts";
-import { withRecipientContext } from "./recipients.ts";
+import { loadNativeTargets } from "./recipients.ts";
 
 type Database = NodePgDatabase<typeof tables>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
@@ -32,86 +32,131 @@ export type EnqueueOptions = {
 
 export type EnqueueOutcome = "inserted" | "duplicate" | "refused";
 
+// The most useful outcome of a row's native targets speaks for the row.
+const OUTCOME_RANK: Record<EnqueueOutcome, number> = {
+	duplicate: 0,
+	refused: 1,
+	inserted: 2,
+};
+
 // Bounds a runaway recurrence or an event storm per user rather than letting it
 // fill the disk (design §6).
 //
-// The cap check and the insert are one statement so there is no round-trip for
-// a concurrent enqueue to slip through -- Task 14 enqueues from request
-// handlers, which are concurrent by construction. Note this narrows the race
-// rather than closing it: under READ COMMITTED both statements still read the
-// same snapshot, so simultaneous enqueues can overshoot by a few rows. That is
-// acceptable for a disk-growth guard and would need a constraint or an advisory
-// lock to make exact.
-export async function enqueueOutbox(
+// The cap check and the insert are one statement, which counts each recipient's
+// queue once however many rows they get, and leaves no round-trip for a
+// concurrent enqueue to slip through -- Task 14 enqueues from request handlers,
+// which are concurrent by construction. Note this narrows the race rather than
+// closing it: under READ COMMITTED both statements still read the same snapshot,
+// so simultaneous enqueues can overshoot by a few rows. That is acceptable for a
+// disk-growth guard and would need a constraint or an advisory lock to make
+// exact.
+//
+// Returns one outcome per row, in order. A native push row without a target
+// becomes one row per live device.
+export async function enqueueOutboxBatch(
 	database: Database | Transaction,
-	row: OutboxInsert,
+	rows: OutboxInsert[],
 	options: EnqueueOptions,
-): Promise<EnqueueOutcome> {
-	if (row.channelKind === "nativepush" && !row.nativeRegistrationId) {
-		return withRecipientContext(database, row.recipientUserId, async (tx) => {
-			const { rows: targets } = await tx.execute<{ id: string }>(sql`
- select r.id from native_push_registration r
- join session s on s.id=r.session_id and s.user_id=r.user_id
- join native_session_link l on l.session_id=s.id and l.user_id=r.user_id and l.device_id=r.device_id
- join user_device d on d.id=r.device_id and d.user_id=r.user_id
- where r.user_id=${row.recipientUserId} and s.expires_at>now() and d.revoked_at is null
- order by r.id
- `);
-			let outcome: EnqueueOutcome = "duplicate";
-			for (const target of targets) {
-				const result = await enqueueOutbox(
-					tx,
-					{
-						...row,
-						nativeRegistrationId: target.id,
-						idempotencyKey: `${row.idempotencyKey}:${target.id}`,
-					},
-					options,
-				);
-				if (result === "inserted" || outcome === "duplicate") outcome = result;
-			}
-			return outcome;
-		});
-	}
-	const { rows } = await database.execute<{
-		queued: number;
-		inserted: number;
+): Promise<EnqueueOutcome[]> {
+	const outcomes = rows.map((): EnqueueOutcome => "duplicate");
+	const untargeted = (row: OutboxInsert) =>
+		row.channelKind === "nativepush" && !row.nativeRegistrationId;
+	const targets = await loadNativeTargets(database, [
+		...new Set(rows.filter(untargeted).map((row) => row.recipientUserId)),
+	]);
+	const inserts = rows.flatMap((row, source) =>
+		untargeted(row)
+			? (targets.get(row.recipientUserId) ?? []).map((target) => ({
+					...row,
+					source,
+					nativeRegistrationId: target,
+					idempotencyKey: `${row.idempotencyKey}:${target}`,
+				}))
+			: [{ ...row, source }],
+	);
+	if (inserts.length === 0) return outcomes;
+	const input = inserts.map((row, ord) => ({
+		ord,
+		id: randomUUID(),
+		reminder_state_id: row.reminderStateId,
+		recipient_user_id: row.recipientUserId,
+		channel_kind: row.channelKind,
+		payload: row.payload,
+		idempotency_key: row.idempotencyKey,
+		next_attempt_at: row.nextAttemptAt.toISOString(),
+		native_registration_id: row.nativeRegistrationId ?? null,
+	}));
+	// `used` is the recipient's queue plus the new rows up to and including this
+	// one. A row that is already queued takes no further room.
+	const result = await database.execute<{
+		ord: number;
+		outcome: EnqueueOutcome;
 	}>(sql`
-		with cap as (
-			select count(*)::int as queued
+		with input as materialized (
+			select * from jsonb_to_recordset(${JSON.stringify(input)}::jsonb) as i(
+				ord integer, id text, reminder_state_id text, recipient_user_id text,
+				channel_kind outbox_delivery_kind, payload jsonb, idempotency_key text,
+				next_attempt_at timestamptz, native_registration_id text
+			)
+		),
+		cap as materialized (
+			select recipient_user_id, count(*)::int as queued
 			from notification_outbox
-			where recipient_user_id = ${row.recipientUserId}
+			where recipient_user_id in (select recipient_user_id from input)
 				and status in ('queued', 'sending')
+			group by recipient_user_id
+		),
+		known as materialized (
+			select i.*, not exists (
+				select 1 from notification_outbox o
+				where o.idempotency_key = i.idempotency_key
+			) as fresh
+			from input i
+		),
+		candidate as materialized (
+			select k.*, coalesce(c.queued, 0) + count(*) filter (where k.fresh)
+				over (partition by k.recipient_user_id order by k.ord) as used
+			from known k left join cap c using (recipient_user_id)
 		),
 		ins as (
 			insert into notification_outbox (
 				id, reminder_state_id, recipient_user_id, channel_kind,
 				payload, idempotency_key, status, next_attempt_at, native_registration_id
 			)
-			select
-				${randomUUID()}, ${row.reminderStateId}, ${row.recipientUserId},
-				${row.channelKind}::outbox_delivery_kind, ${JSON.stringify(row.payload)}::jsonb,
-				${row.idempotencyKey}, 'queued', ${row.nextAttemptAt.toISOString()}::timestamptz, ${row.nativeRegistrationId ?? null}
-			from cap
-			where cap.queued < ${options.maxQueuedPerUser}
+			select id, reminder_state_id, recipient_user_id, channel_kind,
+				payload, idempotency_key, 'queued', next_attempt_at, native_registration_id
+			from candidate
+			where fresh and used <= ${options.maxQueuedPerUser}
+			order by ord
 			on conflict do nothing
 			returning id
 		)
-		select
-			(select queued from cap) as queued,
-			(select count(*)::int from ins) as inserted
+		select c.ord, case
+			when ins.id is not null then 'inserted'
+			when c.used >= ${options.maxQueuedPerUser} + c.fresh::int then 'refused'
+			else 'duplicate'
+		end as outcome
+		from candidate c left join ins using (id)
+		order by c.ord
 	`);
-
-	const result = rows[0];
-	if (result.inserted > 0) return "inserted";
-	if (result.queued >= options.maxQueuedPerUser) {
-		if (!options.refusedLogged.has(row.recipientUserId)) {
-			options.refusedLogged.add(row.recipientUserId);
+	for (const { ord, outcome } of result.rows) {
+		const { source, recipientUserId } = inserts[ord];
+		if (OUTCOME_RANK[outcome] > OUTCOME_RANK[outcomes[source]])
+			outcomes[source] = outcome;
+		if (outcome === "refused" && !options.refusedLogged.has(recipientUserId)) {
+			options.refusedLogged.add(recipientUserId);
 			console.warn(
-				`outbox: user ${row.recipientUserId} is at the queue cap (${options.maxQueuedPerUser}); refusing further notifications`,
+				`outbox: user ${recipientUserId} is at the queue cap (${options.maxQueuedPerUser}); refusing further notifications`,
 			);
 		}
-		return "refused";
 	}
-	return "duplicate";
+	return outcomes;
+}
+
+export async function enqueueOutbox(
+	database: Database | Transaction,
+	row: OutboxInsert,
+	options: EnqueueOptions,
+): Promise<EnqueueOutcome> {
+	return (await enqueueOutboxBatch(database, [row], options))[0];
 }

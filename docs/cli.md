@@ -459,8 +459,8 @@ are bounded to 64 KiB with fatal UTF-8 validation. Deletion is bounded to 4 KiB
 and requires explicit comment-and-attachments scope; committed files retire for
 garbage collection. Only the native author with current write membership may edit.
 Deletion permits that author or Admin/Owner; imported/null-author comments require
-Admin/Owner. Creation-only lexical mentions notify current members after commit
-on a best-effort basis without invitations or access grants. Editing emits no
+Admin/Owner. Creation-only lexical mentions queue notices for current members with
+the comment itself, without invitations or access grants. Editing emits no
 mention event. Acknowledgments do not promise delivery.
 
 Each write sends one POST, PATCH or DELETE without hidden observations or retries.

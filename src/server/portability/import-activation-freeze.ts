@@ -184,7 +184,7 @@ export async function lockV4Authority(
 	for (let offset = 0; offset < authority.workspaceIds.length; offset += 256) {
 		const ids = authority.workspaceIds.slice(offset, offset + 256);
 		await client.query(
-			`select id from workspace where id = any($1::text[]) order by id for share`,
+			`select id from workspace where id = any($1::text[]) order by id collate "C" for share`,
 			[ids],
 		);
 	}
@@ -216,7 +216,7 @@ export async function lockV4Authority(
 			user_id: string;
 			workspace_id: string;
 		}>(
-			`select id, user_id, workspace_id from membership where id = any($1::text[]) order by id for share`,
+			`select id, user_id, workspace_id from membership where id = any($1::text[]) order by id collate "C" for share`,
 			[batch],
 		);
 		if (
@@ -299,7 +299,7 @@ export async function freezeV4Activation(
 			livePairs.set(pair.task_id, set);
 		}
 		const found = await client.query<GuardRow>(
-			`select task_id, status, generation, owning_source_id, owning_owner_user_id, owning_job_id, expected_relationship_digest from task_notification_activation where task_id = any($1::text[]) order by task_id for share`,
+			`select task_id, status, generation, owning_source_id, owning_owner_user_id, owning_job_id, expected_relationship_digest from task_notification_activation where task_id = any($1::text[]) order by task_id collate "C" for share`,
 			[batch],
 		);
 		for (const row of found.rows) guards.set(row.task_id, row);

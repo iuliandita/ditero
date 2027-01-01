@@ -6,7 +6,7 @@
 // because it ships in the client bundle with mutators.ts. On the client no sink
 // is installed and every collect is a no-op, which is what keeps the optimistic
 // path unaffected. The server installs a request-scoped sink (events.ts) and
-// enqueues after the mutation has committed.
+// enqueues in the mutation's own transaction.
 export type NotificationEvent =
 	| {
 			kind: "assign";

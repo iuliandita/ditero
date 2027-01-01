@@ -10,9 +10,7 @@ import {
 } from "../../auth/invite-fast-path.ts";
 import { InviteMailboxError } from "../../auth/invite-mailbox.ts";
 import { e2eEnabled } from "../../config/e2e.ts";
-import type { db as defaultDb } from "../../db/client.ts";
 import type { Guards } from "../guards.ts";
-import { notifyGrantCapable } from "./grants.ts";
 import { e2eBlobSchema, e2ePublicKeySchema } from "./input.ts";
 
 const token = z.string().min(1).max(256);
@@ -60,11 +58,7 @@ function fastInviteFailure(error: unknown): Response | null {
 	return new Response(error.reason, { status: STATUS[error.reason] });
 }
 
-export function e2eInviteRoutes(
-	pool: Pool,
-	database: typeof defaultDb,
-	guards: Guards,
-) {
+export function e2eInviteRoutes(pool: Pool, guards: Guards) {
 	return new Elysia()
 		.post(
 			"/api/invite/claim",
@@ -115,15 +109,6 @@ export function e2eInviteRoutes(
 						session.user.id,
 						parsed.mode,
 					);
-					if (parsed.mode === "fallback" && result.grantRequestId) {
-						await notifyGrantCapable(
-							database,
-							result.grantRequestId,
-							session.user.id,
-						).catch((error: unknown) => {
-							console.error("e2e: grant notification failed:", error);
-						});
-					}
 					return { workspaceId: result.workspaceId };
 				} catch (error) {
 					const failure = fastInviteFailure(error);

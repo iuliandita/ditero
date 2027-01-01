@@ -1,10 +1,12 @@
 import type { Pool, PoolClient } from "pg";
 import { withLiveUserContext, withUserContext } from "../db/user-context.ts";
 import { inviteState } from "../domain/invite.ts";
+import { queueGrantNotice } from "../server/e2e/grants.ts";
 import {
 	activeRecipientKeyGuard,
 	lockIdentityShared,
 } from "../server/e2e/identity-rotation.ts";
+import { joinTransaction } from "../server/notifications/join-transaction.ts";
 import {
 	committedInviteAssignment,
 	InviteTaskUnavailable,
@@ -494,10 +496,11 @@ export async function finalizeFastInvite(
 				throw new FastInviteError("conflict");
 			return {
 				workspaceId: invite.workspace_id,
-				grantRequestId: await pendingRequestId(
+				grantRequestId: await announcedRequestId(
 					client,
 					userId,
 					invite.workspace_id,
+					mode,
 				),
 			};
 		}
@@ -549,13 +552,27 @@ export async function finalizeFastInvite(
 		}
 		return {
 			workspaceId: invite.workspace_id,
-			grantRequestId: await pendingRequestId(
+			grantRequestId: await announcedRequestId(
 				client,
 				userId,
 				invite.workspace_id,
+				mode,
 			),
 		};
 	});
+}
+
+// A fallback leaves the newcomer waiting for someone to grant the key.
+async function announcedRequestId(
+	client: PoolClient,
+	userId: string,
+	workspaceId: string,
+	mode: "fast" | "fallback",
+): Promise<string | null> {
+	const requestId = await pendingRequestId(client, userId, workspaceId);
+	if (requestId && mode === "fallback")
+		await queueGrantNotice(joinTransaction(client), requestId, userId);
+	return requestId;
 }
 
 async function pendingRequestId(

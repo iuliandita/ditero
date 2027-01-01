@@ -348,7 +348,7 @@ export async function lockV4ApplyAuthority(
 	for (let offset = 0; offset < authority.workspaceIds.length; offset += 256) {
 		const ids = authority.workspaceIds.slice(offset, offset + 256);
 		const found = await client.query<{ id: string }>(
-			"select id from workspace where id = any($1::text[]) order by id for share",
+			'select id from workspace where id = any($1::text[]) order by id collate "C" for share',
 			[ids],
 		);
 		if (found.rows.length !== ids.length)
@@ -358,7 +358,7 @@ export async function lockV4ApplyAuthority(
 	for (let offset = 0; offset < authority.membershipIds.length; offset += 256) {
 		const ids = authority.membershipIds.slice(offset, offset + 256);
 		const found = await client.query<Seat>(
-			"select id, user_id, workspace_id, role from membership where id = any($1::text[]) order by id for share",
+			'select id, user_id, workspace_id, role from membership where id = any($1::text[]) order by id collate "C" for share',
 			[ids],
 		);
 		if (found.rows.length !== ids.length)
@@ -459,7 +459,7 @@ export async function lockV4ActivationRows(
 			owning_source_id, owning_owner_user_id, owning_job_id, readiness_ordinal,
 			expected_relationship_digest, expected_relationship_count, expected_relationship_bytes,
 			expected_relationships from task_notification_activation
-			where task_id = any($1::text[]) order by task_id for update`,
+			where task_id = any($1::text[]) order by task_id collate "C" for update`,
 			[ids],
 		);
 		rows += found.rows.length;
@@ -476,7 +476,7 @@ export async function lockV4ActivationRows(
 		const foundRecipients = await client.query<Recipient>(
 			`select task_id, user_id, active, generation, cutoff, overdue_suppressed_due_at
 			from task_notification_recipient where task_id = any($1::text[])
-			order by task_id, user_id for update`,
+			order by task_id collate "C", user_id collate "C" for update`,
 			[ids],
 		);
 		for (const recipient of foundRecipients.rows)

@@ -19,6 +19,7 @@ import { createNativePushSender } from "./adapters/native-push.ts";
 import { createRelayPushSender } from "./adapters/relay-push.ts";
 import type { AdapterContext } from "./adapters/types.ts";
 import { permanent } from "./adapters/types.ts";
+import { claimRefusal } from "./delivery-authority.ts";
 import type { OutboxRow } from "./worker.ts";
 
 type Database = NodePgDatabase<typeof tables>;
@@ -73,7 +74,7 @@ export function createNativeDelivery(
       select m.id from task t join list l on l.id=t.list_id
       join membership m on m.workspace_id=l.workspace_id and m.user_id=${row.recipientUserId}
       where t.id=${taskId}
-      for share of t,l,m
+      for share of m,l,t
      `);
 					if (member.rows.length === 0)
 						return permanent("native push task authority retired");
@@ -89,6 +90,8 @@ export function createNativeDelivery(
 					if (member.rows.length === 0)
 						return permanent("native push workspace authority retired");
 				}
+				const refusal = await claimRefusal(tx, row);
+				if (refusal) return refusal;
 				const decoded: unknown = JSON.parse(
 					decryptField(
 						target.config_ciphertext,

@@ -694,6 +694,13 @@
       "when": 1798749800756,
       "tag": "0098_zero_sync_publication",
       "breakpoints": true
+    },
+    {
+      "idx": 99,
+      "version": "7",
+      "when": 1798763518161,
+      "tag": "0099_key_grant_notice",
+      "breakpoints": true
     }
   ]
 }

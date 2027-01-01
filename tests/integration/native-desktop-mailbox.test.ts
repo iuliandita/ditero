@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { afterAll, beforeAll, expect, test } from "vitest";
+import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import * as tables from "../../src/db/schema.ts";
 import { withUserContext } from "../../src/db/user-context.ts";
 import {
@@ -17,6 +18,9 @@ import {
 import type { AdapterContext } from "../../src/server/notifications/adapters/types.ts";
 import { createNativeDelivery } from "../../src/server/notifications/native-delivery.ts";
 import type { OutboxRow } from "../../src/server/notifications/worker.ts";
+import { mutators } from "../../src/zero/mutators.ts";
+import { schema } from "../../src/zero/schema.gen.ts";
+import { withZeroUserContext } from "../../src/zero/task-activation.ts";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL required");
@@ -136,7 +140,7 @@ async function fixture() {
 	) {
 		const id = randomUUID();
 		await admin.query(
-			"insert into notification_outbox(id,recipient_user_id,native_registration_id,channel_kind,payload,idempotency_key,status,created_at) values($1,$2,$3,'nativepush',$4,$1,'sending',$5)",
+			"insert into notification_outbox(id,recipient_user_id,native_registration_id,channel_kind,payload,idempotency_key,status,claimed_by,attempts,created_at) values($1,$2,$3,'nativepush',$4,$1,'sending','desktop-fixture',1,$5)",
 			[
 				id,
 				a.owner.userId,
@@ -153,6 +157,7 @@ async function fixture() {
 			payload,
 			reminderStateId: null,
 			attempts: 1,
+			claimedBy: "desktop-fixture",
 		};
 		return {
 			row,
@@ -528,4 +533,115 @@ test("exact desktop retirement preserves replacements and foreign/session/provid
 			)
 		).rowCount,
 	).toBe(2);
+});
+
+// Deleting a list holds the list while it locks the tasks, and never touches
+// the recipient's account row. A reader that took the task first would deadlock.
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type Notification = Awaited<ReturnType<Fixture["notification"]>>;
+test.each<{
+	name: string;
+	read: (f: Fixture, n: Notification) => Promise<unknown>;
+	expected: unknown;
+}>([
+	{
+		name: "opening a notification",
+		read: (f, n) => store.open(f.a.owner, n.input),
+		expected: null,
+	},
+	{
+		name: "polling the desktop mailbox",
+		read: (f) => store.pollDesktop(f.a.owner, f.a.registrationId),
+		expected: [],
+	},
+	{
+		name: "acknowledging a desktop notification",
+		read: (f, n) => store.receiptDesktop(f.a.owner, n.input),
+		expected: false,
+	},
+	{
+		name: "delivering a native push",
+		read: (_, n) => send(n.row, ctx),
+		expected: expect.objectContaining({
+			ok: false,
+			error: "native push task authority retired",
+		}),
+	},
+	{
+		name: "logging a focus session",
+		read: (f) =>
+			zeroNodePg(schema, admin)
+				.transaction((tx) =>
+					withZeroUserContext(tx, f.a.owner.userId, () =>
+						mutators.focus.logSession.fn({
+							tx,
+							ctx: { id: f.a.owner.userId },
+							args: {
+								taskId: f.taskId,
+								kind: "work",
+								startedAt: Date.now() - 60_000,
+								endedAt: Date.now(),
+								durationSec: 60,
+							},
+						}),
+					),
+				)
+				.catch((error: Error) => error.message),
+		expected: "access denied: need workspace membership",
+	},
+])("$name does not deadlock with a list deletion", async (reader) => {
+	const f = await fixture(),
+		n = await f.notification(),
+		deleter = (await actor()).owner.userId;
+	await admin.query(
+		"insert into membership(id,user_id,workspace_id,role) values($1,$2,$3,'admin')",
+		[randomUUID(), deleter, f.workspaceId],
+	);
+	expect((await send(n.row, ctx)).ok).toBe(true);
+	let reading: Promise<unknown> | undefined;
+	await zeroNodePg(schema, admin).transaction((tx) =>
+		withZeroUserContext(tx, deleter, async () => {
+			const original = tx.dbTransaction.query.bind(tx.dbTransaction);
+			const spy = vi
+				.spyOn(tx.dbTransaction, "query")
+				.mockImplementation(async (statement, values) => {
+					if (
+						!reading &&
+						/^select id from task\s+where list_id/.test(statement)
+					) {
+						const [{ pid }] = (await original(
+							"select pg_backend_pid() as pid",
+							[],
+						)) as { pid: number }[];
+						reading = reader.read(f, n).catch((error: unknown) => error);
+						await expect
+							.poll(
+								async () =>
+									(
+										await admin.query(
+											"select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+											[pid],
+										)
+									).rowCount,
+								{ timeout: 3_000 },
+							)
+							.toBe(1);
+					}
+					return original(statement, values);
+				});
+			try {
+				await mutators.list.delete.fn({
+					tx,
+					ctx: { id: deleter },
+					args: { id: f.listId },
+				});
+			} finally {
+				spy.mockRestore();
+			}
+		}),
+	);
+	expect(await reading).toEqual(reader.expected);
+	expect(
+		(await admin.query("select id from list where id=$1", [f.listId])).rowCount,
+	).toBe(0);
 });

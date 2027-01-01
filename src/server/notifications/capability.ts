@@ -387,7 +387,7 @@ async function lockAckTask(
 		where id = ${observed.workspaceId} for share`);
 	await tx.execute(sql`select id from membership
 		where workspace_id = ${observed.workspaceId} and user_id = ${userId}
-		order by id for share`);
+		order by id collate "C" for share`);
 	const lockedList = await tx.execute<{ workspace_id: string }>(sql`
 		select workspace_id from list where id = ${observed.listId} for share`);
 	if (lockedList.rows[0]?.workspace_id !== observed.workspaceId)
@@ -408,7 +408,7 @@ async function lockAckTask(
 	// Match the producer's deterministic sibling order before consuming a token.
 	await tx.execute(sql`select id from reminder_state
 		where task_id = ${reminder.taskId} and occurrence_at = ${reminder.occurrenceAt}
-		order by id for update`);
+		order by id collate "C" for update`);
 	return active;
 }
 
