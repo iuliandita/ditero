@@ -281,6 +281,12 @@ async function pinnedRequest(
 			settled = true;
 			run();
 		};
+		// Reject here, then destroy without an error: Bun can finish a small
+		// response first, and would then resolve it or throw the error uncaught.
+		const fail = (error: Error) => {
+			settle(() => reject(error));
+			request.destroy();
+		};
 
 		const requestOptions: RequestOptions = {
 			method: options.method ?? "GET",
@@ -312,7 +318,7 @@ async function pinnedRequest(
 			// bodyTimeout bounds the gap between chunks: a server dripping one byte
 			// at a time would otherwise hold the slot forever (C18).
 			response.setTimeout?.(bodyTimeout, () => {
-				request.destroy(new Error("Outbound response body stalled"));
+				fail(new Error("Outbound response body stalled"));
 			});
 			const chunks: Buffer[] = [];
 			let size = 0;
@@ -322,7 +328,7 @@ async function pinnedRequest(
 				if (size > limit) {
 					// A refusal, not a transport error: the response is already too big
 					// and retrying re-probes the target and re-downloads the overflow.
-					request.destroy(
+					fail(
 						new OutboundPolicyError(
 							"Outbound response exceeds the configured size limit",
 						),
@@ -348,7 +354,7 @@ async function pinnedRequest(
 		// A plain Error, never an OutboundPolicyError: headers that never arrive are
 		// a transport failure and must stay retryable, unlike the size-cap refusal.
 		const headersTimer = setTimeout(() => {
-			request.destroy(
+			fail(
 				new Error("Outbound request timed out waiting for response headers"),
 			);
 		}, headersTimeout);
