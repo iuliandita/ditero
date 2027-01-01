@@ -9,11 +9,13 @@ import { m } from "../../../paraglide/messages.js";
 import { authClient } from "../../lib/auth-client.ts";
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
 import { useNativeAccount } from "../../lib/native-account.tsx";
+import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
 import {
 	retirementErrorMessage,
 	runAfterZeroRetirement,
 	ZeroRetirementError,
 } from "../../lib/zero-lifecycle.ts";
+import { useConfirm } from "../ui/confirm.tsx";
 import { Input } from "../ui/input.tsx";
 import { LinkedProvidersPanel } from "./LinkedProvidersPanel.tsx";
 
@@ -43,15 +45,24 @@ function AccountContent({
 	profile?: { name?: string; email?: string };
 }) {
 	const { signOut } = useKeyring();
+	const confirm = useConfirm();
 	const native = useNativeAccount();
 	const [signingOut, setSigningOut] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	async function endSession() {
+	async function leave(
+		action: () => Promise<void>,
+		body: string,
+		label: string,
+	) {
 		setSigningOut(true);
 		setError(null);
 		try {
-			await runAfterZeroRetirement(signOut);
+			if (
+				!(await confirmDraftDeparture(confirm, { body, confirmLabel: label }))
+			)
+				return;
+			await action();
 		} catch (error) {
 			setError(
 				error instanceof ZeroRetirementError
@@ -84,7 +95,13 @@ function AccountContent({
 					variant="outline"
 					className="pointer-coarse:h-11"
 					disabled={signingOut}
-					onClick={() => void endSession()}
+					onClick={() =>
+						void leave(
+							() => runAfterZeroRetirement(signOut),
+							m.task_drafts_sign_out_warning(),
+							m.security_sign_out(),
+						)
+					}
 				>
 					<LogOut aria-hidden="true" className="rtl:-scale-x-100" />
 					{m.security_sign_out()}
@@ -99,20 +116,13 @@ function AccountContent({
 						variant="outline"
 						className="pointer-coarse:h-11"
 						disabled={signingOut}
-						onClick={() => {
-							setSigningOut(true);
-							setError(null);
-							void native
-								.changeServer()
-								.catch((error: unknown) =>
-									setError(
-										error instanceof ZeroRetirementError
-											? retirementErrorMessage(error)
-											: m.security_error_sign_out(),
-									),
-								)
-								.finally(() => setSigningOut(false));
-						}}
+						onClick={() =>
+							void leave(
+								() => native.changeServer(),
+								m.task_drafts_leave_warning(),
+								m.native_change_server(),
+							)
+						}
 					>
 						{m.native_change_server()}
 					</Button>

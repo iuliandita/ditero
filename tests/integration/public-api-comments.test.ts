@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import {
 	apiCommentAckSchema,
 	apiCommentObservationSchema,
+	canonicalApiCommentRequest,
 } from "../../src/domain/public-api-comments.ts";
 import type { CollectedEvent } from "../../src/server/notifications/events.ts";
 import { publicApiRoutes } from "../../src/server/public-api/routes.ts";
@@ -459,7 +461,19 @@ test("email mentions notify current members only", async () => {
 });
 
 test("native author-only edits preserve exact large bodies, immutable replay and creation-only events", async () => {
-	const input = await updateBody(`${" ".repeat(10001)}@Alice`);
+	const input = await updateBody(
+		` ${"😀".repeat(CONTENT_LIMITS.comment - "  @Alice".length)} @Alice`,
+	);
+	expect(
+		(
+			await send(
+				target,
+				"PATCH",
+				{ ...input, body: `${input.body}x` },
+				randomUUID(),
+			)
+		).status,
+	).toBe(400);
 	const key = randomUUID();
 	for (const id of [owner, manager, member, viewer])
 		expect(
@@ -472,6 +486,24 @@ test("native author-only edits preserve exact large bodies, immutable replay and
 	expect(ack.snapshot.body).toBe(input.body);
 	expect(ack.snapshot.editedAt).not.toBeNull();
 	expect(flushed).toHaveLength(0);
+	// A receipt from before edits were capped still acknowledges the original body.
+	const legacy = { ...input, body: `${input.body}x` };
+	const legacyKey = randomUUID();
+	const legacyAck = {
+		...ack,
+		snapshot: { ...ack.snapshot, body: legacy.body },
+	};
+	const legacyHash = createHash("sha256")
+		.update(canonicalApiCommentRequest("update", task, comment, legacy))
+		.digest("hex");
+	await admin.query(
+		"insert into public_api_request(user_id,request_id,request_hash,resource_kind,comment_id,comment_snapshot) values($1,$2,$3,'comment',$4,$5::jsonb)",
+		[author, legacyKey, legacyHash, comment, JSON.stringify(legacyAck)],
+	);
+	expect(
+		await acknowledgment(await send(target, "PATCH", legacy, legacyKey)),
+	).toEqual(legacyAck);
+
 	await admin.query("update comment set body='Later edit' where id=$1", [
 		comment,
 	]);

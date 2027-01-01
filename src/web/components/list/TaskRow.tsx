@@ -43,6 +43,8 @@ import { useLocalDay } from "../../hooks/useLocalDay.ts";
 import { useTaskImportActivationMap } from "../../hooks/useTaskImportActivation.ts";
 import { useUserPref } from "../../hooks/useUserPref.ts";
 import { formatDayKey } from "../../lib/intl-format.ts";
+import { runMutation } from "../../lib/run-mutation.ts";
+import { templateLimitMessage } from "../../lib/template-limit-message.ts";
 import type { HabitOccurrence } from "../../views/habit-occurrence.ts";
 import { ReminderChip } from "../task/ReminderChip.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
@@ -377,17 +379,25 @@ export function TaskRow({
 		const subs = allTasks
 			.filter((t) => t.parentId === task.id)
 			.sort((a, b) => (a.sortKey < b.sortKey ? -1 : 1));
-		void zero
-			.mutate(
+		const content = snapshotTask(task, subs);
+		const limit = templateLimitMessage(task.title, content);
+		if (limit) {
+			setEditError(limit);
+			return;
+		}
+		setEditError(null);
+		void runMutation(
+			zero.mutate(
 				mutators.template.save({
 					id: randomId(),
 					workspaceId: list.workspaceId,
 					name: task.title,
 					kind: "task",
-					content: snapshotTask(task, subs),
+					content,
 				}),
-			)
-			.client.catch((e) => console.error("template.save failed", e));
+			),
+			setEditError,
+		);
 	}
 
 	const actions = taskActions({

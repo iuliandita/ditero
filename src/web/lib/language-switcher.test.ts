@@ -190,3 +190,17 @@ describe("changeLocale", () => {
 		expect(setLocale).not.toHaveBeenCalled();
 	});
 });
+
+it("declining a language change leaves the preference, document, and client alone", async () => {
+	const draftPrompt = vi.fn(async () => null);
+	const deps = { ...actionDependencies(), confirmDeparture: draftPrompt };
+	const choice = createLocaleChangeAction("ar", deps);
+	await choice.run();
+	expect(draftPrompt).toHaveBeenCalledOnce();
+	expect(deps.persistLocale).not.toHaveBeenCalled();
+	expect(deps.retireClients).not.toHaveBeenCalled();
+	expect(deps.applyDocumentLocale).not.toHaveBeenCalled();
+	expect(deps.setLocale).not.toHaveBeenCalled();
+	expect(deps.onInlineError).not.toHaveBeenCalled();
+	expect(deps.onPending.mock.calls).toEqual([[true], [false]]);
+});

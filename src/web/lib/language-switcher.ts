@@ -1,4 +1,6 @@
 import { LOCALES, type Locale, nativeName } from "./locale.ts";
+import { beginManualLocaleChange } from "./locale-reconciliation.ts";
+import type { DraftDeparture } from "./task-draft-navigation.ts";
 import { retireZeroClients } from "./zero-lifecycle.ts";
 
 export type LocaleOption = { value: Locale; label: string };
@@ -16,6 +18,7 @@ export type ChangeLocaleDeps = {
 	persistLocale?: (locale: Locale) => Promise<boolean>;
 	retireClients?: () => Promise<void>;
 	shouldApply?: () => boolean;
+	confirmDeparture?: () => Promise<DraftDeparture | null>;
 };
 
 // Reload is Paraglide's default and deliberate here: `m.*()` calls are not
@@ -27,13 +30,23 @@ export async function changeLocale(
 	locale: Locale,
 	deps: ChangeLocaleDeps,
 ): Promise<boolean> {
-	if ((await deps.persistLocale?.(locale)) === false)
-		throw new Error("Locale preference was not saved locally");
-	await (deps.retireClients ?? retireZeroClients)();
-	if (deps.shouldApply?.() === false) return false;
-	deps.applyDocumentLocale(locale);
-	deps.setLocale(locale);
-	return true;
+	const navigate = deps.confirmDeparture
+		? await deps.confirmDeparture()
+		: (reload: () => void) => reload();
+	if (!navigate || deps.shouldApply?.() === false) return false;
+	const finish = beginManualLocaleChange();
+	try {
+		if ((await deps.persistLocale?.(locale)) === false)
+			throw new Error("Locale preference was not saved locally");
+		if (deps.shouldApply?.() === false) return false;
+		await (deps.retireClients ?? retireZeroClients)();
+		if (deps.shouldApply?.() === false) return false;
+		deps.applyDocumentLocale(locale);
+		navigate(() => deps.setLocale(locale));
+		return true;
+	} finally {
+		finish();
+	}
 }
 
 type LocaleChangeActionDeps = ChangeLocaleDeps & {

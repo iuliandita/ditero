@@ -125,7 +125,10 @@ export function ViewManager({
 	members: { id: string; name: string }[];
 	workspaces: { id: string; name: string }[];
 	shareableWorkspaces: { id: string; name: string }[];
-	onSubmit: (value: ViewFormValue) => void;
+	onSubmit: (
+		value: ViewFormValue,
+		onError: (message: string) => void,
+	) => Promise<void>;
 }): JSX.Element {
 	const { pref } = useUserPref();
 	const isDesktop = useIsDesktop();
@@ -133,6 +136,8 @@ export function ViewManager({
 	const firstWorkspace = workspaces[0]?.id ?? null;
 
 	const [name, setName] = useState(initial?.name ?? "");
+	const [error, setError] = useState<string | null>(null);
+	const [saving, setSaving] = useState(false);
 	const [filter, setFilter] = useState<FilterGroup>(
 		initial?.filter ?? EMPTY_FILTER,
 	);
@@ -194,20 +199,34 @@ export function ViewManager({
 		trimmed.length > 0 &&
 		(scope === "personal" || (canShare && workspaceId != null));
 
-	function submit() {
-		if (!canSave) return;
-		onSubmit({
-			name: trimmed,
-			icon: initial?.icon ?? null,
-			scope,
-			workspaceId: scope === "workspace" ? workspaceId : null,
-			filter,
-			display,
-		});
+	async function submit() {
+		if (!canSave || saving) return;
+		setError(null);
+		setSaving(true);
+		try {
+			await onSubmit(
+				{
+					name: trimmed,
+					icon: initial?.icon ?? null,
+					scope,
+					workspaceId: scope === "workspace" ? workspaceId : null,
+					filter,
+					display,
+				},
+				setError,
+			);
+		} finally {
+			setSaving(false);
+		}
 	}
 
 	const body = (
 		<div className="flex flex-col gap-4 overflow-y-auto px-4 pb-4 md:px-6">
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
 			<Field label={m.field_name()} htmlFor={`${baseId}-name`}>
 				<Input
 					id={`${baseId}-name`}
@@ -383,7 +402,7 @@ export function ViewManager({
 		<Button
 			type="button"
 			data-testid="view-save"
-			disabled={!canSave}
+			disabled={!canSave || saving}
 			onClick={submit}
 		>
 			{mode === "create" ? m.view_submit_create() : m.submit_save_changes()}

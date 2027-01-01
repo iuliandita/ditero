@@ -43,6 +43,11 @@ and 32 levels of nesting, which is checked in the byte scan before `JSON.parse`.
 a terminal limit error; exceeding the report limit fails validation, so a truncated
 report cannot authorize an incomplete import plan.
 
+Native JSON restore preserves historical text, including titles, notes, and
+comments longer than the interactive write limits. The archive limits above
+apply during restore. New writes validate the fields they submit, so a change
+to another field can leave the original text intact.
+
 ## Version 2 history archive
 
 An explicit `GET /api/portability/export?version=2` returns `schemaVersion: 2`.

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -10,7 +10,9 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { exceedsContentLength } from "../../../domain/content-limits.ts";
 import { m } from "../../../paraglide/messages.js";
+import { contentLimitMessage } from "../../lib/mutator-messages.ts";
 
 // One name-and-save dialog behind list rename, folder create and folder rename.
 // The input stays mounted so Radix can animate the close; the seed below is
@@ -21,6 +23,7 @@ export function NameDialog({
 	title,
 	fieldLabel,
 	testId,
+	maxLength,
 	validate,
 	onSubmit,
 	onOpenChange,
@@ -31,16 +34,21 @@ export function NameDialog({
 	fieldLabel: string;
 	/** `${testId}-input` / `${testId}-save`. */
 	testId: string;
+	maxLength: number;
 	/**
 	 * Field-level check run on submit. A returned message (already translated)
 	 * rejects the name and keeps the dialog open, so a caller whose mutator can
 	 * refuse a name never has to surface that mutator's untranslated error.
 	 */
 	validate?: (name: string) => string | null;
-	onSubmit: (name: string) => void;
+	onSubmit: (
+		name: string,
+		onError: (message: string) => void,
+	) => Promise<boolean>;
 	onOpenChange: (open: boolean) => void;
 }) {
 	const [value, setValue] = useState(initialName);
+	const pending = useRef(false);
 	// Re-seed on open, and on a new target while open. Keyed on `open` too, so
 	// reopening the same row after an edited-then-cancelled attempt starts from
 	// the stored name rather than the abandoned draft.
@@ -52,15 +60,21 @@ export function NameDialog({
 		if (open) setValue(initialName);
 	}
 
-	const submit = () => {
+	async function submit() {
 		const next = value.trim();
-		if (!next) return;
-		const problem = validate?.(next) ?? null;
+		if (!next || pending.current) return;
+		const problem = exceedsContentLength(next, maxLength)
+			? contentLimitMessage("characters", maxLength)
+			: (validate?.(next) ?? null);
 		setError(problem);
 		if (problem) return;
-		onSubmit(next);
-		onOpenChange(false);
-	};
+		pending.current = true;
+		try {
+			if (await onSubmit(next, setError)) onOpenChange(false);
+		} finally {
+			pending.current = false;
+		}
+	}
 
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>

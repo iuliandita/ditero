@@ -314,8 +314,8 @@ or durable incarnation identities.
 
 Strict descriptor guards reject unknown fields, accessors and malformed Unicode
 before serialization. Create/update payloads are bounded to 64 KiB, deletion to
-4 KiB and protocol arguments to 64 KiB. Bodies are never trimmed. Creation has the
-native 10,000-character limit; edit has no character cap. Creation-only lexical
+4 KiB and protocol arguments to 64 KiB. Creation and editing preserve exact body
+whitespace and share the native 10,000-character limit. Creation-only lexical
 mentions notify current members after commit without invitations or grants.
 Native author/write authority governs editing; author or Admin/Owner governs
 deletion, with Admin/Owner required for imported/null-author comments. Committed

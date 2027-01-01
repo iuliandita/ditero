@@ -2,9 +2,8 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "4b7a07419f869194ed707790e18f6ffa82840e8c12a4f4bb63ba71254ee715f2",
-			"docs": ["docs/runbooks/deployment-settings.md"],
-			"note": "Comments and the assignee picker share one invite address check, keep invitations and failed lookups retryable per address, and show the mail status for each. In private mode an unknown address and an outside account look the same. All six locales are updated."
+			"sourceDigest": "dc357a71a5eec173ce67b8bc5388987dc0ada43d9764efd7a3760ea32774c74f",
+			"noImpact": "Text fields show their limit in place and keep a refused draft for correction; a notice reopens unsaved drafts and sign-out asks before discarding them. All six locales explain this where it happens, and no setup, permission or recovery step in the guides changes."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -26,9 +25,8 @@
 			"note": "Compose, all-in-one, Kustomize and Helm pass the discovery mode through. The Helm property is optional, so values from an older release still render. Volumes, secrets, images and upgrade steps are unchanged."
 		},
 		"native": {
-			"sourceDigest": "41e76b5f91ed801389ee872ab0caef09676d91dab92a09c7beddcbec41b69ebe",
-			"docs": ["apps/android/README.md", "apps/desktop/README.md"],
-			"note": "Android refuses text and binary sync messages over 1 MiB from frame headers and disables WebSocket compression. Android and desktop queue one data message per acknowledged socket, bound to its server, account, session and page. A stalled delivery closes after 8 seconds with retryable code 1013. Desktop acknowledgements bypass the HTTP actor. Older hosts and pages can connect in legacy mode."
+			"sourceDigest": "1ec0ea9bbefd50052eb7f963f0dd1f7011a14c50f6fe35d62556e3476dd53997",
+			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
 			"sourceDigest": "674d14631b57db7df5830e1867f3869ff66a324a06c9445b562854840f43b8b3",
@@ -44,14 +42,14 @@
 			"clientVersions": "Clients up to beta.5 leave unsent edits behind when an update changes the mutators; updated clients send them. Existing browser and native clients remain compatible; no client schema or storage format changes. Web and native clients retain the same upload, finalize and ciphertext formats. Existing client versions remain compatible without an update. Reload browser clients and update native clients to display attribution. Existing clients retain one shared tick per habit per day, and the updated server sets the caller even for older completion requests. Existing attachment request and ciphertext formats remain compatible; reload browser clients to display retained-quota explanations and the uploader deletion menu. Browser token acquisition now takes the captured account ID and checks the returned JWT subject. Native runtimes continue using opaque vault-owned handles; no persisted replica, credential or protocol format changes. Updated browser clients reject refresh tokens for another account. Existing native runtimes retain their opaque handles and named operation boundary. Existing clients remain compatible. All six locales name managed accounts that must leave before their guardian; the optimistic refusal matches the server. Reload browser and native web views to use the new channel error categories and recipient-confirmation warnings. Native push registration and relay formats are unchanged. Reload web clients or update packaged clients for the Zero send-timeout retry. Native page acknowledgements are used only when both sides support them."
 		},
 		"clients": {
-			"sourceDigest": "f2138d935a7e40ef94cc561716c5b3e5387eae0e7892eb2bc09820d0b12f8cc2",
+			"sourceDigest": "f9479ce4352223314c55697a4db7659b88c8a168b3f7bf72ecab3234e4fd077b",
 			"docs": ["docs/cli.md", "docs/mcp.md"],
-			"note": "Ship CLI/MCP/TUI JavaScript bundles for user-installed Bun 1.3.14+; document archive/checksum verification, MCP launch, JSON --version, BUILDINFO building-Bun identity, source URLs and notices/license texts covering every bundled or dependency-inlined package. The shebang uses --no-env-file and --config=/dev/null to prevent working-directory environment/preload injection. Minimum-version failure exits 2 and suffixes are tolerated. Scope is any Bun OS, qualified on Linux x64; rebuilds name tagged commit, building Bun and GNU tar. Commands, API envelopes, other exit codes and environment credentials remain unchanged. Standalone binary publication remains blocked/deferred. CLI output escapes terminal C1 and bidirectional controls while preserving decoded JSON values. MCP write tools are disabled until the fixed startup environment sets DITERO_MCP_ALLOW_WRITES=1; direct calls cannot bypass SDK disabling. Existing credentials, membership checks, strict schemas and idempotency rules remain authoritative."
+			"note": "Comment editing now shares the 10,000-character limit of comment creation in the CLI and MCP server. Commands, tool names and output formats are unchanged."
 		},
 		"public-api": {
-			"sourceDigest": "12cd67ecaf5c6b15f1804c702bbbef0a4505cab79b42ad7d182bbf59f232414c",
+			"sourceDigest": "8fbc34a11b118f236e563b785d8110fed91de9ce00183cc139b92aa0d23c2fd4",
 			"docs": ["docs/runbooks/public-api.md"],
-			"note": "Comment writes notify current workspace members mentioned by email address. The response does not say who was mentioned or whether an address has an account. Request and response formats are unchanged."
+			"note": "Titles, notes and other text fields use the same length limits as the app, and comment editing gains the 10,000-character limit. Restored longer text stays readable, and existing receipts still replay earlier edits."
 		}
 	}
 }

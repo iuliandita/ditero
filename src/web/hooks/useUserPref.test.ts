@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { registerTaskDraftSource } from "../lib/task-draft-navigation.ts";
 import {
 	registerZeroClient,
 	retireZeroClients,
@@ -28,6 +29,7 @@ vi.mock("react", () => ({
 	useCallback: (callback: unknown) => callback,
 	useState: () => [0, () => {}],
 	useEffect: (effect: () => void) => fixture.effects.push(effect),
+	useSyncExternalStore: (_: unknown, snapshot: () => unknown) => snapshot(),
 }));
 vi.mock("@rocicorp/zero/react", () => ({
 	useZero: () => fixture.zero,
@@ -140,4 +142,33 @@ test.each([
 		timezone: "Europe/Berlin",
 	});
 	expect(owner.retired).not.toHaveBeenCalled();
+});
+
+test("a synced language change waits for drafts, including after the initial preference", async () => {
+	fixture.rows = [{ timezone: "UTC", timezoneChosen: true, locale: "en" }];
+	const owner = generation(`sync-${++account}`);
+	let draftIds = ["task"];
+	const release = registerTaskDraftSource({
+		ids: () => draftIds,
+		subscribe: () => () => {},
+	});
+	try {
+		flushEffects();
+		fixture.rows = [{ ...fixture.rows[0], locale: "ar" }];
+		flushEffects();
+		await waitForZeroRetirements();
+		expect(owner.retired).not.toHaveBeenCalled();
+		expect(document.documentElement.dir).toBe("ltr");
+		expect(fixture.applyLocale).not.toHaveBeenCalled();
+
+		draftIds = [];
+		flushEffects();
+		await vi.waitFor(() =>
+			expect(fixture.applyLocale).toHaveBeenCalledExactlyOnceWith("ar"),
+		);
+		expect(owner.retired).toHaveBeenCalledOnce();
+		expect(document.documentElement.dir).toBe("rtl");
+	} finally {
+		release();
+	}
 });

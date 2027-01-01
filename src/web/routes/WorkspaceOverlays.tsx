@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { CONTENT_LIMITS } from "../../domain/content-limits.ts";
 import { m } from "../../paraglide/messages.js";
 import type {
 	Dashboard,
@@ -121,16 +122,28 @@ export function WorkspaceOverlays({
 	onQuickAddOpenChange: (open: boolean) => void;
 	viewManager: { mode: "create" } | { mode: "edit"; id: string } | null;
 	onViewManagerClose: () => void;
-	onSubmitView: (value: ViewFormValue) => void;
+	onSubmitView: (
+		value: ViewFormValue,
+		onError: (message: string) => void,
+	) => Promise<void>;
 	dashboardManager: { mode: "create" } | { mode: "edit"; id: string } | null;
 	onDashboardManagerClose: () => void;
-	onSubmitDashboard: (value: DashboardFormValue) => void;
+	onSubmitDashboard: (
+		value: DashboardFormValue,
+		onError: (message: string) => void,
+	) => Promise<void>;
 	renameTarget: List | null;
 	onRenameClose: () => void;
-	onSubmitRename: (name: string) => void;
+	onSubmitRename: (
+		name: string,
+		onError: (message: string) => void,
+	) => Promise<boolean>;
 	folderDialog: { mode: "create" } | { mode: "rename"; folder: Folder } | null;
 	onFolderDialogClose: () => void;
-	onSubmitFolderDialog: (name: string) => void;
+	onSubmitFolderDialog: (
+		name: string,
+		onError: (message: string) => void,
+	) => Promise<boolean>;
 	detailTask: Task | null;
 	detailList: List | null;
 	onDetailClose: () => void;
@@ -255,6 +268,7 @@ export function WorkspaceOverlays({
 				title={m.action_rename()}
 				fieldLabel={m.field_name()}
 				testId="list-rename"
+				maxLength={CONTENT_LIMITS.title}
 				onSubmit={onSubmitRename}
 				onOpenChange={(o) => {
 					if (!o) onRenameClose();
@@ -273,6 +287,7 @@ export function WorkspaceOverlays({
 				}
 				fieldLabel={m.folder_name_label()}
 				testId="folder-name"
+				maxLength={CONTENT_LIMITS.title}
 				onSubmit={onSubmitFolderDialog}
 				onOpenChange={(o) => {
 					if (!o) onFolderDialogClose();

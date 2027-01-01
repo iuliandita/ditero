@@ -1,7 +1,9 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
+import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import {
+	goToSettings,
 	openDetails,
 	openMobileLists,
 	openMoreOptions,
@@ -998,6 +1000,138 @@ test("the detail title is not selected on open and saves on Enter", async ({
 	await expect(listRow(page, "Keep me safe draft")).toBeVisible({
 		timeout: 15000,
 	});
+});
+
+test("closing a title draft after a synced rename keeps it open until resolved", async ({
+	page,
+}) => {
+	await listWithTasks(page, "title-conflict", ["Original title"]);
+	const taskId = await listRow(page, "Original title").getAttribute(
+		"data-task-id",
+	);
+	expect(taskId).toBeTruthy();
+	const panel = await openPanel(page, "Original title");
+	const title = panel.getByRole("textbox", { name: "Task title", exact: true });
+	await title.fill("Draft title");
+	await expect(title).toBeFocused();
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		await pool.query("update task set title = $1 where id = $2", [
+			"Synced title",
+			taskId,
+		]);
+		await expect(listRow(page, "Synced title")).toBeVisible({ timeout: 15000 });
+		await panel.getByTestId("task-detail-close").click();
+		await expect(panel).toBeVisible();
+		await expect(title).toBeFocused();
+		await expect(title).toHaveValue("Draft title");
+		await expect(panel.getByRole("alert")).toHaveText(
+			"The saved title changed while you were editing.",
+		);
+		await expect(listRow(page, "Synced title")).toBeVisible();
+		await panel.getByRole("button", { name: "Replace saved title" }).click();
+		await expect(title).toBeFocused();
+		await expect
+			.poll(async () => {
+				const result = await pool.query<{ title: string }>(
+					"select title from task where id = $1",
+					[taskId],
+				);
+				return result.rows[0]?.title;
+			})
+			.toBe("Draft title");
+	} finally {
+		await pool.end();
+	}
+});
+
+test("closing the remounted task sheet saves pending notes", async ({
+	page,
+}) => {
+	await listWithTasks(page, "note-resize", ["Resize task"]);
+	const row = listRow(page, "Resize task");
+	const taskId = await row.getAttribute("data-task-id");
+	expect(taskId).toBeTruthy();
+	const panel = await openPanel(page, "Resize task");
+	const notes = panel.getByRole("textbox", { name: "Notes", exact: true });
+	await notes.fill("Notes carried across the breakpoint");
+	await expect(notes).toBeFocused();
+	await page.setViewportSize({ width: 800, height: 900 });
+	await expect(panel).not.toHaveAttribute("data-task-panel");
+	await expect(notes).toHaveValue("Notes carried across the breakpoint");
+	await expect(notes).not.toBeFocused();
+	await panel.getByTestId("task-detail-close").click();
+	await expect(panel).toBeHidden();
+
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		await expect
+			.poll(async () => {
+				const result = await pool.query<{ notes: string | null }>(
+					"select notes from task where id = $1",
+					[taskId],
+				);
+				return result.rows[0]?.notes;
+			})
+			.toBe("Notes carried across the breakpoint");
+	} finally {
+		await pool.end();
+	}
+});
+
+test("oversized task notes survive sidebar navigation", async ({ page }) => {
+	await listWithTasks(page, "note-navigation", ["Navigation task"]);
+	const panel = await openPanel(page, "Navigation task");
+	const notes = panel.getByRole("textbox", { name: "Notes", exact: true });
+	const draft = "x".repeat(CONTENT_LIMITS.notes + 1);
+	await notes.fill(draft);
+	await expect(notes).toHaveAttribute("aria-invalid", "true");
+	const indicator = page.getByText("Unsaved task drafts", { exact: true });
+	await expect(indicator).toHaveCount(0);
+	await backToIndexDesktop(page);
+	await expect(panel).toBeHidden();
+	await expect(indicator).toBeVisible();
+	const unloadAllowed = () =>
+		page.evaluate(() =>
+			window.dispatchEvent(new Event("beforeunload", { cancelable: true })),
+		);
+	expect(await unloadAllowed()).toBe(false);
+
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	const confirmation = page.getByTestId("confirm-dialog");
+	await expect(confirmation).toContainText(
+		"Signing out will discard your unsaved task drafts.",
+	);
+	await confirmation.getByTestId("confirm-cancel").click();
+	await expect(confirmation).toHaveCount(0);
+
+	await indicator.press("Enter");
+	await page
+		.getByRole("button", { name: "Navigation task", exact: true })
+		.click();
+	await expect(notes).toHaveValue(draft);
+	await panel.getByRole("button", { name: "Discard notes draft" }).click();
+	await expect(notes).toHaveValue("");
+	await expect(indicator).toHaveCount(0);
+	expect(await unloadAllowed()).toBe(true);
+});
+
+test("the draft notice opens another task without keeping a second editor", async ({
+	page,
+}) => {
+	await listWithTasks(page, "draft-notice", ["Draft task", "Open task"]);
+	const panel = await openPanel(page, "Draft task");
+	const title = panel.getByTestId("task-detail-title");
+	await title.fill("");
+	await listRow(page, "Open task").click();
+	await expect(title).toHaveValue("Open task");
+	const notice = page.getByTestId("task-draft-notice");
+	await notice.getByText("Unsaved task drafts").press("Enter");
+	await notice.getByRole("button", { name: "Draft task", exact: true }).click();
+	await expect(panel).toHaveCount(1);
+	await expect(title).toHaveValue("");
+	await expect(notice).toHaveCount(0);
 });
 
 test("Escape leaves a detail field before it closes the detail", async ({

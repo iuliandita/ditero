@@ -601,15 +601,19 @@ All writes require a live write PAT, JSON content, no query parameters and a
 caller-owned UUID `Idempotency-Key`. Supply the original `workspaceId` and
 `listId`. Creation uses `POST /api/v1/tasks/{id}/comments` with
 `expectedTaskState` copied from the existing task observation and `body`.
-Creation preserves exact whitespace, permits an empty string and follows the
+Creation preserves exact whitespace, permits an empty string and shares the
 native 10,000-character limit. The complete fatal UTF-8 transport envelope is
 bounded to 64 KiB. The server assigns the comment UUID on the first committed
 attempt. Current Member/Admin/Owner membership is required.
 
 Editing uses `PATCH /api/v1/tasks/{id}/comments/{commentId}` with `expectedState`
 from the comment observation and `body`. Only its native author with current
-write membership may edit. Imported comments cannot be edited. Native edit has
-no character cap; the complete transport envelope remains bounded to 64 KiB.
+write membership may edit. Imported comments cannot be edited. Editing shares
+the 10,000-character limit and the 64 KiB transport limit. Existing receipts
+can still replay an edit committed before the character limit applied.
+Portable JSON restore uses archive limits, so it can retain longer historical
+comment bodies. A new edit to a restored comment is subject to the write limit
+where editing is permitted.
 Body whitespace is preserved. Author, task and provenance cannot be changed.
 Pending import activation does not block these native comment operations.
 

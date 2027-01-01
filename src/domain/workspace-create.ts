@@ -1,6 +1,7 @@
 import { z } from "zod";
+import { CONTENT_LIMITS, utf16String } from "./content-limits.ts";
 
-export const WORKSPACE_NAME_MAX_LENGTH = 100;
+export const WORKSPACE_NAME_MAX_LENGTH = CONTENT_LIMITS.workspaceName;
 
 function validText(value: string): boolean {
 	for (let i = 0; i < value.length; i++) {
@@ -16,10 +17,10 @@ function validText(value: string): boolean {
 
 export const workspaceNameSchema = z
 	.string()
+	.max(CONTENT_LIMITS.workspaceNameInput)
 	.refine(validText)
 	.transform((value) => value.trim())
-	.pipe(z.string().min(1))
-	.refine((value) => value.length <= WORKSPACE_NAME_MAX_LENGTH);
+	.pipe(utf16String(WORKSPACE_NAME_MAX_LENGTH).min(1));
 
 export const workspaceCreateSchema = z
 	.object({

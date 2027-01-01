@@ -468,6 +468,7 @@
 	"quickadd_failed": "No se pudo añadir la tarea.",
 	"quickadd_chip_remove": "Quitar {token}",
 	"list_add_chip_keep": "Mantener {token} como texto",
+	"list_add_refused": "No se pudo añadir este elemento.",
 	"group_assigned_to_me": "Asignados a mí",
 	"group_unassigned": "Sin asignar",
 	"group_unknown_user": "Alguien",
@@ -600,6 +601,20 @@
 	"subtasks_collapse": "Ocultar las subtareas",
 	"task_detail_title": "Detalles de la tarea",
 	"task_detail_title_field": "Título de la tarea",
+	"task_unsaved_drafts": "Borradores de tareas sin guardar",
+	"task_drafts_sign_out_warning": "Si cierras sesión, perderás los borradores de tareas que no has guardado.",
+	"task_drafts_leave_warning": "Si continúas, perderás los borradores de tareas que no has guardado.",
+	"task_title_required": "Escribe un título para la tarea.",
+	"task_title_discard_draft": "Descartar el borrador del título",
+	"task_title_unsaved": "Tienes un título sin guardar.",
+	"task_title_conflict": "El título guardado cambió mientras lo editabas.",
+	"task_title_replace": "Reemplazar el título guardado",
+	"task_title_saved": "Título guardado",
+	"task_notes_discard_draft": "Descartar el borrador de notas",
+	"task_notes_unsaved": "Tienes notas sin guardar.",
+	"task_notes_conflict": "Las notas guardadas cambiaron mientras editabas.",
+	"task_notes_replace": "Reemplazar las notas guardadas",
+	"task_notes_saved": "Notas guardadas",
 	"task_field_notes": "Notas",
 	"task_field_due": "Vencimiento",
 	"task_field_priority": "Prioridad",
@@ -1471,6 +1486,8 @@
 	"comment_edit_label": "Editar el comentario",
 	"comment_delete_action": "Eliminar el comentario",
 	"comment_save": "Guardar",
+	"comment_attachments_waiting_for_sync": "Tu comentario está en cola. Vuelve a conectarte y pulsa Enviar para subir los archivos.",
+	"comment_retry_file_upload": "Reintentar la subida de archivos",
 	"comment_cancel": "Cancelar",
 	"comment_input_label": "Añade un comentario",
 	"comment_send_action": "Enviar el comentario",
@@ -1615,6 +1632,56 @@
 	],
 	"mutator_error_denied": "No tienes permiso para hacer eso.",
 	"mutator_error_label_name_taken": "Ya existe una etiqueta con ese nombre.",
+	"template_list_title_limit": "El título de la lista es demasiado largo. {limit}",
+	"template_list_rows_limit": "Esta plantilla de lista tiene demasiadas tareas y subtareas. {limit}",
+	"template_task_subtasks_limit": "La tarea «{task}» tiene demasiadas subtareas. {limit}",
+	"template_task_title_limit": "El título de «{task}» es demasiado largo. {limit}",
+	"template_task_content_limit": "El contenido de «{task}» es demasiado largo. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Usa como máximo {countNum} carácter.",
+				"plural=many": "Usa como máximo {countNum} caracteres.",
+				"plural=other": "Usa como máximo {countNum} caracteres."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Elige como máximo {countNum} elemento.",
+				"plural=many": "Elige como máximo {countNum} elementos.",
+				"plural=other": "Elige como máximo {countNum} elementos."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Este cambio admite como máximo {countNum} byte. Reduce el contenido y vuelve a intentarlo.",
+				"plural=many": "Este cambio admite como máximo {countNum} bytes. Reduce el contenido y vuelve a intentarlo.",
+				"plural=other": "Este cambio admite como máximo {countNum} bytes. Reduce el contenido y vuelve a intentarlo."
+			}
+		}
+	],
 	"modal_close_label": "Cerrar",
 	"action_close": "Cerrar",
 	"action_undo": "Deshacer",

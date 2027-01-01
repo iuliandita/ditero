@@ -1,5 +1,13 @@
 import { useZero } from "@rocicorp/zero/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+	type Dispatch,
+	type SetStateAction,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { addCopyFor } from "@/lib/kind-copy";
 import type { ListKind } from "../../../domain/icon-map.ts";
@@ -9,6 +17,7 @@ import {
 	parseLeadingAmount,
 	parseQuickAdd,
 	type QuickAddToken,
+	quickAddLabels,
 	shiftKeptSpans,
 } from "../../../domain/quick-add.ts";
 import { randomId } from "../../../domain/random-id.ts";
@@ -18,6 +27,7 @@ import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
 import type { Label, List, schema, Task } from "../../../zero/schema.gen.ts";
+import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
 import { TokenChips } from "../quickadd/TokenChips.tsx";
 import { TitleSuggestInput } from "./TitleSuggestInput.tsx";
 
@@ -27,7 +37,11 @@ const REASON_ID = "list-composer-reason";
 // Owned by ListView: the phone layout mounts this component in a different
 // place when the list empties, fills or regroups. The draft and the focus must
 // outlive that move.
-export type ComposerDraft = { text: string; kept: KeptSpan[] };
+export type ComposerDraft = {
+	text: string;
+	kept: KeptSpan[];
+	refused?: readonly string[];
+};
 export const EMPTY_DRAFT: ComposerDraft = { text: "", kept: [] };
 export type ComposerFocus = {
 	listId: string;
@@ -65,7 +79,7 @@ export function ListComposer({
 	candidates: readonly TitleCandidate[];
 	run: (mutation: { client: Promise<unknown> }) => Promise<boolean>;
 	draft: ComposerDraft;
-	onDraft: (draft: ComposerDraft) => void;
+	onDraft: Dispatch<SetStateAction<ComposerDraft>>;
 	/** Written by the unmounting composer, read by its replacement. */
 	focusHandoff: React.RefObject<ComposerFocus | null>;
 }) {
@@ -73,6 +87,8 @@ export function ListComposer({
 	const rootRef = useRef<HTMLDivElement>(null);
 	const addCopy = addCopyFor(kind);
 	const { text, kept } = draft;
+	const inFlight = useRef(false);
+	const [submitError, setSubmitError] = useState<string | null>(null);
 	const [added, setAdded] = useState<{ list: string; id: string } | null>(null);
 	const mode =
 		kind === "shopping" ? "amount" : kind === "habits" ? "text" : "quick";
@@ -188,12 +204,20 @@ export function ListComposer({
 
 	function change(next: string) {
 		setAdded(null);
-		onDraft({ text: next, kept: shiftKeptSpans(text, next, kept) });
+		setSubmitError(null);
+		onDraft((current) => ({
+			...current,
+			text: next,
+			kept: shiftKeptSpans(text, next, kept),
+		}));
 	}
 
 	function keepAsText(token: QuickAddToken) {
 		const { start, end, text: word } = token;
-		onDraft({ text, kept: [...kept, { start, end, text: word }] });
+		onDraft((current) => ({
+			...current,
+			kept: [...kept, { start, end, text: word }],
+		}));
 		inputRef.current?.focus();
 	}
 
@@ -211,67 +235,101 @@ export function ListComposer({
 
 	async function create() {
 		const raw = text.trim();
-		if (!raw || !canAttach || listProblem || !target) return;
-		const title = quick?.title ?? amount?.title ?? raw;
-		const lastKey = tasks
-			.filter((t) => t.listId === target.id && t.parentId == null)
-			.reduce<string | null>(
-				(max, t) => (max == null || t.sortKey > max ? t.sortKey : max),
-				null,
-			);
-		const id = randomId();
-		onDraft(EMPTY_DRAFT);
-		const created = await run(
-			zero.mutate(
-				mutators.task.create({
-					id,
-					listId: target.id,
-					title,
-					sortKey: keyBetween(lastKey, null),
-					...(quick?.dueAt
-						? { dueAt: quick.dueAt.getTime(), dueAllDay: quick.dueAllDay }
-						: {}),
-					...(quick?.priority ? { priority: quick.priority } : {}),
-					...(amount
-						? {
-								quantity: amount.quantity,
-								...(amount.unit ? { unit: amount.unit } : {}),
-							}
-						: {}),
-				}),
-			),
-		);
-		if (!created) return;
-		const labelIds: string[] = [];
-		for (const name of new Set(quick?.labels.map((n) => n.toLowerCase()))) {
-			const existing = workspaceLabels.find(
-				(l) => l.name.toLowerCase() === name,
-			);
-			if (existing) {
-				labelIds.push(existing.id);
-				continue;
-			}
-			const labelId = randomId();
-			const made = await run(
+		if (!raw || !canAttach || listProblem || !target || inFlight.current)
+			return;
+		setSubmitError(null);
+		let labelsToAttach: string[];
+		try {
+			labelsToAttach = quickAddLabels(quick?.labels ?? []);
+		} catch (error) {
+			setSubmitError(mutationErrorMessage(error, m.mutation_failed));
+			return;
+		}
+		inFlight.current = true;
+		let created = false;
+		onDraft((current) => ({ ...EMPTY_DRAFT, refused: current.refused }));
+		try {
+			const title = quick?.title ?? amount?.title ?? raw;
+			const lastKey = tasks
+				.filter((t) => t.listId === target.id && t.parentId == null)
+				.reduce<string | null>(
+					(max, t) => (max == null || t.sortKey > max ? t.sortKey : max),
+					null,
+				);
+			const id = randomId();
+			created = await run(
 				zero.mutate(
-					mutators.label.create({
-						id: labelId,
-						workspaceId: list.workspaceId,
-						name: quick?.labels.find((n) => n.toLowerCase() === name) ?? name,
+					mutators.task.create({
+						id,
+						listId: target.id,
+						title,
+						sortKey: keyBetween(lastKey, null),
+						...(quick?.dueAt
+							? { dueAt: quick.dueAt.getTime(), dueAllDay: quick.dueAllDay }
+							: {}),
+						...(quick?.priority ? { priority: quick.priority } : {}),
+						...(amount
+							? {
+									quantity: amount.quantity,
+									...(amount.unit ? { unit: amount.unit } : {}),
+								}
+							: {}),
 					}),
 				),
 			);
-			if (!made) return;
-			labelIds.push(labelId);
+			if (!created) return;
+			const labelIds: string[] = [];
+			for (const name of labelsToAttach) {
+				const existing = workspaceLabels.find(
+					(l) => l.name.toLowerCase() === name.toLowerCase(),
+				);
+				if (existing) {
+					labelIds.push(existing.id);
+					continue;
+				}
+				const labelId = randomId();
+				const made = await run(
+					zero.mutate(
+						mutators.label.create({
+							id: labelId,
+							workspaceId: list.workspaceId,
+							name,
+						}),
+					),
+				);
+				if (!made) return;
+				labelIds.push(labelId);
+			}
+			if (
+				labelIds.length > 0 &&
+				!(await run(
+					zero.mutate(mutators.taskLabel.set({ taskId: id, labelIds })),
+				))
+			)
+				return;
+			// A task filed in another list is not on this screen, so say where it went.
+			if (target.id !== list.id)
+				setAdded({ list: target.title, id: randomId() });
+		} finally {
+			if (!created)
+				onDraft((current) => {
+					if (!current.text) return { ...draft, refused: current.refused };
+					if (
+						current.text === draft.text ||
+						current.refused?.includes(draft.text)
+					)
+						return current;
+					return {
+						...current,
+						refused: [...(current.refused ?? []), draft.text],
+					};
+				});
+			inFlight.current = false;
 		}
-		if (labelIds.length > 0)
-			await run(zero.mutate(mutators.taskLabel.set({ taskId: id, labelIds })));
-		// A task filed in another list is not on this screen, so say where it went.
-		if (target.id !== list.id) setAdded({ list: target.title, id: randomId() });
 	}
 
 	const describedBy =
-		[!canAttach && READ_ONLY_ID, problemText && REASON_ID]
+		[!canAttach && READ_ONLY_ID, (problemText || submitError) && REASON_ID]
 			.filter(Boolean)
 			.join(" ") || undefined;
 	const blocked = !canAttach || listProblem;
@@ -326,15 +384,38 @@ export function ListComposer({
 					{m.workspace_read_only()}
 				</p>
 			)}
-			{problemText && (
+			{(problemText || submitError) && (
 				<p
 					id={REASON_ID}
 					role="status"
 					className="text-xs text-muted-foreground"
 				>
-					{problemText}
+					{problemText ?? submitError}
 				</p>
 			)}
+			{draft.refused?.map((refused) => (
+				<div key={refused} className="flex items-start gap-2 text-xs">
+					<p
+						role="status"
+						className="min-w-0 break-words text-muted-foreground"
+					>
+						{m.list_add_refused()} <bdi>{refused}</bdi>
+					</p>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						onClick={() =>
+							onDraft((current) => ({
+								...current,
+								refused: current.refused?.filter((value) => value !== refused),
+							}))
+						}
+					>
+						{m.sync_rejected_dismiss()}
+					</Button>
+				</div>
+			))}
 			<div role="status" aria-live="polite" className="sr-only">
 				{added && (
 					<span key={added.id}>

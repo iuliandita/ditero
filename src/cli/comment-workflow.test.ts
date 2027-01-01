@@ -1,4 +1,5 @@
 import { expect, test, vi } from "vitest";
+import { CONTENT_LIMITS } from "../domain/content-limits.ts";
 import { encodeCommentCursor } from "../domain/public-api-comments.ts";
 import { parseArguments } from "./arguments.ts";
 import { commentWorkflow, encodeCommentInput } from "./comment-workflow.ts";
@@ -210,19 +211,27 @@ test("descriptor guards reject accessors, symbols and inherited payloads without
 		expect(() => encodeCommentInput("create", payload)).toThrow();
 	expect(invoked).toBe(false);
 });
-test("edit transport bound allows more than native creation character cap", async () => {
-	const body = "x".repeat(20000),
-		payload = { ...update, body };
+test("edit accepts the shared comment limit and rejects an extra character before HTTP", async () => {
+	const body = "😀".repeat(CONTENT_LIMITS.comment);
+	const flags = ["--comment", "comment", "--request-id", key];
 	const result = await cli(
 		"edit-comment",
-		payload,
+		{ ...update, body },
 		envelope(ack("comment-update-ack", body)),
-		["--comment", "comment", "--request-id", key],
+		flags,
 	);
 	expect(result.exit).toBe(0);
-	expect(() =>
-		encodeCommentInput("update", { ...update, body: "界".repeat(22000) }),
-	).toThrow();
+	expect(result.fetcher).toHaveBeenCalledTimes(1);
+	const oversized = await cli(
+		"edit-comment",
+		{ ...update, body: `${body}😀` },
+		undefined,
+		flags,
+	);
+	expect(oversized.exit).toBe(2);
+	expect(oversized.fetcher).not.toHaveBeenCalled();
+});
+test("comment deletion requires the explicit attachments scope", () => {
 	expect(() =>
 		encodeCommentInput("delete", { ...deletion, deleteScope: "comment" }),
 	).toThrow();

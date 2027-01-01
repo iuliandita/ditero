@@ -35,7 +35,10 @@ export type ThemeDocument = {
 	dark: ThemePalette;
 };
 
-const color = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+const color = z
+	.string()
+	.length(7)
+	.regex(/^#[0-9a-fA-F]{6}$/);
 const paletteSchema = z
 	.object(
 		Object.fromEntries(THEME_TOKENS.map((token) => [token, color])) as Record<
@@ -44,14 +47,14 @@ const paletteSchema = z
 		>,
 	)
 	.strict();
-const documentSchema = z
+export const themeDocumentSchema = z
 	.object({
 		version: z.literal(1),
 		name: z
 			.string()
+			.max(64)
 			.trim()
 			.min(1)
-			.max(64)
 			.refine((name) =>
 				[...name].every((character) => {
 					const code = character.codePointAt(0) ?? 0;
@@ -119,7 +122,7 @@ export function validateThemeDocument(value: unknown): ThemeDocument {
 	const raw = value as Record<string, unknown>;
 	exactKeys(raw.light, THEME_TOKENS);
 	exactKeys(raw.dark, THEME_TOKENS);
-	const document = documentSchema.parse(value);
+	const document = themeDocumentSchema.parse(value);
 	for (const mode of ["light", "dark"] as const) {
 		const palette = document[mode];
 		if (

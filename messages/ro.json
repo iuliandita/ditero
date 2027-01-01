@@ -468,6 +468,7 @@
 	"quickadd_failed": "Nu am putut adăuga sarcina.",
 	"quickadd_chip_remove": "Elimină {token}",
 	"list_add_chip_keep": "Păstrează {token} ca text",
+	"list_add_refused": "Nu s-a putut adăuga acest element.",
 	"group_assigned_to_me": "Atribuite mie",
 	"group_unassigned": "Neatribuite",
 	"group_unknown_user": "Cineva",
@@ -600,6 +601,20 @@
 	"subtasks_collapse": "Restrânge subsarcinile",
 	"task_detail_title": "Detaliile sarcinii",
 	"task_detail_title_field": "Titlul sarcinii",
+	"task_unsaved_drafts": "Ciorne de sarcini nesalvate",
+	"task_drafts_sign_out_warning": "Dacă te deconectezi, vei pierde ciornele de sarcini nesalvate.",
+	"task_drafts_leave_warning": "Dacă continui, vei pierde ciornele de sarcini nesalvate.",
+	"task_title_required": "Introdu un titlu pentru sarcină.",
+	"task_title_discard_draft": "Renunță la ciorna titlului",
+	"task_title_unsaved": "Ai un titlu nesalvat.",
+	"task_title_conflict": "Titlul salvat s-a schimbat în timp ce îl editai.",
+	"task_title_replace": "Înlocuiește titlul salvat",
+	"task_title_saved": "Titlu salvat",
+	"task_notes_discard_draft": "Renunță la ciorna notițelor",
+	"task_notes_unsaved": "Ai notițe nesalvate.",
+	"task_notes_conflict": "Notițele salvate s-au schimbat în timp ce editai.",
+	"task_notes_replace": "Înlocuiește notițele salvate",
+	"task_notes_saved": "Notițe salvate",
 	"task_field_notes": "Notițe",
 	"task_field_due": "Termen",
 	"task_field_priority": "Prioritate",
@@ -1471,6 +1486,8 @@
 	"comment_edit_label": "Editează comentariul",
 	"comment_delete_action": "Șterge comentariul",
 	"comment_save": "Salvează",
+	"comment_attachments_waiting_for_sync": "Comentariul așteaptă sincronizarea. Reconectează-te și apasă Trimite pentru a încărca fișierele.",
+	"comment_retry_file_upload": "Încearcă din nou să încarci fișierele",
 	"comment_cancel": "Anulează",
 	"comment_input_label": "Adaugă un comentariu",
 	"comment_send_action": "Trimite comentariul",
@@ -1615,6 +1632,56 @@
 	],
 	"mutator_error_denied": "Nu ai permisiunea să faci asta.",
 	"mutator_error_label_name_taken": "Există deja o etichetă cu acest nume.",
+	"template_list_title_limit": "Titlul listei este prea lung. {limit}",
+	"template_list_rows_limit": "Acest șablon de listă conține prea multe sarcini și subsarcini. {limit}",
+	"template_task_subtasks_limit": "Sarcina „{task}” are prea multe subsarcini. {limit}",
+	"template_task_title_limit": "Titlul sarcinii „{task}” este prea lung. {limit}",
+	"template_task_content_limit": "Conținutul sarcinii „{task}” este prea lung. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Folosește cel mult {countNum} caracter.",
+				"plural=few": "Folosește cel mult {countNum} caractere.",
+				"plural=other": "Folosește cel mult {countNum} de caractere."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Alege cel mult {countNum} element.",
+				"plural=few": "Alege cel mult {countNum} elemente.",
+				"plural=other": "Alege cel mult {countNum} de elemente."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Modificarea poate avea cel mult {countNum} octet. Redu conținutul și încearcă din nou.",
+				"plural=few": "Modificarea poate avea cel mult {countNum} octeți. Redu conținutul și încearcă din nou.",
+				"plural=other": "Modificarea poate avea cel mult {countNum} de octeți. Redu conținutul și încearcă din nou."
+			}
+		}
+	],
 	"modal_close_label": "Închide",
 	"action_close": "Închide",
 	"action_undo": "Anulează",

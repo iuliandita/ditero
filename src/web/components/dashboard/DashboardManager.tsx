@@ -65,12 +65,17 @@ export function DashboardManager({
 	mode: "create" | "edit";
 	initial?: Partial<DashboardFormValue>;
 	shareableWorkspaces: { id: string; name: string }[];
-	onSubmit: (value: DashboardFormValue) => void;
+	onSubmit: (
+		value: DashboardFormValue,
+		onError: (message: string) => void,
+	) => Promise<void>;
 }): JSX.Element {
 	const isDesktop = useIsDesktop();
 	const baseId = useId();
 
 	const [name, setName] = useState(initial?.name ?? "");
+	const [error, setError] = useState<string | null>(null);
+	const [saving, setSaving] = useState(false);
 	const [scope, setScope] = useState<"personal" | "workspace">(
 		initial?.scope ?? "personal",
 	);
@@ -90,18 +95,32 @@ export function DashboardManager({
 		trimmed.length > 0 &&
 		(scope === "personal" || (canShare && workspaceId != null));
 
-	function submit() {
-		if (!canSave) return;
-		onSubmit({
-			name: trimmed,
-			icon: initial?.icon ?? null,
-			scope,
-			workspaceId: scope === "workspace" ? workspaceId : null,
-		});
+	async function submit() {
+		if (!canSave || saving) return;
+		setError(null);
+		setSaving(true);
+		try {
+			await onSubmit(
+				{
+					name: trimmed,
+					icon: initial?.icon ?? null,
+					scope,
+					workspaceId: scope === "workspace" ? workspaceId : null,
+				},
+				setError,
+			);
+		} finally {
+			setSaving(false);
+		}
 	}
 
 	const body = (
 		<div className="flex flex-col gap-4 overflow-y-auto px-4 pb-4 md:px-6">
+			{error && (
+				<p role="alert" className="text-sm text-destructive">
+					{error}
+				</p>
+			)}
 			<Field label={m.field_name()} htmlFor={`${baseId}-name`}>
 				<Input
 					id={`${baseId}-name`}
@@ -169,7 +188,7 @@ export function DashboardManager({
 		<Button
 			type="button"
 			data-testid="dashboard-save"
-			disabled={!canSave}
+			disabled={!canSave || saving}
 			onClick={submit}
 		>
 			{mode === "create"

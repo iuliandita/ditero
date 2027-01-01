@@ -28,7 +28,12 @@ import {
 	completeForAck,
 } from "../domain/ack-complete.ts";
 import { appearanceSchema } from "../domain/appearance.ts";
-import { panelsSchema } from "../domain/dashboard.ts";
+import { CONTENT_LIMITS, utf16String } from "../domain/content-limits.ts";
+import {
+	panelsUpdateSchema,
+	panelsWriteSchema,
+	validatePanelChanges,
+} from "../domain/dashboard.ts";
 import { AUTO_LOCK_CHOICES } from "../domain/e2e/auto-lock.ts";
 import {
 	MAX_REPEAT_EVERY_MIN,
@@ -45,7 +50,7 @@ import {
 	personMatchesHandle,
 } from "../domain/mention.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
-import { isStorableQuantity, isValidUnit } from "../domain/quantity.ts";
+import { parseMutatorInput } from "../domain/mutator-input.ts";
 import { randomId } from "../domain/random-id.ts";
 import {
 	initialRRule,
@@ -59,8 +64,12 @@ import {
 	type InstantiatedTask,
 	instantiate,
 	templateContentSchema,
+	templateWriteContentSchema,
 } from "../domain/template.ts";
-import { filterGroupSchema, viewDisplaySchema } from "../domain/view-filter.ts";
+import {
+	filterWriteSchema,
+	viewDisplayWriteSchema,
+} from "../domain/view-filter.ts";
 import { workspaceCreateSchema } from "../domain/workspace-create.ts";
 import {
 	commitAccountSetupState,
@@ -420,24 +429,42 @@ const listKind = z.enum(LIST_KINDS);
 const completedDisplay = z.enum(["sink", "keep", "hide"]);
 const templateKind = z.enum(["list", "task"]);
 
-// Validate the client-supplied view AST/display through the domain schemas while
-// keeping the mutator arg surface as ReadonlyJSONValue (FilterGroup/ViewDisplay
-// are not structurally JSON, so z.custom preserves the JSON insert type). The
-// predicate runs server-side, so a malformed tree is rejected at write time.
-const viewFilterArg = z.custom<ReadonlyJSONValue>(
-	(v) => filterGroupSchema.safeParse(v).success,
-	{ message: "invalid view filter" },
-);
-const viewDisplayArg = z.custom<ReadonlyJSONValue>(
-	(v) => viewDisplaySchema.safeParse(v).success,
-	{ message: "invalid view display" },
-);
-const dashboardPanelsArg = z.custom<ReadonlyJSONValue>(
-	(v) => panelsSchema.safeParse(v).success,
-	{ message: "invalid dashboard panels" },
-);
+// Keep JSON-valued mutator inputs compatible with Zero's generated types,
+// while parsing and storing only the recognized fields.
+function jsonArg<T>(schema: z.ZodType<T>) {
+	return z
+		.preprocess((value: ReadonlyJSONValue) => value, schema)
+		.transform((value) => value as ReadonlyJSONValue);
+}
 
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/; // YYYY-MM-DD
+const viewFilterArg = jsonArg(filterWriteSchema);
+const viewDisplayArg = jsonArg(viewDisplayWriteSchema);
+const dashboardPanelsArg = jsonArg(panelsWriteSchema);
+const dashboardPanelChangesArg = z.preprocess(
+	(value: ReadonlyJSONValue) => value,
+	panelsUpdateSchema,
+);
+const idArg = z.string().max(CONTENT_LIMITS.id);
+const sortKeyArg = z.string().max(CONTENT_LIMITS.sortKey);
+const titleArg = z.string().max(CONTENT_LIMITS.title);
+const notesArg = z.string().max(CONTENT_LIMITS.notes);
+const listIconArg = z.string().max(CONTENT_LIMITS.listIcon);
+const folderNameArg = titleArg;
+const labelNameArg = z.string().max(CONTENT_LIMITS.labelName);
+const labelColorArg = z.string().max(CONTENT_LIMITS.labelColor);
+const categoryArg = z.string().max(CONTENT_LIMITS.category);
+const commentArg = z.string().max(CONTENT_LIMITS.comment);
+const savedNameArg = z.string().min(1).max(CONTENT_LIMITS.savedName);
+const savedIconArg = z.string().max(CONTENT_LIMITS.savedIcon);
+const dateArg = z
+	.string()
+	.length(10)
+	.regex(/^\d{4}-\d{2}-\d{2}$/);
+const clockArg = z
+	.string()
+	.length(5)
+	.regex(/^([01]\d|2[0-3]):[0-5]\d$/);
+const fallbackUserArg = z.string().max(CONTENT_LIMITS.fallbackUserId);
 
 // The caller's IANA zone, or the column default when they have no pref row --
 // the same "UTC" fallback recipients.ts DEFAULT_PREF uses. Karma and habit-log
@@ -488,7 +515,7 @@ const karmaGoalsSchema = z.object({
 });
 const vacationSchema = z.object({
 	active: z.boolean(),
-	until: z.string().regex(DATE_RE).optional(),
+	until: dateArg.optional(),
 });
 const focusSchema = z.object({
 	workMin: z.number().int().min(1).max(180),
@@ -497,23 +524,13 @@ const focusSchema = z.object({
 	roundsPerLongBreak: z.number().int().min(1).max(12),
 	autoCycle: z.boolean(),
 });
-const karmaGoalsArg = z.custom<ReadonlyJSONValue>(
-	(v) => karmaGoalsSchema.safeParse(v).success,
-	{ message: "invalid karmaGoals" },
-);
-const vacationArg = z.custom<ReadonlyJSONValue>(
-	(v) => vacationSchema.safeParse(v).success,
-	{ message: "invalid vacation" },
-);
-const focusArg = z.custom<ReadonlyJSONValue>(
-	(v) => focusSchema.safeParse(v).success,
-	{ message: "invalid focus" },
-);
+const karmaGoalsArg = jsonArg(karmaGoalsSchema);
+const vacationArg = jsonArg(vacationSchema);
+const focusArg = jsonArg(focusSchema);
 
 // M3a: per-user notification defaults. Validation here is what makes the
 // scheduler's fail-loud read path (zoned.ts / quiet-hours.ts / escalation.ts)
 // safe -- a value that passes here must not throw there.
-const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 function isValidTimeZone(tz: string): boolean {
 	try {
 		new Intl.DateTimeFormat("en-US", { timeZone: tz });
@@ -522,9 +539,12 @@ function isValidTimeZone(tz: string): boolean {
 		return false;
 	}
 }
-const timezoneArg = z.string().max(100).refine(isValidTimeZone, {
-	message: "invalid IANA timezone",
-});
+const timezoneArg = z
+	.string()
+	.max(CONTENT_LIMITS.timezone)
+	.refine(isValidTimeZone, {
+		message: "invalid IANA timezone",
+	});
 // M-i18n: recipient locale for cross-device sync + server-rendered mail/notifications.
 const localeArg = z
 	.enum(LOCALES as unknown as [string, ...string[]])
@@ -548,17 +568,14 @@ const autoLockArg = z
 // channel off.
 const quietHoursSchema = z
 	.object({
-		start: z.string().regex(HHMM_RE),
-		end: z.string().regex(HHMM_RE),
+		start: clockArg,
+		end: clockArg,
 	})
 	.strict()
 	.refine((q) => q.start !== q.end, {
 		message: "quiet hours start and end must differ",
 	});
-const quietHoursArg = z.custom<ReadonlyJSONValue>(
-	(v) => v === null || quietHoursSchema.safeParse(v).success,
-	{ message: "invalid quietHours" },
-);
+const quietHoursArg = jsonArg(quietHoursSchema.nullable());
 // maxRepeats caps at 20: smallint permits 32767, and repeatEveryMin: 1 with an
 // uncapped maxRepeats turns one reminder into thousands of pushes on a real
 // phone -- self-inflicted, but it can exhaust the per-user outbox cap and
@@ -573,12 +590,9 @@ const escalationDefaultsSchema = z.object({
 		.max(MAX_REPEAT_EVERY_MIN)
 		.nullable(),
 	maxRepeats: z.number().int().min(0).max(MAX_REPEATS_CAP).nullable(),
-	fallbackUserId: z.string().max(200).nullable(),
+	fallbackUserId: fallbackUserArg.nullable(),
 });
-const escalationDefaultsArg = z.custom<ReadonlyJSONValue>(
-	(v) => v === null || escalationDefaultsSchema.safeParse(v).success,
-	{ message: "invalid escalationDefaults" },
-);
+const escalationDefaultsArg = jsonArg(escalationDefaultsSchema.nullable());
 
 // Escalation fallback must be a co-member: without this, any caller could name
 // any user id in the instance as their fallback and, after the first
@@ -822,13 +836,61 @@ function recurrenceTransition(
 // writes from before it may carry legacy free text (domain/quantity.ts).
 const quantityArg = z
 	.string()
+	.max(CONTENT_LIMITS.quantityInput)
 	.trim()
-	.refine(isStorableQuantity, "quantity is too long");
-const unitArg = z.string().trim().refine(isValidUnit, "unit is too long");
+	.pipe(utf16String(CONTENT_LIMITS.quantity));
+const unitArg = z
+	.string()
+	.max(CONTENT_LIMITS.quantityInput)
+	.trim()
+	.pipe(utf16String(CONTENT_LIMITS.unit));
 
-export const mutators = defineMutators({
+const keymapArg = z
+	.record(
+		z.string().max(CONTENT_LIMITS.keymapAction),
+		z
+			.array(
+				z
+					.array(z.string().max(CONTENT_LIMITS.keymapKey))
+					.max(CONTENT_LIMITS.keymapSequence),
+			)
+			.max(CONTENT_LIMITS.keymapBindings),
+	)
+	.superRefine((keymap, ctx) => {
+		if (Object.keys(keymap).length > CONTENT_LIMITS.keymapEntries)
+			ctx.addIssue({
+				code: "too_big",
+				origin: "record",
+				maximum: CONTENT_LIMITS.keymapEntries,
+				inclusive: true,
+			});
+	})
+	.meta({ maxProperties: CONTENT_LIMITS.keymapEntries });
+
+// Parse within the execution callback so a size refusal carries our app
+// error code and limit through both Zero's optimistic and server results.
+function defineCheckedMutator<
+	Input extends ReadonlyJSONValue,
+	Output extends ReadonlyJSONValue,
+>(
+	inputSchema: z.ZodType<Output, Input>,
+	execute: (options: {
+		tx: Transaction<Schema>;
+		ctx: { id: string };
+		args: Output;
+	}) => Promise<void>,
+) {
+	return {
+		...defineMutator<Input>(async ({ tx, ctx, args }) =>
+			execute({ tx, ctx, args: parseMutatorInput(inputSchema, args) }),
+		),
+		inputSchema,
+	};
+}
+
+export const mutatorDefinitions = {
 	accountSetup: {
-		apply: defineMutator(
+		apply: defineCheckedMutator(
 			accountSetupRequestSchema,
 			async ({ tx, ctx, args }) => {
 				// IDs and the receipt are authoritative; do not invent optimistic content.
@@ -862,25 +924,28 @@ export const mutators = defineMutators({
 		),
 	},
 	workspace: {
-		create: defineMutator(workspaceCreateSchema, async ({ tx, ctx, args }) => {
-			await createSharedWorkspace(tx, ctx.id, args);
-		}),
+		create: defineCheckedMutator(
+			workspaceCreateSchema,
+			async ({ tx, ctx, args }) => {
+				await createSharedWorkspace(tx, ctx.id, args);
+			},
+		),
 	},
 	task: {
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				listId: z.string(),
-				title: z.string(),
-				sortKey: z.string(),
-				notes: z.string().optional(),
+				id: idArg,
+				listId: idArg,
+				title: titleArg,
+				sortKey: sortKeyArg,
+				notes: notesArg.optional(),
 				dueAt: z.number().nullable().optional(),
 				dueAllDay: z.boolean().optional(),
 				priority: z.number().optional(),
-				parentId: z.string().nullable().optional(),
+				parentId: idArg.nullable().optional(),
 				quantity: quantityArg.optional(),
 				unit: unitArg.optional(),
-				category: z.string().optional(),
+				category: categoryArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				const list = await tx.run(zql.list.where("id", args.listId).one());
@@ -924,26 +989,26 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				title: z.string().optional(),
+				id: idArg,
+				title: titleArg.optional(),
 				done: z.boolean().optional(),
-				notes: z.string().nullable().optional(),
+				notes: notesArg.nullable().optional(),
 				dueAt: z.number().nullable().optional(),
 				dueAllDay: z.boolean().optional(),
 				priority: z.number().optional(),
 				quantity: quantityArg.nullable().optional(),
 				unit: unitArg.nullable().optional(),
-				category: z.string().nullable().optional(),
-				sortKey: z.string().optional(),
-				rrule: z.string().nullable().optional(),
-				recurrenceRelative: z.boolean().optional(),
-				reminderTime: z
+				category: categoryArg.nullable().optional(),
+				sortKey: sortKeyArg.optional(),
+				rrule: z
 					.string()
-					.regex(/^([01]\d|2[0-3]):[0-5]\d$/)
+					.max(CONTENT_LIMITS.recurrenceRule)
 					.nullable()
 					.optional(),
+				recurrenceRelative: z.boolean().optional(),
+				reminderTime: clockArg.nullable().optional(),
 				// Per-task reminder policy (M3a). null on any of the three escalation
 				// columns means "inherit the user default", never "disabled".
 				urgent: z.boolean().optional(),
@@ -961,7 +1026,7 @@ export const mutators = defineMutators({
 					.max(MAX_REPEATS_CAP)
 					.nullable()
 					.optional(),
-				fallbackUserId: z.string().max(200).nullable().optional(),
+				fallbackUserId: fallbackUserArg.nullable().optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				let task = await tx.run(
@@ -1087,8 +1152,8 @@ export const mutators = defineMutators({
 				}
 			},
 		),
-		move: defineMutator(
-			z.object({ id: z.string(), listId: z.string(), sortKey: z.string() }),
+		move: defineCheckedMutator(
+			z.object({ id: idArg, listId: idArg, sortKey: sortKeyArg }),
 			async ({ tx, ctx, args }) => {
 				const target = await tx.run(zql.list.where("id", args.listId).one());
 				if (!target) throw new Error("list not found");
@@ -1125,8 +1190,8 @@ export const mutators = defineMutators({
 						await reconcileZeroActiveRecipients(tx, id, locked, true);
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const task = await tx.run(
 					zql.task.where("id", args.id).related("list").one(),
@@ -1149,8 +1214,8 @@ export const mutators = defineMutators({
 		// Assign an existing workspace member to a task. Non-members never reach
 		// here: they go through invite.create (attachKind 'assign'), which attaches
 		// on accept. Idempotent on the deterministic `taskId:userId` pair.
-		assign: defineMutator(
-			z.object({ taskId: z.string(), userId: z.string() }),
+		assign: defineCheckedMutator(
+			z.object({ taskId: idArg, userId: idArg }),
 			async ({ tx, ctx, args }) => {
 				const task = await tx.run(
 					zql.task.where("id", args.taskId).related("list").one(),
@@ -1193,8 +1258,8 @@ export const mutators = defineMutators({
 				}
 			},
 		),
-		unassign: defineMutator(
-			z.object({ taskId: z.string(), userId: z.string() }),
+		unassign: defineCheckedMutator(
+			z.object({ taskId: idArg, userId: idArg }),
 			async ({ tx, ctx, args }) => {
 				const task = await tx.run(
 					zql.task.where("id", args.taskId).related("list").one(),
@@ -1217,8 +1282,8 @@ export const mutators = defineMutators({
 		// (series continues); otherwise mark done. Karma is awarded on every real
 		// completion, including each recurring occurrence. Recurrence is computed
 		// before any mutate so a malformed rrule aborts with zero writes.
-		complete: defineMutator(
-			z.object({ id: z.string() }),
+		complete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				let task = await tx.run(
 					zql.task.where("id", args.id).related("list").one(),
@@ -1278,8 +1343,8 @@ export const mutators = defineMutators({
 		),
 		// Skip the current occurrence of a recurring task: advance the due date
 		// without marking done and without Karma. Recurring tasks only.
-		skipOccurrence: defineMutator(
-			z.object({ id: z.string() }),
+		skipOccurrence: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				let task = await tx.run(
 					zql.task.where("id", args.id).related("list").one(),
@@ -1319,10 +1384,10 @@ export const mutators = defineMutators({
 		// Log a habit occurrence for a date. Upsert on the (habitId, date) unique
 		// pair. Karma is awarded once per date reaching `done`: re-logging an
 		// already-done date does not re-award (idempotent); `skipped` awards none.
-		log: defineMutator(
+		log: defineCheckedMutator(
 			z.object({
-				habitId: z.string(),
-				date: z.string().regex(DATE_RE),
+				habitId: idArg,
+				date: dateArg,
 				status: z.enum(["done", "skipped"]),
 			}),
 			async ({ tx, ctx, args }) => {
@@ -1398,8 +1463,8 @@ export const mutators = defineMutators({
 		),
 		// Remove a habit-log occurrence. If it was `done`, append a compensating
 		// negative karma_event and decrement points so the ledger stays balanced.
-		unlog: defineMutator(
-			z.object({ habitId: z.string(), date: z.string().regex(DATE_RE) }),
+		unlog: defineCheckedMutator(
+			z.object({ habitId: idArg, date: dateArg }),
 			async ({ tx, ctx, args }) => {
 				let habit = await tx.run(
 					zql.task.where("id", args.habitId).related("list").one(),
@@ -1443,8 +1508,8 @@ export const mutators = defineMutators({
 		// authenticated -- so the gate is simply "this is my reminder row".
 		// Completion runs through the same shared path the public capability
 		// route uses.
-		ack: defineMutator(
-			z.object({ id: z.string() }),
+		ack: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const reminder = await tx.run(
 					zql.reminderState.where("id", args.id).one(),
@@ -1495,7 +1560,7 @@ export const mutators = defineMutators({
 	focus: {
 		// Server-side start of an interval, observed with the server's own clock.
 		// A client-supplied time is never stored; replays keep the first start.
-		startInterval: defineMutator(
+		startInterval: defineCheckedMutator(
 			z.object({ intervalId: z.uuid() }),
 			async ({ tx, ctx, args }) => {
 				if (tx.location !== "server") return;
@@ -1526,12 +1591,12 @@ export const mutators = defineMutators({
 		),
 		// Record one finished focus/break interval for the caller. Keyed to
 		// ctx.id (never a client-supplied userId). No Karma.
-		logSession: defineMutator(
+		logSession: defineCheckedMutator(
 			z
 				.object({
 					intervalId: z.uuid().optional(),
 					proof: z.enum(["server", "monotonic"]).optional(),
-					taskId: z.string().optional(),
+					taskId: idArg.optional(),
 					kind: z.enum(["work", "break"]),
 					startedAt: z.number(),
 					endedAt: z.number(),
@@ -1616,15 +1681,15 @@ export const mutators = defineMutators({
 		),
 	},
 	list: {
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				workspaceId: z.string(),
-				title: z.string(),
+				id: idArg,
+				workspaceId: idArg,
+				title: titleArg,
 				kind: listKind,
-				sortKey: z.string(),
-				folderId: z.string().optional(),
-				icon: z.string().optional(),
+				sortKey: sortKeyArg,
+				folderId: idArg.optional(),
+				icon: listIconArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				await lockContentWorkspace(tx, ctx.id, args.workspaceId);
@@ -1652,14 +1717,14 @@ export const mutators = defineMutators({
 					throw new Error("list creation conflicts with existing state");
 			},
 		),
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				title: z.string().optional(),
-				icon: z.string().nullable().optional(),
-				folderId: z.string().nullable().optional(),
+				id: idArg,
+				title: titleArg.optional(),
+				icon: listIconArg.nullable().optional(),
+				folderId: idArg.nullable().optional(),
 				completedDisplay: completedDisplay.optional(),
-				sortKey: z.string().optional(),
+				sortKey: sortKeyArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				const list = await tx.run(zql.list.where("id", args.id).one());
@@ -1683,8 +1748,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const list = await tx.run(zql.list.where("id", args.id).one());
 				if (!list) throw new Error("list not found");
@@ -1718,12 +1783,12 @@ export const mutators = defineMutators({
 		),
 	},
 	folder: {
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				workspaceId: z.string(),
-				name: z.string(),
-				sortKey: z.string(),
+				id: idArg,
+				workspaceId: idArg,
+				name: folderNameArg,
+				sortKey: sortKeyArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				await requireWrite(tx, ctx.id, args.workspaceId);
@@ -1735,11 +1800,11 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().optional(),
-				sortKey: z.string().optional(),
+				id: idArg,
+				name: folderNameArg.optional(),
+				sortKey: sortKeyArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				const folder = await tx.run(zql.folder.where("id", args.id).one());
@@ -1756,8 +1821,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const folder = await tx.run(zql.folder.where("id", args.id).one());
 				if (!folder) throw new Error("folder not found");
@@ -1770,12 +1835,12 @@ export const mutators = defineMutators({
 		),
 	},
 	label: {
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				workspaceId: z.string(),
-				name: z.string(),
-				color: z.string().optional(),
+				id: idArg,
+				workspaceId: idArg,
+				name: labelNameArg,
+				color: labelColorArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				await requireWrite(tx, ctx.id, args.workspaceId);
@@ -1797,11 +1862,11 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().optional(),
-				color: z.string().optional(),
+				id: idArg,
+				name: labelNameArg.optional(),
+				color: labelColorArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				const label = await tx.run(zql.label.where("id", args.id).one());
@@ -1826,8 +1891,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const label = await tx.run(zql.label.where("id", args.id).one());
 				if (!label) throw new Error("label not found");
@@ -1841,8 +1906,11 @@ export const mutators = defineMutators({
 	taskLabel: {
 		// Diff current vs desired in one mutator to stay atomic. Row id is the
 		// deterministic `taskId:labelId` pair so client and server converge.
-		set: defineMutator(
-			z.object({ taskId: z.string(), labelIds: z.array(z.string()) }),
+		set: defineCheckedMutator(
+			z.object({
+				taskId: idArg,
+				labelIds: z.array(idArg).max(CONTENT_LIMITS.taskLabels),
+			}),
 			async ({ tx, ctx, args }) => {
 				let task = await tx.run(
 					zql.task.where("id", args.taskId).related("list").one(),
@@ -1885,18 +1953,40 @@ export const mutators = defineMutators({
 				}
 			},
 		),
+		// A task with a legacy oversized label set can still shed labels one at a time.
+		remove: defineCheckedMutator(
+			z.object({ taskId: idArg, labelId: idArg }),
+			async ({ tx, ctx, args }) => {
+				const task = await tx.run(
+					zql.task.where("id", args.taskId).related("list").one(),
+				);
+				if (!task) throw new Error("task not found");
+				await requireWrite(tx, ctx.id, (task.list as List).workspaceId);
+				await lockZeroTaskWrite(tx, ctx.id, {
+					taskIds: [args.taskId],
+					allowPending: true,
+				});
+				const link = await tx.run(
+					zql.taskLabel
+						.where("taskId", args.taskId)
+						.where("labelId", args.labelId)
+						.one(),
+				);
+				if (link) await tx.mutate.taskLabel.delete({ id: link.id });
+			},
+		),
 	},
 	template: {
 		// Create a reusable template from a client-built content snapshot. Content
 		// is validated against the domain schema so malformed jsonb never lands.
-		save: defineMutator(
+		save: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				workspaceId: z.string(),
-				name: z.string(),
+				id: idArg,
+				workspaceId: idArg,
+				name: titleArg,
 				kind: templateKind,
-				icon: z.string().optional(),
-				content: templateContentSchema,
+				icon: listIconArg.optional(),
+				content: templateWriteContentSchema,
 			}),
 			async ({ tx, ctx, args }) => {
 				await requireWrite(tx, ctx.id, args.workspaceId);
@@ -1913,8 +2003,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const template = await tx.run(zql.template.where("id", args.id).one());
 				if (!template) throw new Error("template not found");
@@ -1931,13 +2021,13 @@ export const mutators = defineMutators({
 		// Expand a list template into a fresh list + its tasks in the target
 		// workspace. The client supplies the new list id + sortKey (like
 		// list.create); child ids derive deterministically from the list id.
-		instantiateList: defineMutator(
+		instantiateList: defineCheckedMutator(
 			z.object({
-				templateId: z.string(),
-				name: z.string().trim().min(1).optional(),
-				workspaceId: z.string(),
-				listId: z.string(),
-				sortKey: z.string(),
+				templateId: idArg,
+				name: titleArg.trim().min(1).optional(),
+				workspaceId: idArg,
+				listId: idArg,
+				sortKey: sortKeyArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				await requireWrite(tx, ctx.id, args.workspaceId);
@@ -1963,14 +2053,14 @@ export const mutators = defineMutators({
 		// Expand an inline list-template snapshot (a client-held content blob, e.g.
 		// a code starter) into a fresh list + tasks in ONE tx — same server path as
 		// instantiateList, so starters land atomically instead of via a client loop.
-		instantiateContent: defineMutator(
+		instantiateContent: defineCheckedMutator(
 			z.object({
-				content: templateContentSchema,
-				workspaceId: z.string(),
-				listId: z.string(),
-				sortKey: z.string(),
-				name: z.string(),
-				folderId: z.string().optional(),
+				content: templateWriteContentSchema,
+				workspaceId: idArg,
+				listId: idArg,
+				sortKey: sortKeyArg,
+				name: titleArg,
+				folderId: idArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				await requireWrite(tx, ctx.id, args.workspaceId);
@@ -1995,12 +2085,12 @@ export const mutators = defineMutators({
 		),
 		// Expand a task template into the target list. The client supplies the new
 		// root task id + sortKey; subtask ids derive from it.
-		instantiateTask: defineMutator(
+		instantiateTask: defineCheckedMutator(
 			z.object({
-				templateId: z.string(),
-				taskId: z.string(),
-				listId: z.string(),
-				sortKey: z.string(),
+				templateId: idArg,
+				taskId: idArg,
+				listId: idArg,
+				sortKey: sortKeyArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				const targetList = await tx.run(
@@ -2034,8 +2124,8 @@ export const mutators = defineMutators({
 	// is notNull and non-synced), so there is no optimistic benefit. It lives as
 	// POST /api/invite/create (server generates the token, returns the link).
 	invite: {
-		revoke: defineMutator(
-			z.object({ id: z.string() }),
+		revoke: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const inv = await tx.run(zql.invite.where("id", args.id).one());
 				if (!inv) throw new Error("invite not found");
@@ -2048,8 +2138,8 @@ export const mutators = defineMutators({
 		),
 	},
 	membership: {
-		leave: defineMutator(
-			z.object({ id: z.string() }),
+		leave: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				if (tx.location === "server") {
 					await removeMembershipWithActivation(tx, ctx.id, args.id, "leave");
@@ -2084,8 +2174,8 @@ export const mutators = defineMutators({
 				await removeOptimisticMembership(tx, target);
 			},
 		),
-		setRole: defineMutator(
-			z.object({ id: z.string(), role: z.enum(ROLES) }),
+		setRole: defineCheckedMutator(
+			z.object({ id: idArg, role: z.enum(ROLES) }),
 			async ({ tx, ctx, args }) => {
 				const callerRole =
 					tx.location === "server"
@@ -2103,8 +2193,8 @@ export const mutators = defineMutators({
 				await tx.mutate.membership.update({ id: args.id, role: args.role });
 			},
 		),
-		remove: defineMutator(
-			z.object({ id: z.string() }),
+		remove: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				if (tx.location === "server") {
 					await removeMembershipWithActivation(tx, ctx.id, args.id);
@@ -2122,11 +2212,33 @@ export const mutators = defineMutators({
 		),
 	},
 	comment: {
-		add: defineMutator(
+		confirmAttachmentParent: defineCheckedMutator(
+			z.object({ id: idArg, taskId: idArg }),
+			async ({ tx, ctx, args }) => {
+				// The optimistic row cannot prove that the upload can see its parent.
+				if (tx.location === "client") return;
+				const task = await tx.run(
+					zql.task.where("id", args.taskId).related("list").one(),
+				);
+				if (!task) throw denied();
+				await requireWrite(tx, ctx.id, (task.list as List).workspaceId);
+				const comment = await tx.run(
+					zql.comment
+						.where("id", args.id)
+						.where("taskId", args.taskId)
+						.where("authorId", ctx.id)
+						.where("importedAt", "IS", null)
+						.one(),
+				);
+				if (!comment)
+					throw new MutatorError("comment_parent_missing", "comment not found");
+			},
+		),
+		add: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				taskId: z.string(),
-				body: z.string().max(10000),
+				id: idArg,
+				taskId: idArg,
+				body: commentArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				const task = await tx.run(
@@ -2135,8 +2247,17 @@ export const mutators = defineMutators({
 				if (!task) throw new Error("task not found");
 				const list = task.list as List;
 				await requireWrite(tx, ctx.id, list.workspaceId);
-				if (await tx.run(zql.comment.where("id", args.id).one()))
+				const existing = await tx.run(zql.comment.where("id", args.id).one());
+				if (existing) {
+					if (
+						existing.taskId === args.taskId &&
+						existing.authorId === ctx.id &&
+						existing.body === args.body &&
+						existing.importedAt == null
+					)
+						return;
 					throw new Error("comment creation conflicts with existing state");
+				}
 				await tx.mutate.comment.insert({
 					id: args.id,
 					taskId: args.taskId,
@@ -2173,8 +2294,8 @@ export const mutators = defineMutators({
 				}
 			},
 		),
-		edit: defineMutator(
-			z.object({ id: z.string(), body: z.string() }),
+		edit: defineCheckedMutator(
+			z.object({ id: idArg, body: commentArg }),
 			async ({ tx, ctx, args }) => {
 				const c = await tx.run(zql.comment.where("id", args.id).one());
 				if (!c) throw new Error("comment not found");
@@ -2195,8 +2316,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const c = await tx.run(zql.comment.where("id", args.id).one());
 				if (!c) throw new Error("comment not found");
@@ -2253,16 +2374,16 @@ export const mutators = defineMutators({
 		// schemas (bounded field enum, operator length, nesting depth, breadth, and
 		// total-node caps) so a member with shared-workspace write access cannot
 		// store a malformed tree that DoSes co-members in taskMatchesFilter.
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().min(1).max(120),
-				icon: z.string().max(64).optional(),
+				id: idArg,
+				name: savedNameArg,
+				icon: savedIconArg.optional(),
 				scope: z.enum(["personal", "workspace"]),
-				workspaceId: z.string().nullable(),
+				workspaceId: idArg.nullable(),
 				filter: viewFilterArg,
 				display: viewDisplayArg,
-				sortKey: z.string(),
+				sortKey: sortKeyArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				if (args.scope === "workspace") {
@@ -2285,11 +2406,11 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().min(1).max(120).optional(),
-				icon: z.string().max(64).nullable().optional(),
+				id: idArg,
+				name: savedNameArg.optional(),
+				icon: savedIconArg.nullable().optional(),
 				filter: viewFilterArg.optional(),
 				display: viewDisplayArg.optional(),
 			}),
@@ -2306,8 +2427,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		reorder: defineMutator(
-			z.object({ id: z.string(), sortKey: z.string() }),
+		reorder: defineCheckedMutator(
+			z.object({ id: idArg, sortKey: sortKeyArg }),
 			async ({ tx, ctx, args }) => {
 				const view = await tx.run(zql.view.where("id", args.id).one());
 				if (!view) throw new Error("view not found");
@@ -2315,8 +2436,8 @@ export const mutators = defineMutators({
 				await tx.mutate.view.update({ id: args.id, sortKey: args.sortKey });
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const view = await tx.run(zql.view.where("id", args.id).one());
 				if (!view) throw new Error("view not found");
@@ -2342,15 +2463,15 @@ export const mutators = defineMutators({
 		// Panels are validated server-side against the domain panel schema (typed
 		// panel union, MAX_PANELS cap, duplicate-id refine, bounded inline filter
 		// AST) -- same posture as view filter/display above.
-		create: defineMutator(
+		create: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().min(1).max(120),
-				icon: z.string().max(64).optional(),
+				id: idArg,
+				name: savedNameArg,
+				icon: savedIconArg.optional(),
 				scope: z.enum(["personal", "workspace"]),
-				workspaceId: z.string().nullable(),
+				workspaceId: idArg.nullable(),
 				panels: dashboardPanelsArg,
-				sortKey: z.string(),
+				sortKey: sortKeyArg,
 			}),
 			async ({ tx, ctx, args }) => {
 				if (args.scope === "workspace") {
@@ -2374,12 +2495,12 @@ export const mutators = defineMutators({
 		),
 		// scope/workspaceId/ownerId are immutable after create: not in the arg
 		// schema, never spread into the update.
-		update: defineMutator(
+		update: defineCheckedMutator(
 			z.object({
-				id: z.string(),
-				name: z.string().min(1).max(120).optional(),
-				icon: z.string().max(64).nullable().optional(),
-				panels: dashboardPanelsArg.optional(),
+				id: idArg,
+				name: savedNameArg.optional(),
+				icon: savedIconArg.nullable().optional(),
+				panels: dashboardPanelChangesArg.optional(),
 			}),
 			async ({ tx, ctx, args }) => {
 				const dashboard = await tx.run(
@@ -2391,13 +2512,20 @@ export const mutators = defineMutators({
 					id: args.id,
 					...(args.name !== undefined ? { name: args.name } : {}),
 					...(args.icon !== undefined ? { icon: args.icon } : {}),
-					...(args.panels !== undefined ? { panels: args.panels } : {}),
+					...(args.panels !== undefined
+						? {
+								panels: validatePanelChanges(
+									dashboard.panels,
+									args.panels,
+								) as ReadonlyJSONValue,
+							}
+						: {}),
 					updatedAt: Date.now(),
 				});
 			},
 		),
-		reorder: defineMutator(
-			z.object({ id: z.string(), sortKey: z.string() }),
+		reorder: defineCheckedMutator(
+			z.object({ id: idArg, sortKey: sortKeyArg }),
 			async ({ tx, ctx, args }) => {
 				const dashboard = await tx.run(
 					zql.dashboard.where("id", args.id).one(),
@@ -2410,8 +2538,8 @@ export const mutators = defineMutators({
 				});
 			},
 		),
-		delete: defineMutator(
-			z.object({ id: z.string() }),
+		delete: defineCheckedMutator(
+			z.object({ id: idArg }),
 			async ({ tx, ctx, args }) => {
 				const dashboard = await tx.run(
 					zql.dashboard.where("id", args.id).one(),
@@ -2438,22 +2566,21 @@ export const mutators = defineMutators({
 	userPref: {
 		// One row per user, keyed by ctx.id (never a client-supplied id, so a
 		// caller can only ever write their own prefs). Upsert: update if present.
-		set: defineMutator(
+		set: defineCheckedMutator(
 			z.object({
 				// Caps mirror the M1b jsonb posture: bound the client-controlled
 				// user_pref writes so a caller cannot store an unbounded blob.
-				keymap: z
-					.record(
-						z.string().max(64),
-						z.array(z.array(z.string().max(24)).max(4)).max(4),
-					)
-					.refine((obj) => Object.keys(obj).length <= 100, {
-						message: "too many keymap entries",
-					})
-					.optional(),
+				keymap: keymapArg.optional(),
 				keymapProfile: z.enum(["default", "vim"]).optional(),
-				homeViewRef: z.string().max(200).nullable().optional(),
-				pinnedViews: z.array(z.string().max(64)).max(200).optional(),
+				homeViewRef: z
+					.string()
+					.max(CONTENT_LIMITS.homeViewRef)
+					.nullable()
+					.optional(),
+				pinnedViews: z
+					.array(z.string().max(CONTENT_LIMITS.viewRef))
+					.max(CONTENT_LIMITS.pinnedViews)
+					.optional(),
 				// M2: bounded goal/vacation/focus prefs (fail-closed via z.custom caps).
 				karmaGoals: karmaGoalsArg.optional(),
 				vacation: vacationArg.optional(),
@@ -2514,4 +2641,6 @@ export const mutators = defineMutators({
 			},
 		),
 	},
-});
+};
+
+export const mutators = defineMutators(mutatorDefinitions);

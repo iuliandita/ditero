@@ -4,6 +4,7 @@
 // set by workspace via resolveWorkspaceScope, then keep tasks that pass
 // taskMatchesFilter.
 import { z } from "zod";
+import { CONTENT_LIMITS } from "./content-limits.ts";
 
 export type FilterField =
 	| "done"
@@ -133,16 +134,63 @@ export const filterGroupSchema = filterGroupBase.superRefine(
 	},
 );
 
-export const workspaceScopeSchema: z.ZodType<WorkspaceScope> =
-	z.discriminatedUnion("mode", [
-		z.object({ mode: z.literal("all") }).strict(),
-		z
-			.object({ mode: z.literal("subset"), ids: z.array(z.string()).max(100) })
-			.strict(),
-		z.object({ mode: z.literal("one"), id: z.string() }).strict(),
-	]);
+// The editor emits scalar values and lists of IDs/kinds. Bound those values
+// before they can become shared JSON, and stop schema recursion at the same
+// depth as the reader's existing filter budget.
+const filterValue = z.string().max(CONTENT_LIMITS.id);
+const writeCondition = filterConditionSchema
+	.extend({
+		value: z.union([
+			filterValue,
+			z.array(filterValue).max(CONTENT_LIMITS.filterValues),
+			z.boolean(),
+			z.number(),
+			z.null(),
+		]),
+	})
+	.strict();
 
-export const viewDisplaySchema: z.ZodType<ViewDisplay> = z.object({
+function filterWriteGroup(depth: number): z.ZodType<FilterGroup> {
+	return z.strictObject({
+		op: z.enum(["and", "or"]),
+		conditions: z
+			.array(
+				depth === MAX_FILTER_DEPTH
+					? writeCondition
+					: z.union([writeCondition, filterWriteGroup(depth + 1)]),
+			)
+			.max(MAX_CONDITIONS),
+	});
+}
+
+export const filterWriteSchema = filterWriteGroup(1).superRefine(
+	(group, ctx) => {
+		// Depth was checked by the schema. Count groups and their conditions together.
+		try {
+			assertFilterDepth(group);
+		} catch {
+			ctx.addIssue({
+				code: "too_big",
+				origin: "array",
+				maximum: MAX_FILTER_NODES,
+				inclusive: true,
+			});
+		}
+	},
+);
+
+export const workspaceScopeSchema = z.discriminatedUnion("mode", [
+	z.object({ mode: z.literal("all") }).strict(),
+	z
+		.object({
+			mode: z.literal("subset"),
+			ids: z.array(z.string()).max(CONTENT_LIMITS.workspaceSubset),
+		})
+		.strict(),
+	z.object({ mode: z.literal("one"), id: z.string() }).strict(),
+]) satisfies z.ZodType<WorkspaceScope>;
+
+export const viewDisplaySchema = z.object({
 	layout: z.enum(["list", "board", "table", "calendar"]),
 	groupBy: z.enum([
 		"none",
@@ -158,7 +206,22 @@ export const viewDisplaySchema: z.ZodType<ViewDisplay> = z.object({
 		dir: z.enum(["asc", "desc"]),
 	}),
 	workspaceScope: workspaceScopeSchema,
-});
+}) satisfies z.ZodType<ViewDisplay>;
+const workspaceId = z.string().max(CONTENT_LIMITS.id);
+export const workspaceScopeWriteSchema = z.discriminatedUnion("mode", [
+	z.strictObject({ mode: z.literal("all") }),
+	z.strictObject({
+		mode: z.literal("subset"),
+		ids: z.array(workspaceId).max(CONTENT_LIMITS.workspaceSubset),
+	}),
+	z.strictObject({ mode: z.literal("one"), id: workspaceId }),
+]);
+
+export const viewDisplayWriteSchema = viewDisplaySchema
+	.extend({
+		workspaceScope: workspaceScopeWriteSchema,
+	})
+	.strict();
 
 // Day boundaries derive from ctx.now as a UTC calendar day. Timezone-aware
 // boundaries (per-user zone) are a later refinement.

@@ -17,6 +17,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { runMutation } from "@/lib/run-mutation";
 import {
 	type NativeSettingsSection,
 	settingsSectionFromPath,
@@ -56,6 +57,7 @@ import { RestrictedShell } from "../components/shell/RestrictedShell.tsx";
 import { Sidebar } from "../components/shell/Sidebar.tsx";
 import { SyncIndicator } from "../components/shell/SyncIndicator.tsx";
 import { SyncNotice } from "../components/shell/SyncNotice.tsx";
+import { TaskDraftNotice } from "../components/shell/TaskDraftNotice.tsx";
 import { WorkspaceSwitcherSheet } from "../components/shell/WorkspaceSwitcher.tsx";
 import { BackButton } from "../components/ui/back-button.tsx";
 import { Button } from "../components/ui/button.tsx";
@@ -515,61 +517,57 @@ function NormalWorkspace({
 			.filter((list) => list.folderId === folderId)
 			.every((list) => canEditList(list.id));
 
-	function submitRename(next: string) {
+	async function submitRename(
+		next: string,
+		onError: (message: string) => void,
+	) {
 		const target = renameTarget;
-		setRenameTarget(null);
-		if (!target || next === target.title) return;
+		if (!target || next === target.title) return true;
 		if (!canEditList(target.id)) {
-			setWorkspaceActionError(m.activation_container_paused());
-			return;
+			onError(m.activation_container_paused());
+			return false;
 		}
-		setWorkspaceActionError(null);
-		void zero
-			.mutate(mutators.list.update({ id: target.id, title: next }))
-			.client.catch(() =>
-				setWorkspaceActionError(m.activation_container_change_failed()),
-			);
+		return runMutation(
+			zero.mutate(mutators.list.update({ id: target.id, title: next })),
+			onError,
+			m.activation_container_change_failed,
+		);
 	}
 
-	// --- Folder row actions ---------------------------------------------------
-	function createFolder(name: string) {
-		if (!activeId) return;
+	async function submitFolderDialog(
+		name: string,
+		onError: (message: string) => void,
+	) {
+		const target = folderDialog;
+		if (!target || !activeId) return false;
+		if (target.mode === "rename") {
+			const folder = target.folder;
+			if (name === folder.name) return true;
+			if (!canEditFolder(folder.id)) {
+				onError(m.activation_container_paused());
+				return false;
+			}
+			return runMutation(
+				zero.mutate(mutators.folder.update({ id: folder.id, name })),
+				onError,
+				m.activation_container_change_failed,
+			);
+		}
 		const lastKey = activeFolders.reduce<string | null>(
 			(max, f) => (max == null || f.sortKey > max ? f.sortKey : max),
 			null,
 		);
-		void zero
-			.mutate(
+		return runMutation(
+			zero.mutate(
 				mutators.folder.create({
 					id: randomId(),
 					workspaceId: activeId,
 					name,
 					sortKey: keyBetween(lastKey, null),
 				}),
-			)
-			.client.catch((e) => console.error("folder.create failed", e));
-	}
-
-	function renameFolder(folder: Folder, name: string) {
-		if (name === folder.name) return;
-		if (!canEditFolder(folder.id)) {
-			setWorkspaceActionError(m.activation_container_paused());
-			return;
-		}
-		setWorkspaceActionError(null);
-		void zero
-			.mutate(mutators.folder.update({ id: folder.id, name }))
-			.client.catch(() =>
-				setWorkspaceActionError(m.activation_container_change_failed()),
-			);
-	}
-
-	function submitFolderDialog(name: string) {
-		const target = folderDialog;
-		setFolderDialog(null);
-		if (!target) return;
-		if (target.mode === "create") createFolder(name);
-		else renameFolder(target.folder, name);
+			),
+			onError,
+		);
 	}
 
 	function selectWorkspace(id: string) {
@@ -1074,8 +1072,8 @@ function NormalWorkspace({
 						<DashboardView
 							dashboard={openDashboardRow}
 							canEdit={canEditDashboard}
-							onUpdate={(panels) =>
-								updateDashboardPanels(openDashboardRow.id, panels)
+							onUpdate={(panels, onError) =>
+								updateDashboardPanels(openDashboardRow.id, panels, onError)
 							}
 							onEditDashboard={() =>
 								setDashboardManager({ mode: "edit", id: openDashboardRow.id })
@@ -1369,6 +1367,15 @@ function NormalWorkspace({
 						</header>
 					)}
 					<SyncNotice />
+					<TaskDraftNotice
+						tasks={tasks}
+						onOpen={(task) => {
+							const list = lists.find((row) => row.id === task.listId);
+							if (!list) return;
+							setActiveId(list.workspaceId);
+							openTask(task.id, list.id);
+						}}
+					/>
 					{workspaceActionError && (
 						<p
 							role="alert"

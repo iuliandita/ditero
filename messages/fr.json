@@ -468,6 +468,7 @@
 	"quickadd_failed": "Impossible d'ajouter la tâche.",
 	"quickadd_chip_remove": "Retirer {token}",
 	"list_add_chip_keep": "Garder {token} comme texte",
+	"list_add_refused": "Impossible d’ajouter cet élément.",
 	"group_assigned_to_me": "Assignés à moi",
 	"group_unassigned": "Non assignés",
 	"group_unknown_user": "Quelqu'un",
@@ -600,6 +601,20 @@
 	"subtasks_collapse": "Replier les sous-tâches",
 	"task_detail_title": "Détails de la tâche",
 	"task_detail_title_field": "Titre de la tâche",
+	"task_unsaved_drafts": "Brouillons de tâches non enregistrés",
+	"task_drafts_sign_out_warning": "Si tu te déconnectes, tu perdras tes brouillons de tâches non enregistrés.",
+	"task_drafts_leave_warning": "Si tu continues, tu perdras tes brouillons de tâches non enregistrés.",
+	"task_title_required": "Saisis un titre pour la tâche.",
+	"task_title_discard_draft": "Abandonner le brouillon du titre",
+	"task_title_unsaved": "Tu as un titre non enregistré.",
+	"task_title_conflict": "Le titre enregistré a changé pendant que tu le modifiais.",
+	"task_title_replace": "Remplacer le titre enregistré",
+	"task_title_saved": "Titre enregistré",
+	"task_notes_discard_draft": "Abandonner le brouillon des notes",
+	"task_notes_unsaved": "Tu as des notes non enregistrées.",
+	"task_notes_conflict": "Les notes enregistrées ont changé pendant ta modification.",
+	"task_notes_replace": "Remplacer les notes enregistrées",
+	"task_notes_saved": "Notes enregistrées",
 	"task_field_notes": "Notes",
 	"task_field_due": "Échéance",
 	"task_field_priority": "Priorité",
@@ -1471,6 +1486,8 @@
 	"comment_edit_label": "Modifier le commentaire",
 	"comment_delete_action": "Supprimer le commentaire",
 	"comment_save": "Enregistrer",
+	"comment_attachments_waiting_for_sync": "Ton commentaire est en attente. Reconnecte-toi et appuie sur Envoyer pour transférer les fichiers.",
+	"comment_retry_file_upload": "Réessayer l’envoi des fichiers",
 	"comment_cancel": "Annuler",
 	"comment_input_label": "Ajouter un commentaire",
 	"comment_send_action": "Envoyer le commentaire",
@@ -1615,6 +1632,56 @@
 	],
 	"mutator_error_denied": "Tu n'as pas la permission de faire cela.",
 	"mutator_error_label_name_taken": "Une étiquette portant ce nom existe déjà.",
+	"template_list_title_limit": "Le titre de la liste est trop long. {limit}",
+	"template_list_rows_limit": "Ce modèle de liste contient trop de tâches et de sous-tâches. {limit}",
+	"template_task_subtasks_limit": "La tâche « {task} » contient trop de sous-tâches. {limit}",
+	"template_task_title_limit": "Le titre de « {task} » est trop long. {limit}",
+	"template_task_content_limit": "Le contenu de « {task} » est trop long. {limit}",
+	"mutator_limit_characters": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Utilise au maximum {countNum} caractère.",
+				"plural=many": "Utilise au maximum {countNum} caractères.",
+				"plural=other": "Utilise au maximum {countNum} caractères."
+			}
+		}
+	],
+	"mutator_limit_items": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Sélectionne au maximum {countNum} élément.",
+				"plural=many": "Sélectionne au maximum {countNum} éléments.",
+				"plural=other": "Sélectionne au maximum {countNum} éléments."
+			}
+		}
+	],
+	"mutator_limit_bytes": [
+		{
+			"declarations": [
+				"input count",
+				"local plural = count: plural",
+				"local countNum = count: number"
+			],
+			"selectors": ["plural"],
+			"match": {
+				"plural=one": "Cette modification est limitée à {countNum} octet. Réduis le contenu et réessaie.",
+				"plural=many": "Cette modification est limitée à {countNum} octets. Réduis le contenu et réessaie.",
+				"plural=other": "Cette modification est limitée à {countNum} octets. Réduis le contenu et réessaie."
+			}
+		}
+	],
 	"modal_close_label": "Fermer",
 	"action_close": "Fermer",
 	"action_undo": "Annuler",

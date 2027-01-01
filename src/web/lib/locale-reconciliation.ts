@@ -1,8 +1,18 @@
 import type { Locale } from "./locale.ts";
 
+let manualChanges = 0;
+
+export function beginManualLocaleChange() {
+	manualChanges += 1;
+	return () => {
+		manualChanges -= 1;
+	};
+}
+
 type ReconciliationDeps = {
 	currentLocale: () => Locale;
 	isOwnerActive: () => boolean;
+	hasDrafts?: () => boolean;
 	retireClients: (retryFailed: boolean) => Promise<void>;
 	applyLocale: (locale: Locale) => void;
 	onError: (retry: () => void, error: unknown) => void;
@@ -15,7 +25,8 @@ export function createLocaleReconciler(deps: ReconciliationDeps) {
 
 	function start(retryFailed: boolean): Promise<boolean> {
 		if (pending) return pending;
-		if (!deps.isOwnerActive()) return Promise.resolve(false);
+		if (!deps.isOwnerActive() || deps.hasDrafts?.() || manualChanges > 0)
+			return Promise.resolve(false);
 		attempted = true;
 		pending = (async () => {
 			await deps.retireClients(retryFailed);
@@ -43,10 +54,8 @@ export function createLocaleReconciler(deps: ReconciliationDeps) {
 			latest = locale;
 			if (pending) return pending;
 			if (attempted) return Promise.resolve(false);
-			if (locale === null || locale === deps.currentLocale()) {
-				attempted = true;
+			if (locale === null || locale === deps.currentLocale())
 				return Promise.resolve(false);
-			}
 			return start(false);
 		},
 	};
