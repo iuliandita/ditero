@@ -78,3 +78,15 @@ for pair in '0.0.1-alpha.12 0.0.1-alpha.12-zero' 'nightly-09d16cf nightly-zero-0
     fi
   done
 done
+
+private_config=$(DITERO_DISCOVERY=private docker compose --file "$compose_file" --profile bundled config)
+if ! printf '%s\n' "$private_config" | grep -q 'DITERO_DISCOVERY: private'; then
+  echo "app is missing private discovery" >&2
+  exit 1
+fi
+
+empty_config=$(DITERO_DISCOVERY='' docker compose --file "$compose_file" --profile bundled config)
+if ! printf '%s\n' "$empty_config" | grep -q 'DITERO_DISCOVERY: ""'; then
+  echo "app cannot reject an explicitly empty discovery setting" >&2
+  exit 1
+fi

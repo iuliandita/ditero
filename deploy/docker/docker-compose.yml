@@ -98,6 +98,7 @@ services:
       # deployment behind a real hostname needs no rebuild.
       PUBLIC_ZERO_URL: ${PUBLIC_ZERO_URL:-http://localhost:4848}
       DITERO_REGISTRATION_MODE: ${DITERO_REGISTRATION_MODE:-bootstrap}
+      DITERO_DISCOVERY: ${DITERO_DISCOVERY-email}
       DITERO_ZERO_SHARD_SCHEMA: ${DITERO_ZERO_SHARD_SCHEMA:-zero_0}
       DITERO_E2E_ENABLED: ${DITERO_E2E_ENABLED:-false}
       DITERO_ATTACHMENT_STORAGE_DRIVER: ${DITERO_ATTACHMENT_STORAGE_DRIVER:-filesystem}

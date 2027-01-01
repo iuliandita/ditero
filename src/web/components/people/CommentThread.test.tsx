@@ -10,6 +10,8 @@ import { CommentThread } from "./CommentThread.tsx";
 
 const fixture = vi.hoisted(() => ({
 	cursor: 0,
+	queryCursor: 0,
+	memberships: [] as unknown[],
 	slots: [] as unknown[],
 	runtime: {} as {
 		fetcher?: typeof fetch;
@@ -48,7 +50,10 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("@rocicorp/zero/react", () => ({
 	useZero: () => ({ userID: "user-1", mutate: fixture.mutate }),
-	useQuery: () => [[], { type: "complete" }],
+	useQuery: () => [
+		fixture.queryCursor++ === 1 ? fixture.memberships : [],
+		{ type: "complete" },
+	],
 }));
 vi.mock("../../../zero/queries.ts", () => ({
 	queries: new Proxy({}, { get: () => ({ mine: () => ({}) }) }),
@@ -95,6 +100,7 @@ function wrapper(taskId = "task-1") {
 
 function render() {
 	fixture.cursor = 0;
+	fixture.queryCursor = 0;
 	const element = wrapper();
 	return (element.type as typeof CommentThread)(element.props);
 }
@@ -104,6 +110,13 @@ function find(
 	match: (props: Record<string, unknown>, type: unknown) => boolean,
 ): Record<string, unknown> {
 	function visit(node: ReactNode): Record<string, unknown> | undefined {
+		if (Array.isArray(node)) {
+			for (const child of node) {
+				const found = visit(child);
+				if (found) return found;
+			}
+			return;
+		}
 		if (!isValidElement<Record<string, unknown>>(node)) return;
 		if (match(node.props, node.type)) return node.props;
 		const children = node.props.children;
@@ -137,6 +150,7 @@ async function send() {
 beforeEach(() => {
 	fixture.cursor = 0;
 	fixture.slots = [];
+	fixture.memberships = [];
 	fixture.runtime = {};
 	fixture.mutate.mockReset().mockImplementation(() => ({
 		client: Promise.resolve({ type: "success" }),
@@ -311,4 +325,284 @@ test("a key for another workspace never encrypts the comment's files", async () 
 test("the composer is keyed by task so picked files never follow a task change", () => {
 	expect(wrapper("task-1").key).toBe("task-1");
 	expect(wrapper("task-2").key).toBe("task-2");
+});
+
+test("mention picker sends the typed email with a mention invitation", async () => {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+	];
+	const fetcher = vi.fn<typeof fetch>().mockImplementation(
+		async (input) =>
+			new Response(
+				JSON.stringify(
+					String(input).startsWith("/api/users/lookup")
+						? []
+						: { link: "https://example.test/invite" },
+				),
+				{
+					headers: { "content-type": "application/json" },
+				},
+			),
+	);
+	vi.stubGlobal("fetch", fetcher);
+	type("Review @guest@example.test");
+	find(render(), (props) => props["data-testid"] === "mention-invite-email");
+	const submit = find(
+		render(),
+		(props) => props["data-testid"] === "comment-submit",
+	);
+	(submit.onClick as () => void)();
+	await vi.waitFor(() =>
+		find(
+			render(),
+			(props) => props["data-testid"] === "mention-invite-confirm",
+		),
+	);
+	const confirm = find(
+		render(),
+		(props) => props["data-testid"] === "mention-invite-confirm-submit",
+	);
+	(confirm.onClick as () => void)();
+	await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2));
+	expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body))).toMatchObject({
+		email: "guest@example.test",
+		attachKind: "mention",
+		attachTaskId: "task-1",
+	});
+});
+
+test.each([
+	"mail",
+	"retry",
+])("mention invite %s survives partial failure", async (mode) => {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+	];
+	const requests: string[] = [];
+	let failed = false;
+	vi.stubGlobal(
+		"fetch",
+		vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+			if (String(input).startsWith("/api/users/lookup"))
+				return Response.json([]);
+			const email = JSON.parse(String(init?.body)).email as string;
+			requests.push(email);
+			if (email === "b@example.test" && (!failed || mode === "mail")) {
+				failed = true;
+				return new Response(null, { status: mode === "mail" ? 400 : 500 });
+			}
+			return Response.json({
+				link: `https://example.test/${email}`,
+				mail: { status: "smtp_disabled" },
+			});
+		}),
+	);
+	type("@a@example.test @b@example.test @c@example.test");
+	(
+		find(render(), (p) => p["data-testid"] === "comment-submit")
+			.onClick as () => void
+	)();
+	await vi.waitFor(() =>
+		find(render(), (p) => p["data-testid"] === "mention-invite-confirm-submit"),
+	);
+	(
+		find(render(), (p) => p["data-testid"] === "mention-invite-confirm-submit")
+			.onClick as () => void
+	)();
+	await vi.waitFor(() =>
+		expect(requests).toEqual([
+			"a@example.test",
+			"b@example.test",
+			"c@example.test",
+		]),
+	);
+	await vi.waitFor(() =>
+		expect(
+			find(
+				render(),
+				(p) => p["data-testid"] === "mention-invite-confirm-submit",
+			).disabled,
+		).toBe(false),
+	);
+	expect(find(render(), (p) => p.role === "alert").children).toBe(
+		"mention_invite_failed_status",
+	);
+	if (mode === "mail") {
+		const notice = find(
+			render(),
+			(p) =>
+				(p.mail as { status?: string } | undefined)?.status === "smtp_disabled",
+		);
+		expect(notice.email).toBe("a@example.test");
+	} else {
+		(
+			find(
+				render(),
+				(p) => p["data-testid"] === "mention-invite-confirm-submit",
+			).onClick as () => void
+		)();
+		await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(4));
+		expect(requests).toEqual([
+			"a@example.test",
+			"b@example.test",
+			"c@example.test",
+			"b@example.test",
+		]);
+	}
+});
+
+test("mention email lookup does not invite a current member", async () => {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+	];
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockResolvedValue(
+			Response.json([{ id: "user-1", name: "Owner", image: null }]),
+		);
+	vi.stubGlobal("fetch", fetcher);
+	type("@owner@example.test");
+	(
+		find(render(), (p) => p["data-testid"] === "comment-submit")
+			.onClick as () => void
+	)();
+	await vi.waitFor(() => expect(fetcher).toHaveBeenCalledOnce());
+	await vi.waitFor(() =>
+		expect(
+			find(render(), (p) => p["data-testid"] === "comment-submit")["aria-busy"],
+		).toBe(false),
+	);
+	expect(() =>
+		find(render(), (p) => p["data-testid"] === "mention-invite-confirm"),
+	).toThrow();
+});
+
+function setupMentionConnection() {
+	fixture.memberships = [
+		{
+			userId: "user-1",
+			workspaceId: "workspace-1",
+			role: "owner",
+			workspace: { kind: "shared", name: "Shared" },
+			user: { name: "Owner" },
+		},
+		{ userId: "user-1", workspaceId: "workspace-2" },
+		{ userId: "bob", workspaceId: "workspace-2", user: { name: "Bob" } },
+	];
+}
+
+function control(testId: string) {
+	return find(render(), (props) => props["data-testid"] === testId);
+}
+
+test.each([
+	true,
+	false,
+])("a comment keeps resolved mentions and retries only failed lookups (file: %s)", async (withFile) => {
+	setupMentionConnection();
+	const lookups: string[] = [];
+	const invites: (string | undefined)[] = [];
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockImplementation(async (input, init) => {
+			const url = new URL(String(input), "https://example.test");
+			if (url.pathname === "/api/users/lookup") {
+				const email = url.searchParams.get("email") ?? "";
+				const attempt = lookups.filter((value) => value === email).length;
+				lookups.push(email);
+				if (email === "bob@example.test" && attempt === 0)
+					throw new Error("offline");
+				if (email === "later@example.test" && attempt === 0)
+					return new Response(null, { status: 503 });
+				return Response.json(
+					email === "bob@example.test" ? [{ id: "bob" }] : [],
+				);
+			}
+			const email = JSON.parse(String(init?.body)).email as string | undefined;
+			invites.push(email);
+			return Response.json({
+				link: `https://example.test/invite/${invites.length}`,
+			});
+		});
+	vi.stubGlobal("fetch", fetcher);
+	type("@Bob @bob@example.test @ready@example.test @later@example.test");
+	if (withFile) selectFile();
+	await send();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	expect(() =>
+		find(
+			render(),
+			(props) => props.role === "alert" && props.children === "mutation_failed",
+		),
+	).toThrow();
+
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("mention-lookup-retry").disabled).toBe(false),
+	);
+	expect(invites).toEqual([undefined, "ready@example.test"]);
+
+	(control("mention-lookup-retry").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(invites).toEqual([
+			undefined,
+			"ready@example.test",
+			"later@example.test",
+		]),
+	);
+	expect(lookups).toEqual([
+		"bob@example.test",
+		"ready@example.test",
+		"later@example.test",
+		"bob@example.test",
+		"later@example.test",
+	]);
+	expect(fixture.mutate).toHaveBeenCalledOnce();
+	expect(fixture.upload).toHaveBeenCalledTimes(withFile ? 1 : 0);
+});
+
+test("a handle and email lookup for the same person queue one invite", async () => {
+	setupMentionConnection();
+	const fetcher = vi
+		.fn<typeof fetch>()
+		.mockImplementation(async (input) =>
+			String(input).startsWith("/api/users/lookup")
+				? Response.json([{ id: "bob" }])
+				: Response.json({ link: "https://example.test/invite" }),
+		);
+	vi.stubGlobal("fetch", fetcher);
+	type("@Bob @bob@example.test");
+	await send();
+	await vi.waitFor(() =>
+		expect(control("mention-invite-confirm-submit").disabled).toBe(false),
+	);
+	(control("mention-invite-confirm-submit").onClick as () => void)();
+	await vi.waitFor(() =>
+		expect(control("comment-submit")["aria-busy"]).toBe(false),
+	);
+	expect(fetcher).toHaveBeenCalledTimes(2);
 });

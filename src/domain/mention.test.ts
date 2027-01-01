@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseMentions } from "./mention.ts";
+import { parseMentionEmails, parseMentions } from "./mention.ts";
 
 describe("parseMentions", () => {
 	test("single mention", () => {
@@ -51,4 +51,40 @@ describe("parseMentions", () => {
 	test("never throws on odd input", () => {
 		expect(() => parseMentions("@@@ @. @- @_x")).not.toThrow();
 	});
+});
+
+test("email mentions are explicit, normalized and deduplicated", () => {
+	expect(
+		parseMentionEmails(
+			"mail a@example.com, invite @A@example.com and @a@example.com",
+		),
+	).toEqual(["a@example.com"]);
+	expect(parseMentions("invite @a@example.com")).toEqual([]);
+});
+
+test.each(["/", "!", "&"])("keeps handles separated by %s", (separator) => {
+	const text = `@alice${separator}@bob.smith`;
+	expect(parseMentionEmails(text)).toEqual([]);
+	expect(parseMentions(text)).toEqual(["alice", "bob.smith"]);
+});
+
+test("keeps handles when an email-shaped match is invalid", () => {
+	expect(parseMentions("@alice@bob.c")).toEqual(["alice"]);
+});
+
+test.each([
+	"@a#b@example.com",
+	"@a!b@example.com",
+	"@a=b@example.com",
+	"@a@b.c",
+	`@${"a".repeat(309)}@example.com`,
+	"@types/node@20.1.0",
+	"@angular/core@17.0.0-rc.1",
+	"@scope/pkg@next.js",
+	"@a@example.com-",
+	"@a@-example.com",
+	"@a@example-.com",
+	"@a@example.123",
+])("does not parse %s as an email mention", (text) => {
+	expect(parseMentionEmails(text)).toEqual([]);
 });

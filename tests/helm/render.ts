@@ -306,6 +306,22 @@ for (const invalid of [
 		`accepted invalid configuration: ${invalid}`,
 	);
 }
+const privateDiscovery = deployment(render("app.discovery=private"), "app");
+assert.equal(
+	privateDiscovery.spec.template?.spec.containers[0].env.find(
+		(entry) => entry.name === "DITERO_DISCOVERY",
+	)?.value,
+	"private",
+);
+assert.notEqual(template("app.discovery=unknown").exitCode, 0);
+
+const legacyDiscovery = deployment(render("app.discovery=null"), "app");
+assert.equal(
+	legacyDiscovery.spec.template?.spec.containers[0].env.find(
+		(entry) => entry.name === "DITERO_DISCOVERY",
+	)?.value,
+	"email",
+);
 console.log(
-	"Helm rendering passed: default, both/single Ingress, existing claims, digest, storage class, six invalid configurations.",
+	"Helm rendering passed, including explicit, invalid, and missing discovery values.",
 );

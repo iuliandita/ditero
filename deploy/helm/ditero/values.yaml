@@ -18,6 +18,8 @@ app:
   publicUrl: http://localhost:3000
   publicZeroUrl: http://localhost:4848
   registrationMode: bootstrap
+  # email, directory, or private (co-workspace exact matches only).
+  discovery: email
   # Extra non-secret environment variables, or valueFrom Secret references.
   extraEnv: []
   resources:

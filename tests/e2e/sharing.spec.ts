@@ -437,6 +437,200 @@ test("invite-on-assign: pick a non-member by email -> accept resolves the assign
 	await c.close();
 });
 
+test("email-only lookup lets an assignee invitation reach an existing account", async ({
+	browser,
+}) => {
+	test.setTimeout(90000);
+	const ownerContext = await browser.newContext();
+	const inviteeContext = await browser.newContext();
+	try {
+		const owner = await ownerContext.newPage();
+		const invitee = await inviteeContext.newPage();
+		const email = uniqueEmail("private-assign");
+		const ownerId = await signUp(owner, uniqueEmail("private-owner"));
+		await joinShared(ownerId, "owner");
+		await signUp(invitee, email);
+		await owner.route("**/api/users/lookup?*", (route) =>
+			route.fulfill({ json: [] }),
+		);
+		await openSharedDesktop(owner);
+		await addTask(owner, "Private invite assign");
+		await openTaskDetail(owner, "Private invite assign");
+		await revealDetails(owner);
+		await owner.getByTestId("assignee-open").click();
+		await owner.getByTestId("assignee-email").fill(email);
+		await owner.getByTestId("assignee-email").press("Enter");
+		await owner.getByTestId("assignee-invite-email").click();
+		await expect(owner.getByTestId("assignee-invite-confirm")).toContainText(
+			email,
+		);
+		await owner.getByTestId("assignee-invite-confirm-submit").click();
+		const link = owner.getByTestId("assignee-invite-link");
+		await expect(link).toBeVisible();
+		await redeemViaAcceptPage(invitee, tokenFrom(await link.inputValue()), {
+			mode: "join",
+		});
+		await owner.getByTestId("assignee-open").click();
+		await expect(owner.getByTestId("assignee-picker")).toBeHidden();
+		await owner
+			.getByRole("dialog", { name: "Task details" })
+			.getByRole("button", { name: "Close" })
+			.click();
+		await expect(taskRowChips(owner, "Private invite assign")).toHaveAttribute(
+			"aria-label",
+			new RegExp(`Assignees: .*${nameOf(email)}`),
+			{ timeout: 15000 },
+		);
+	} finally {
+		await ownerContext.close();
+		await inviteeContext.close();
+	}
+});
+
+test("mention picker invites a typed email", async ({ browser }) => {
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		const ownerId = await signUp(page, uniqueEmail("mention-owner"));
+		await joinShared(ownerId, "owner");
+		await openSharedDesktop(page);
+		await addTask(page, "Email mention");
+		await openTaskDetail(page, "Email mention");
+		const email = uniqueEmail("mention-target");
+		await page
+			.getByTestId("comment-input")
+			.pressSequentially(`Please review @${email}`);
+		await page.getByTestId("mention-invite-email").click();
+		await page.getByTestId("comment-submit").click();
+		await expect(page.getByTestId("mention-invite-confirm")).toContainText(
+			email,
+		);
+		const request = page.waitForRequest(
+			(req) =>
+				req.url().includes("/api/invite/create") && req.method() === "POST",
+		);
+		await page.getByTestId("mention-invite-confirm-submit").click();
+		expect((await request).postDataJSON()).toMatchObject({
+			email,
+			attachKind: "mention",
+		});
+		await expect(page.getByTestId("mention-invite-link")).toBeVisible();
+	} finally {
+		await context.close();
+	}
+});
+
+test("assignee lookup handles members, invalid text, and lookup failures", async ({
+	browser,
+}) => {
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		const email = uniqueEmail("lookup-owner");
+		const ownerId = await signUp(page, email);
+		await joinShared(ownerId, "owner");
+		await openSharedDesktop(page);
+		await addTask(page, "Lookup behavior");
+		await openTaskDetail(page, "Lookup behavior");
+		await revealDetails(page);
+		await page.getByTestId("assignee-open").click();
+		const input = page.getByTestId("assignee-email");
+		await input.fill(email.toUpperCase());
+		await input.press("Enter");
+		const matching = page
+			.getByTestId("assignee-option")
+			.filter({ hasText: nameOf(email) });
+		await expect.soft(matching).toHaveCount(2);
+		await matching.last().click();
+		await expect(matching.last()).toHaveAttribute("aria-pressed", "true");
+		await expect.soft(page.getByTestId("assignee-invite-email")).toHaveCount(0);
+		await input.fill("not-an-email");
+		await input.press("Enter");
+		await expect
+			.soft(page.getByText("No match. An exact email is required."))
+			.toBeVisible();
+		await page.route("**/api/users/lookup?*", (route) =>
+			route.fulfill({ status: 500 }),
+		);
+		await input.fill("missing@example.com");
+		await input.press("Enter");
+		await expect(page.getByRole("alert")).toBeVisible();
+		await expect.soft(page.getByTestId("assignee-invite-email")).toHaveCount(0);
+	} finally {
+		await context.close();
+	}
+});
+
+test("mention email lookup excludes current members", async ({ browser }) => {
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		const email = uniqueEmail("member-mention");
+		const ownerId = await signUp(page, email);
+		await joinShared(ownerId, "owner");
+		await openSharedDesktop(page);
+		await addTask(page, "Member email mention");
+		await openTaskDetail(page, "Member email mention");
+		const outsider = uniqueEmail("other-mention");
+		await page.getByTestId("comment-input").fill(`@${email} @${outsider}`);
+		await page.getByTestId("comment-submit").click();
+		const panel = page.getByTestId("mention-invite-confirm");
+		await expect(panel).toContainText(outsider);
+		await expect(panel).not.toContainText(email);
+	} finally {
+		await context.close();
+	}
+});
+
+test("mention invite retries only failed addresses and shows mail status", async ({
+	browser,
+}) => {
+	const context = await browser.newContext();
+	try {
+		const page = await context.newPage();
+		const ownerId = await signUp(page, uniqueEmail("retry-owner"));
+		await joinShared(ownerId, "owner");
+		await openSharedDesktop(page);
+		await addTask(page, "Mention retry");
+		await openTaskDetail(page, "Mention retry");
+		const first = uniqueEmail("first");
+		const second = uniqueEmail("second");
+		const requests: string[] = [];
+		let failed = false;
+		await page.route("**/api/users/lookup?*", (route) =>
+			route.fulfill({ json: [] }),
+		);
+		await page.route("**/api/invite/create", (route) => {
+			const email = route.request().postDataJSON().email as string;
+			requests.push(email);
+			if (email === second && !failed) {
+				failed = true;
+				return route.fulfill({ status: 500 });
+			}
+			return route.fulfill({
+				json: {
+					link: `https://example.com/${email}`,
+					mail: { status: "smtp_disabled" },
+				},
+			});
+		});
+		await page.getByTestId("comment-input").fill(`@${first} @${second}`);
+		await page.getByTestId("comment-submit").click();
+		await page.getByTestId("mention-invite-confirm-submit").click();
+		await expect(page.getByTestId("mention-invite-link")).toHaveCount(1);
+		await expect.soft(page.getByTestId("invite-mail-status")).toHaveCount(1);
+		await expect
+			.soft(page.getByTestId("mention-invite-confirm"))
+			.not.toContainText(first);
+		await page.getByTestId("mention-invite-confirm-submit").click();
+		await expect(page.getByTestId("mention-invite-link")).toHaveCount(2);
+		await expect(page.getByTestId("invite-mail-status")).toHaveCount(2);
+		expect(requests).toEqual([first, second, second]);
+	} finally {
+		await context.close();
+	}
+});
+
 // --- Scenario 4: comment with an @mention -> renders on the other client ---
 test("comment: @mention comment on A renders on B within the sync window", async ({
 	browser,

@@ -61,6 +61,9 @@
 				},
 				"registrationMode": {
 					"enum": ["bootstrap", "open", "closed"]
+				},
+				"discovery": {
+					"enum": ["email", "directory", "private"]
 				}
 			}
 		},

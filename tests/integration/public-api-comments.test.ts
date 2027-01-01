@@ -449,6 +449,15 @@ test("native creation mentions current name collisions after atomic commit; repl
 	expect((await send(collection, "POST", input, key)).status).toBe(404);
 });
 
+test("email mentions notify current members only", async () => {
+	const input = await createBody(
+		`@${member.toUpperCase()}@EXAMPLE.TEST @${author}@example.test @${outsider}@example.test`,
+	);
+	const response = await send(collection, "POST", input, randomUUID());
+	expect(response.status).toBe(200);
+	expect(flushed.map((item) => item.recipientUserId)).toEqual([member]);
+});
+
 test("native author-only edits preserve exact large bodies, immutable replay and creation-only events", async () => {
 	const input = await updateBody(`${" ".repeat(10001)}@Alice`);
 	const key = randomUUID();

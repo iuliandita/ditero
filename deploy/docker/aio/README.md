@@ -135,10 +135,10 @@ The wrapper reads `DITERO_AIO_IMAGE` and `DITERO_AIO_PROJECT`; Compose also acce
 Build metadata uses `DITERO_GIT_SHA` and `DITERO_CHANNEL`; neither configures runtime.
 
 Optional API settings retain the meanings in the [deployment settings guide](../../../docs/runbooks/deployment-settings.md).
-Add them only to the API environment in an operator-owned Compose override:
+Set `DITERO_DISCOVERY` directly in the Compose environment or env file. Add the remaining settings only to the API environment in an operator-owned Compose override:
 
 - Identity/discovery: `DITERO_REGISTRATION_MODE`, `DITERO_MEMBER_INVITES`,
-  `DITERO_DISCOVERY`, `DITERO_PUBLIC_URL`, `DITERO_PASSKEY_ORIGIN`,
+  `DITERO_PUBLIC_URL`, `DITERO_PASSKEY_ORIGIN`,
   `DITERO_PASSKEY_RP_ID`, `DITERO_TRUSTED_PROXIES`, `TRUSTED_ORIGINS`,
   the sign-in provider settings (`GOOGLE_*`, `MICROSOFT_*`, `GITHUB_*`, `DISCORD_*`,
   `FACEBOOK_*`, `APPLE_*`, `DITERO_OIDC_PROVIDERS` and `DITERO_OIDC_<ID>_*`; your

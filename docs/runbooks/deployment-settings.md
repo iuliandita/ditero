@@ -73,3 +73,24 @@ The server cannot prove mailbox ownership, so a leaked invitation link can grant
 its role to someone who registers that address. Share links privately. See the
 [invitation procedure](native-authentication.md#email-invitation-confirmation) for
 confirmation links, expiry, resend limits, and Android/desktop browser handling.
+
+## User discovery
+
+`DITERO_DISCOVERY=email` lets signed-in users find any account by its exact
+email. This is the default when the variable is unset or empty. `directory`
+also allows prefix searches among users sharing a workspace. Set
+`DITERO_DISCOVERY=private` to limit exact-email lookup to people who already share
+a workspace. Private lookup reads the caller's co-member roster for each query,
+so its cost grows with that roster. An unknown value stops startup with the
+message `DITERO_DISCOVERY: invalid value`.
+
+Compose accepts this variable directly. Helm uses `app.discovery`. Restart after
+changing it. Email invitations can still be sent to addresses that lookup does
+not reveal. With open registration, anyone can test an address by trying to
+register it. Pair `private` discovery with `bootstrap` or `closed` registration.
+An invite creator holding the token can still try to register the invited
+address themselves.
+
+In a comment, type `@` followed by an email address to mention a current member
+or invite a nonmember. Private lookup does not distinguish an unknown address
+from an account outside the caller's workspaces.

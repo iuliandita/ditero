@@ -58,7 +58,7 @@ import { startAttachmentSweep } from "./attachments/sweep.ts";
 import { admittedAuthRequest, enforceRequestBodyLimit } from "./body-limit.ts";
 import { resolveClientRateKey, trustedProxyCIDRsFromEnv } from "./client-ip.ts";
 import { ctxFromAuthHeader } from "./ctx.ts";
-import { lookupUsers } from "./discovery.ts";
+import { lookupUsers, resolveDiscoveryMode } from "./discovery.ts";
 import { notifyGrantCapable } from "./e2e/grants.ts";
 import { e2eInviteRoutes } from "./e2e/invite-routes.ts";
 import { e2eRoutes } from "./e2e/routes.ts";
@@ -601,8 +601,14 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.get(
 		"/api/users/lookup",
 		guardedGet(async (request, session) => {
-			const email = new URL(request.url).searchParams.get("email") ?? "";
-			return await lookupUsers(email, session.user.id, db);
+			const params = new URL(request.url).searchParams;
+			return await lookupUsers(
+				params.get("email") ?? "",
+				session.user.id,
+				db,
+				process.env,
+				params.get("exact") === "true",
+			);
 		}),
 	)
 	// Notification channels. The config column never syncs, so the settings form
@@ -714,6 +720,7 @@ const app = staticDir
 	: routes;
 
 if (import.meta.main) {
+	resolveDiscoveryMode(process.env);
 	if (e2eEnabled()) await verifyAttachmentStorage(attachmentConfig);
 	const authContext = await auth.$context;
 	await verifyStoredJwks(

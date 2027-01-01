@@ -11,6 +11,7 @@ import {
 import { runMutation } from "@/lib/run-mutation";
 import { deriveConnections } from "../../../domain/connections.ts";
 import type { InviteMailStatus } from "../../../domain/invite.ts";
+import { isValidInviteEmail } from "../../../domain/invite-email.ts";
 import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { mutators } from "../../../zero/mutators.ts";
@@ -166,6 +167,7 @@ export function AssigneePicker({
 		if (!q || busy) return;
 		setBusy(true);
 		setError(null);
+		setResults(null);
 		try {
 			const res = await fetch(
 				`/api/users/lookup?email=${encodeURIComponent(q)}`,
@@ -173,12 +175,12 @@ export function AssigneePicker({
 			);
 			if (!res.ok) {
 				setError(m.assignee_lookup_failed_status({ status: res.status }));
-				setResults([]);
+				setResults(null);
 				return;
 			}
-			const found = (await res.json()) as LookupUser[];
-			setResults(found.filter((u) => !memberIds.has(u.id)));
+			setResults((await res.json()) as LookupUser[]);
 		} catch (e) {
+			setResults(null);
 			setError(mutationErrorMessage(e, m.assignee_lookup_failed));
 		} finally {
 			setBusy(false);
@@ -190,6 +192,14 @@ export function AssigneePicker({
 		if (await copyText(invitedLink)) setCopied(true);
 	}
 
+	const searchQuery = email.trim();
+	const inviteAddress = isValidInviteEmail(searchQuery) ? searchQuery : null;
+	const matches = searchQuery
+		? results?.filter(
+				(u) =>
+					memberIds.has(u.id) || inviteAddress || connectionIds.includes(u.id),
+			)
+		: undefined;
 	const assignedCount = assignedIds.size;
 	const assignedNameItems = [...assignedIds].map(
 		(id) => userMap.get(id)?.name ?? m.group_unknown_user(),
@@ -396,11 +406,15 @@ export function AssigneePicker({
 								<div className="flex items-center gap-1.5">
 									<Input
 										type="email"
+										disabled={busy}
 										placeholder={m.email_placeholder()}
 										aria-label={m.assignee_find_by_email_aria()}
 										data-testid="assignee-email"
 										value={email}
-										onChange={(e) => setEmail(e.target.value)}
+										onChange={(e) => {
+											setEmail(e.target.value);
+											setResults(null);
+										}}
 										onKeyDown={(e) => {
 											if (e.key === "Enter") void lookup();
 										}}
@@ -416,19 +430,45 @@ export function AssigneePicker({
 										<Search />
 									</Button>
 								</div>
-								{results?.length === 0 && (
-									<span className="px-1 text-xs text-muted-foreground">
-										{m.assignee_no_match()}
-									</span>
-								)}
-								{results?.map((u) => (
+								{results?.length === 0 &&
+									searchQuery &&
+									(inviteAddress ? (
+										<button
+											type="button"
+											data-testid="assignee-invite-email"
+											disabled={!canInvite}
+											onClick={() =>
+												requestInvite({
+													name: inviteAddress,
+													email: inviteAddress,
+												})
+											}
+											className="rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60"
+										>
+											{m.assignee_invite_email({ email: inviteAddress })}
+										</button>
+									) : (
+										<p className="text-xs text-muted-foreground">
+											{m.assignee_no_match()}
+										</p>
+									))}
+								{matches?.map((u) => (
 									<button
 										key={u.id}
 										type="button"
 										data-testid="assignee-option"
-										disabled={!canInvite}
+										disabled={memberIds.has(u.id) ? !canAssign : !canInvite}
+										aria-pressed={
+											memberIds.has(u.id) ? assignedIds.has(u.id) : undefined
+										}
 										onClick={() =>
-											requestInvite({ name: u.name, email: email.trim() })
+											memberIds.has(u.id)
+												? toggleMember(u.id)
+												: requestInvite(
+														inviteAddress
+															? { name: u.name, email: inviteAddress }
+															: { name: u.name, userId: u.id },
+													)
 										}
 										className="flex items-center gap-2 rounded-md px-1.5 py-1 text-start hover:bg-muted disabled:opacity-60 disabled:hover:bg-transparent"
 									>
@@ -441,12 +481,24 @@ export function AssigneePicker({
 											<bdi>{u.name}</bdi>
 										</span>
 										<span className="text-xs text-muted-foreground">
-											{canInvite
-												? m.assignee_row_invite()
-												: m.assignee_row_ask_admin()}
+											{memberIds.has(u.id)
+												? assignedIds.has(u.id) && (
+														<Check className="size-3.5" />
+													)
+												: canInvite
+													? m.assignee_row_invite()
+													: m.assignee_row_ask_admin()}
 										</span>
 									</button>
 								))}
+								{matches && results && matches.length < results.length && (
+									<p
+										data-testid="assignee-lookup-unavailable"
+										className="text-xs text-muted-foreground"
+									>
+										{m.assignee_lookup_unavailable()}
+									</p>
+								)}
 							</section>
 						)}
 					</div>

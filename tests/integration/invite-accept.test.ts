@@ -793,6 +793,16 @@ describe("createManagedAccount", () => {
 	});
 });
 
+test.each([
+	["email", " MEMBER@TEST.INVALID ", "member"],
+	["directory", " OUTSIDER@TEST.INVALID ", "outsider"],
+	["private", " MEMBER@TEST.INVALID ", "member"],
+] as const)("lookup normalizes email case in %s mode", async (mode, address, id) => {
+	expect(
+		await lookupUsers(address, "owner", db, { DITERO_DISCOVERY: mode }),
+	).toMatchObject([{ id }]);
+});
+
 describe("lookupUsers (email mode)", () => {
 	test("exact-email match returns id/name/image and NEVER the email", async () => {
 		const res = await lookupUsers("member@test.invalid", "owner", db, {});
@@ -822,9 +832,53 @@ describe("lookupUsers (directory mode)", () => {
 		expect(res.map((r) => r.id)).toContain("member");
 	});
 
+	test("an exact lookup does not fall back to directory prefixes", async () => {
+		const prefix = "member@test.inva";
+		await expect(
+			lookupUsers(prefix, "owner", db, directory),
+		).resolves.toMatchObject([{ id: "member" }]);
+		await expect(
+			lookupUsers(prefix, "owner", db, directory, true),
+		).resolves.toEqual([]);
+		await expect(
+			lookupUsers("member@test.invalid", "owner", db, directory, true),
+		).resolves.toMatchObject([{ id: "member" }]);
+	});
+
 	test("does NOT return a user who shares no workspace with the caller", async () => {
 		// outsider is only in `other`; owner is only in `shared` -> no overlap.
 		const res = await lookupUsers("outsi", "owner", db, directory);
 		expect(res.map((r) => r.id)).not.toContain("outsider");
+	});
+});
+
+describe("lookupUsers (private mode)", () => {
+	const privateMode = { DITERO_DISCOVERY: "private" };
+	test("stranger and missing lookups execute the same SQL", async () => {
+		const statements: { query: string; params: unknown[] }[] = [];
+		const logged = drizzle(pool, {
+			schema: tables,
+			logger: {
+				logQuery: (query, params) => statements.push({ query, params }),
+			},
+		});
+		await lookupUsers("outsider@test.invalid", "owner", logged, privateMode);
+		const strangerQueries = statements.splice(0);
+		await lookupUsers("ghost@test.invalid", "owner", logged, privateMode);
+		expect(strangerQueries).toHaveLength(1);
+		expect(statements).toEqual(strangerQueries);
+	});
+
+	test("returns exact co-members and hides strangers like missing accounts", async () => {
+		expect(
+			await lookupUsers("member@test.invalid", "owner", db, privateMode),
+		).toMatchObject([{ id: "member" }]);
+		expect(
+			await lookupUsers("outsider@test.invalid", "owner", db, privateMode),
+		).toEqual([]);
+		expect(
+			await lookupUsers("ghost@test.invalid", "owner", db, privateMode),
+		).toEqual([]);
+		expect(await lookupUsers("member", "owner", db, privateMode)).toEqual([]);
 	});
 });

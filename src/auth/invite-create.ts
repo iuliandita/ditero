@@ -2,10 +2,10 @@
 // HTTP (never synced, never stored client-side). Role-escalation is the crown-jewel
 // gate: a caller can only mint an invite for a role they are entitled to grant.
 import { eq } from "drizzle-orm";
-import { z } from "zod";
 import { db as defaultDb } from "../db/client.ts";
 import { invite, list, task, workspace } from "../db/schema.ts";
 import { canIssueInvite, newInviteToken } from "../domain/invite.ts";
+import { isValidInviteEmail } from "../domain/invite-email.ts";
 import { ROLES, type Role } from "../domain/role.ts";
 import {
 	ackBaseUrl,
@@ -155,7 +155,7 @@ export async function createInvite(
 	// Open link/code invites (email null) stay reusable unless a cap is given.
 	const email = input.email?.toLowerCase() ?? null;
 	// A targeted invite address must be a real, bounded email (RFC 5321 max 320).
-	if (email != null && !z.string().email().max(320).safeParse(email).success) {
+	if (email != null && !isValidInviteEmail(email)) {
 		throw new InviteCreateError(400, "invalid email");
 	}
 	if (
