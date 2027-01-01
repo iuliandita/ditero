@@ -322,6 +322,13 @@ clients retain their opaque host handles. Backup and rollback procedures are
 unchanged: no persisted format or database migration is introduced. Rollback
 removes the additional browser subject and avatar URL checks.
 
+Signing out also deletes the account's synced copy from that browser, as
+described in [the security guide](../security.md). The next sign-in loads it
+again from the server. Before restoring an older database backup, let clients
+finish syncing: edits that only the browser holds are not part of any server
+backup. A rollback of the web client needs no data change; earlier versions
+leave the copy in place at sign-out.
+
 ## Attachment accounting and grant retries
 
 Upgrade web and native server routes together after backing up the coordinated database, blobs
