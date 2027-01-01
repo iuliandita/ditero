@@ -16,6 +16,7 @@ type CryptoHarness = {
 	stream: typeof import("../../domain/e2e/stream.ts");
 	wdkCommitment: typeof import("../../domain/e2e/wdk-commitment.ts");
 	recoveryCode: typeof import("../../domain/e2e/recovery-code.ts");
+	text: typeof import("../../domain/e2e/text.ts");
 };
 
 declare global {
@@ -30,7 +31,7 @@ export function installCryptoVectorHarness(): void {
 	// is dropped by the bundler.
 	if (!import.meta.env.DEV && import.meta.env.MODE !== "test") return;
 	void (async () => {
-		const [hpke, kdf, envelope, stream, wdkCommitment, recoveryCode] =
+		const [hpke, kdf, envelope, stream, wdkCommitment, recoveryCode, text] =
 			await Promise.all([
 				import("../../domain/e2e/hpke.ts"),
 				import("../../domain/e2e/kdf.ts"),
@@ -38,6 +39,7 @@ export function installCryptoVectorHarness(): void {
 				import("../../domain/e2e/stream.ts"),
 				import("../../domain/e2e/wdk-commitment.ts"),
 				import("../../domain/e2e/recovery-code.ts"),
+				import("../../domain/e2e/text.ts"),
 			]);
 		// Assigned last and in one write: the spec waits on this property, so a
 		// partially populated handle would race rather than fail.
@@ -48,6 +50,7 @@ export function installCryptoVectorHarness(): void {
 			stream,
 			wdkCommitment,
 			recoveryCode,
+			text,
 		};
 	})();
 }
