@@ -277,6 +277,27 @@ describe("claiming", () => {
 		expect(plan).not.toContain("ANY_subquery");
 	});
 
+	test("a burst after an idle queue looks candidates up by primary key", async () => {
+		await db.execute(sql`insert into notification_outbox
+			(id, recipient_user_id, channel_kind, payload, idempotency_key, status)
+			select 'wk-idle-' || n, recipient_user_id, channel_kind, payload,
+				'wk-idle-' || n, 'sent'
+			from notification_outbox, generate_series(1, 5000) n
+			where id = ${await seedOutbox("wk-idle-seed")}`);
+		await db.execute(sql`update notification_outbox set status = 'sent'`);
+		await db.execute(sql`vacuum analyze notification_outbox`);
+		for (let i = 0; i < 20; i++) await seedOutbox(`wk-burst-${i}`);
+		const plan = (
+			await db.execute<{ "QUERY PLAN": string }>(
+				sql`explain (costs off) ${claimBatchSql(20, A)}`,
+			)
+		).rows
+			.map((row) => row["QUERY PLAN"])
+			.join("\n");
+		expect(plan).toContain("using notification_outbox_pkey");
+		expect(plan).not.toContain("notification_outbox_prune");
+	});
+
 	test("a claimed row is invisible to a second claimer while sending", async () => {
 		await seedOutbox("wk-c-solo");
 

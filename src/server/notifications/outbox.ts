@@ -6,6 +6,11 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as tables from "../../db/schema.ts";
+import { hasPrivateMutationId, isPrivateId } from "../../domain/private-id.ts";
+import {
+	standardOutboxIds,
+	standardOutboxScope,
+} from "./delivery-authority.ts";
 import { loadNativeTargets } from "./recipients.ts";
 
 type Database = NodePgDatabase<typeof tables>;
@@ -61,18 +66,28 @@ export async function enqueueOutboxBatch(
 	const outcomes = rows.map((): EnqueueOutcome => "duplicate");
 	const untargeted = (row: OutboxInsert) =>
 		row.channelKind === "nativepush" && !row.nativeRegistrationId;
+	const eligible = rows.map(
+		(row) =>
+			!isPrivateId(row.reminderStateId) && !hasPrivateMutationId(row.payload),
+	);
 	const targets = await loadNativeTargets(database, [
-		...new Set(rows.filter(untargeted).map((row) => row.recipientUserId)),
+		...new Set(
+			rows
+				.filter((row, i) => eligible[i] && untargeted(row))
+				.map((row) => row.recipientUserId),
+		),
 	]);
 	const inserts = rows.flatMap((row, source) =>
-		untargeted(row)
-			? (targets.get(row.recipientUserId) ?? []).map((target) => ({
-					...row,
-					source,
-					nativeRegistrationId: target,
-					idempotencyKey: `${row.idempotencyKey}:${target}`,
-				}))
-			: [{ ...row, source }],
+		!eligible[source]
+			? []
+			: untargeted(row)
+				? (targets.get(row.recipientUserId) ?? []).map((target) => ({
+						...row,
+						source,
+						nativeRegistrationId: target,
+						idempotencyKey: `${row.idempotencyKey}:${target}`,
+					}))
+				: [{ ...row, source }],
 	);
 	if (inserts.length === 0) return outcomes;
 	const input = inserts.map((row, ord) => ({
@@ -86,6 +101,14 @@ export async function enqueueOutboxBatch(
 		next_attempt_at: row.nextAttemptAt.toISOString(),
 		native_registration_id: row.nativeRegistrationId ?? null,
 	}));
+	// Key notices can be queued by a role that can read keys and workspaces.
+	// Look up task ancestry only when this batch carries task references.
+	const scope = input.some(
+		({ payload }) =>
+			payload !== null && typeof payload === "object" && "taskId" in payload,
+	)
+		? standardOutboxScope
+		: standardOutboxIds;
 	// `used` is the recipient's queue plus the new rows up to and including this
 	// one. A row that is already queued takes no further room.
 	const result = await database.execute<{
@@ -93,17 +116,19 @@ export async function enqueueOutboxBatch(
 		outcome: EnqueueOutcome;
 	}>(sql`
 		with input as materialized (
-			select * from jsonb_to_recordset(${JSON.stringify(input)}::jsonb) as i(
+			select o.* from jsonb_to_recordset(${JSON.stringify(input)}::jsonb) as o(
 				ord integer, id text, reminder_state_id text, recipient_user_id text,
 				channel_kind outbox_delivery_kind, payload jsonb, idempotency_key text,
 				next_attempt_at timestamptz, native_registration_id text
 			)
+			where ${scope}
 		),
 		cap as materialized (
 			select recipient_user_id, count(*)::int as queued
-			from notification_outbox
+			from notification_outbox o
 			where recipient_user_id in (select recipient_user_id from input)
 				and status in ('queued', 'sending')
+				and ${scope}
 			group by recipient_user_id
 		),
 		known as materialized (

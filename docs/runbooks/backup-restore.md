@@ -594,3 +594,13 @@ The migration can stop in two ways. Both leave the database unchanged:
 The Zero publication, client schema, and queued edit format are unchanged.
 Existing clients continue to sync ordinary edits. This release cannot create
 private workspaces. Keep migration 0102 in place during an app rollback.
+
+The server also excludes the reserved namespace from the public API, calendar,
+webhooks, JSON exports and attachment archives. Imports, invitations and legacy
+attachment transfers require standard workspaces. Follow the existing upgrade,
+backup, rollback and client procedures when deploying these server guards.
+
+After rollback from a release that supports private workspaces, update Ditero
+again to delete an account associated with a private workspace or replace an
+identity that holds its keys. Both operations return a conflict on this version
+and preserve the existing account and keys.

@@ -403,6 +403,7 @@
 	"e2e_last_holder_body": "Si eliminas tu cuenta, los archivos cifrados de {workspace} no podrán abrirse nunca más. Si alguien debe conservarlos, haz primero que otra persona sea Propietaria.",
 	"e2e_last_holder_ack": "Entiendo que estos archivos se perderán.",
 	"account_delete_confirm": "Eliminar mi cuenta para siempre",
+	"account_delete_private_workspace": "Tu cuenta tiene un espacio de trabajo privado creado con una versión más reciente. Actualiza Ditero para eliminar tu cuenta.",
 	"account_delete_failed": "No se pudo eliminar la cuenta.",
 	"account_delete_confirm_password": "Introduce tu contraseña actual para eliminar tu cuenta de forma permanente.",
 	"priority_none": "Sin prioridad",

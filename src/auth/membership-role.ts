@@ -3,9 +3,10 @@
 // the plain drizzle path where there is no Zero tx. The role ladder itself lives
 // in domain/role.ts -- this module must never be imported from the client, since
 // it pulls in drizzle and the db client.
-import { and, eq } from "drizzle-orm";
+import { and, eq, notLike } from "drizzle-orm";
 import type { db as defaultDb } from "../db/client.ts";
 import { membership } from "../db/schema.ts";
+import { isPrivateId, PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import type { Role } from "../domain/role.ts";
 
 // process.env-compatible shape accepted by the sharing endpoints' config helpers.
@@ -26,6 +27,7 @@ export async function roleInWorkspace(
 	userId: string,
 	workspaceId: string,
 ): Promise<Role | undefined> {
+	if (isPrivateId(workspaceId)) return undefined;
 	const rows = await database
 		.select({ role: membership.role })
 		.from(membership)
@@ -33,6 +35,7 @@ export async function roleInWorkspace(
 			and(
 				eq(membership.userId, userId),
 				eq(membership.workspaceId, workspaceId),
+				notLike(membership.id, PRIVATE_ID_PATTERN),
 			),
 		)
 		.limit(1);

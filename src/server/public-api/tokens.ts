@@ -5,6 +5,7 @@ import {
 	withLiveUserContext,
 	withUserContext,
 } from "../../db/user-context.ts";
+import { hasPrivateMutationId } from "../../domain/private-id.ts";
 import { PublicApiError, tokenCreateSchema } from "../../domain/public-api.ts";
 import { hashPAT } from "../../security/field-encryption.ts";
 
@@ -113,6 +114,7 @@ export async function withPersonalAccessToken<T>(
 		client: PoolClient,
 		candidateUserId: string,
 	) => Promise<void>,
+	contentReferences?: unknown,
 ): Promise<T> {
 	const unauthorized = () =>
 		new PublicApiError(
@@ -121,12 +123,13 @@ export async function withPersonalAccessToken<T>(
 			"A valid personal access token is required",
 		);
 	if (!token) throw unauthorized();
+	const tokenHash = hashPAT(token);
 	const client = await pool.connect();
 	try {
 		await client.query("begin");
 		await client.query(
 			"select set_config('statement_timeout', '5000', true), set_config('lock_timeout', '1000', true), set_config('ditero.pat_hash', $1, true)",
-			[hashPAT(token)],
+			[tokenHash],
 		);
 		const initial = await client.query<{
 			id: string;
@@ -135,25 +138,35 @@ export async function withPersonalAccessToken<T>(
 		}>(
 			`select id, user_id, access from personal_access_token
 			where token_hash = $1 and revoked_at is null and expires_at > statement_timestamp()`,
-			[hashPAT(token)],
+			[tokenHash],
 		);
 		const candidate = initial.rows[0];
 		if (!candidate) throw unauthorized();
-		if (access === "write" && candidate.access === "write")
+		const reservedContent =
+			contentReferences !== undefined &&
+			hasPrivateMutationId(contentReferences);
+		if (!reservedContent && access === "write" && candidate.access === "write")
 			await beforeActorLock?.(client, candidate.user_id);
 		// User-first order matches account deletion; recheck the token after locking.
 		const live = await client.query(
-			`select id from "user" where id = $1 and deleted_at is null for ${access === "write" ? "update" : "share"}`,
+			access === "write"
+				? 'select id from "user" where id = $1 and deleted_at is null for update'
+				: `select set_config('ditero.user_id', id, true) from "user"
+					where id = $1 and deleted_at is null for share`,
 			[candidate.user_id],
 		);
 		if (!live.rowCount) throw unauthorized();
-		await client.query("select set_config('ditero.user_id', $1, true)", [
-			candidate.user_id,
-		]);
+		if (access === "write")
+			await client.query("select set_config('ditero.user_id', $1, true)", [
+				candidate.user_id,
+			]);
 		const authenticated = await client.query<{ access: "read" | "write" }>(
-			`select access from personal_access_token
-			where id = $1 and token_hash = $2 and revoked_at is null and expires_at > statement_timestamp() for share`,
-			[candidate.id, hashPAT(token)],
+			`with authenticated as materialized (
+				select access from personal_access_token
+				where id = $1 and token_hash = $2 and revoked_at is null and expires_at > statement_timestamp() for share
+			)
+			select access, set_config('ditero.pat_hash', '', true) from authenticated`,
+			[candidate.id, tokenHash],
 		);
 		const row = authenticated.rows[0];
 		if (!row) throw unauthorized();
@@ -163,7 +176,8 @@ export async function withPersonalAccessToken<T>(
 				"insufficient-access",
 				"A write token is required",
 			);
-		await client.query("select set_config('ditero.pat_hash', '', true)");
+		if (reservedContent)
+			throw new PublicApiError(404, "not-found", "Resource not found");
 		const result = await run(client, {
 			userId: candidate.user_id,
 			tokenId: candidate.id,

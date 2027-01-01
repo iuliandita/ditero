@@ -391,6 +391,10 @@ history can retain stable author references; credentials, sessions, memberships,
 notification data, and E2E key material are removed. See
 [Attachment Storage](runbooks/attachment-storage.md).
 
+Deleting an account associated with a private workspace requires a version of
+Ditero that supports private workspaces. Identity replacement also requires a
+supporting version when the identity holds keys to a private workspace.
+
 Because the server cannot inspect plaintext, it cannot scan attachments for malware. Passive
 raster previews are decoded and re-encoded in the client; SVG and HTML are never rendered inline.
 No external human cryptographer has reviewed this implementation. Independent review remains a

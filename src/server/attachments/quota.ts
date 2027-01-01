@@ -1,10 +1,12 @@
 import type { PoolClient } from "pg";
 import { attachmentSweepConfig } from "../../config/attachment-sweep.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	mayDeleteAttachment,
 	quotaWouldExceed,
 } from "../../domain/attachment.ts";
 import type { RetainedAttachmentQuota } from "../../domain/attachment-quota.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { type Role, WRITE_ROLES } from "../../domain/role.ts";
 
 export type AttachmentParentKind = "task" | "comment" | "list";
@@ -32,14 +34,14 @@ async function findAttachmentParent(
 		task_id: string | null;
 	}>(
 		context.parentKind === "list"
-			? "select id as list_id, null as task_id from list where id = $1 and workspace_id = $2"
+			? `select id as list_id, null as task_id from list where id = $1 and workspace_id = $2 and ${standardIds("id", "workspace_id", "folder_id")}`
 			: context.parentKind === "task"
 				? `select l.id as list_id, t.id as task_id from task t join list l on l.id = t.list_id
-				   where t.id = $1 and l.workspace_id = $2`
+				   where t.id = $1 and l.workspace_id = $2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`
 				: `select l.id as list_id, t.id as task_id from comment c
 				   join task t on t.id = c.task_id
 				   join list l on l.id = t.list_id
-				   where c.id = $1 and l.workspace_id = $2`,
+				   where c.id = $1 and l.workspace_id = $2 and ${standardIds("c.id", "t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 		[context.parentId, context.workspaceId],
 	);
 	return discovered.rows[0];
@@ -105,6 +107,7 @@ export async function validateAttachmentWrite(
 	context: AttachmentContext,
 	options: { lockWorkspace?: boolean; lockContext?: boolean } = {},
 ): Promise<AttachmentAccessFailure | null> {
+	if (isPrivateId(context.parentId)) return "parent-mismatch";
 	const lockContext = options.lockContext || options.lockWorkspace;
 	const workspaceLock = options.lockWorkspace
 		? " for update"
@@ -112,8 +115,8 @@ export async function validateAttachmentWrite(
 			? " for key share"
 			: "";
 	const workspace = await client.query<{ rotation_required: boolean }>(
-		`select rotation_required from workspace where id = $1 and exists (
-		 select 1 from membership where workspace_id = $1 and user_id = $2
+		`select rotation_required from workspace where id = $1 and ${standardIds("id")} and exists (
+		 select 1 from membership where workspace_id = $1 and user_id = $2 and ${standardIds("id")}
 		)${workspaceLock}`,
 		[context.workspaceId, userId],
 	);
@@ -156,7 +159,7 @@ export async function hasAttachmentWriteRole(
 	workspaceId: string,
 ): Promise<boolean> {
 	const membership = await client.query<{ role: Role }>(
-		"select role from membership where workspace_id = $1 and user_id = $2",
+		`select role from membership where workspace_id = $1 and user_id = $2 and ${standardIds("id", "workspace_id")}`,
 		[workspaceId, userId],
 	);
 	const role = membership.rows[0]?.role;
@@ -178,7 +181,7 @@ export async function attachmentDeleteFailure(
 		  and uk.retired_at is null and uk.state = 'ready'
 		 where mk.workspace_id = m.workspace_id and mk.key_version = $3
 		 ) as recoverable
-		 from membership m where m.workspace_id = $1 and m.user_id = $2
+		 from membership m where m.workspace_id = $1 and m.user_id = $2 and ${standardIds("m.id", "m.workspace_id")}
 		 for share of m`,
 		[context.workspaceId, userId, context.keyVersion],
 	);
@@ -215,7 +218,7 @@ export async function attachmentQuotaFailure(
 		return null;
 	const retained = await client.query<{ bytes: string; latest: Date | null }>(
 		`select coalesce(sum(coalesce(observed_bytes, declared_bytes) + coalesce(thumbnail_observed_bytes, thumbnail_declared_bytes, 0)), 0)::text as bytes,
-   max(deleted_at) as latest from attachment where workspace_id=$1 and state='deleting'`,
+   max(deleted_at) as latest from attachment where workspace_id=$1 and state='deleting' and ${standardIds("id", "parent_id", "workspace_id")}`,
 		[workspaceId],
 	);
 	const row = retained.rows[0];
@@ -251,7 +254,7 @@ export async function attachmentQuotaWouldExceed(
 		 coalesce(sum(declared_bytes + coalesce(thumbnail_declared_bytes, 0)) filter
 		   (where state = any($2::attachment_state[])
          or (state = 'aborted' and left(id, 10) = 'migration_')), 0)::text as reserved
-		 from attachment where workspace_id = $1`,
+		 from attachment where workspace_id = $1 and ${standardIds("id", "parent_id", "workspace_id")}`,
 		[workspaceId, ["reserved", "uploading"]],
 	);
 	const row = usage.rows[0];

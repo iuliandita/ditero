@@ -2,8 +2,11 @@ import { type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PoolClient, QueryResultRow } from "pg";
 import * as tables from "../db/schema.ts";
+import { invite } from "../db/schema.ts";
+import { standardIds } from "../db/standard-ids.ts";
 import { UserContextError } from "../db/user-context.ts";
 import { canIssueInvite } from "../domain/invite.ts";
+import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import {
 	type TaskActivationClient,
 	type TaskActivationLookup,
@@ -22,6 +25,11 @@ export type InviteQuery = (
 	values: unknown[],
 ) => Promise<Row[]>;
 type Evidence = { rows: number; bytes: number };
+
+// A token can address an invite without supplying any of its content IDs.
+export const standardInvite = sql`(${invite.id} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${invite.workspaceId} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${invite.attachTaskId} like ${PRIVATE_ID_PATTERN}) is not true`;
 
 async function requireInviteCreator(
 	query: InviteQuery,
@@ -167,7 +175,7 @@ async function taskSeat(
 		 w.owner_id as workspace_owner_id
 		 from task t join list l on l.id = t.list_id
 		 join workspace w on w.id = l.workspace_id and w.kind = 'shared'
-		 where t.id = $1`,
+		 where t.id = $1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 		[taskId],
 	);
 	if (rows.length === 0) return null;
@@ -621,7 +629,7 @@ export async function committedInviteAssignment(
 		 left join task_assignee a on a.task_id = t.id and a.user_id = $2
 		 left join task_notification_activation g on g.task_id = t.id
 		 left join task_notification_recipient r on r.task_id = t.id and r.user_id = $2
-		 where t.id = $1`,
+		 where t.id = $1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 		[taskId, userId],
 	);
 	if (rows.length !== 1) return false;

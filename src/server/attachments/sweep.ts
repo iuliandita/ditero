@@ -6,6 +6,7 @@ import {
 	DEFAULT_ATTACHMENT_SWEEP_BATCH_SIZE,
 	MAX_ATTACHMENT_SWEEP_BATCH_SIZE,
 } from "../../config/attachment-sweep.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import { withLeaderLock } from "../notifications/scheduler.ts";
 import { type BlobStore, storageErrorCode } from "../storage/blob-store.ts";
 import { ATTACHMENT_PARENT_EXISTS_SQL, type AttachmentState } from "./state.ts";
@@ -105,7 +106,7 @@ async function lockedRow(
 	}>(
 		`select id, state, storage_key, thumbnail_storage_key,
 		 reservation_expires_at, deleted_at
-		 from attachment where id = $1 for update`,
+		 from attachment where id = $1 and ${standardIds("id", "workspace_id", "parent_id")} for update`,
 		[id],
 	);
 	return result.rows[0] ? toSweepRow(result.rows[0]) : null;
@@ -116,7 +117,7 @@ async function deleteBlobs(store: BlobStore, row: SweepRow): Promise<void> {
 	if (row.thumbnailStorageKey) await store.delete(row.thumbnailStorageKey);
 }
 
-const EMPTY_DELETED_PERSONAL_WORKSPACE = `w.kind = 'personal'
+const EMPTY_DELETED_PERSONAL_WORKSPACE = `w.kind = 'personal' and ${standardIds("w.id")}
 	and exists (select 1 from "user" u where u.id = w.owner_id and u.deleted_at is not null)
 	and not exists (select 1 from attachment a where a.workspace_id = w.id)
 	and not exists (select 1 from membership m where m.workspace_id = w.id)`;
@@ -158,7 +159,7 @@ export async function attachmentSweep(
 	}
 	const candidates = await (lockClient ?? pool).query<{ id: string }>(
 		`select id from attachment a
-		 where (gc_retry_at is null or gc_retry_at <= $2) and ((state = any($1::attachment_state[])
+		 where ${standardIds("a.id", "a.workspace_id", "a.parent_id")} and (gc_retry_at is null or gc_retry_at <= $2) and ((state = any($1::attachment_state[])
 		        and reservation_expires_at <= $2)
 		    or (state = 'deleting' and deleted_at <= $3)
 		    or (state = 'committed' and not (${ATTACHMENT_PARENT_EXISTS_SQL})))
@@ -224,7 +225,7 @@ export async function attachmentSweep(
 	} finally {
 		const deferred = await (lockClient ?? pool)
 			.query<{ count: number }>(
-				"select count(*)::int as count from attachment where gc_retry_at > $1",
+				`select count(*)::int as count from attachment where gc_retry_at > $1 and ${standardIds("id", "workspace_id", "parent_id")}`,
 				[now],
 			)
 			.catch((error: unknown) => {

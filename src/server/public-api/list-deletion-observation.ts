@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import { listStateToken, visibleListSnapshot } from "./list-observation.ts";
 import type { ApiActor } from "./tokens.ts";
@@ -48,7 +49,7 @@ export async function observeDeletionTasks(client: PoolClient, listId: string) {
  'created_at',to_char(t.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
  'completed_at',to_char(t.completed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
  'recurrence_anchor_at',to_char(t.recurrence_anchor_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) as row
- from task t where t.list_id=$1 order by t.id collate "C"`,
+ from task t where t.list_id=$1 and ${standardIds("t.id", "t.list_id", "t.parent_id")} order by t.id collate "C"`,
 		[listId],
 	);
 	check();

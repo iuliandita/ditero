@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	digestImportExpectedRelationships,
 	type ImportRelationshipEvidence,
@@ -126,7 +127,7 @@ async function taskAndGuard(client: PoolClient, taskId: string) {
 		await client.query<TaskRow>(
 			`select t.id,t.list_id,t.parent_id,t.fallback_user_id,t.due_at,t.title,
 			l.workspace_id,l.owner_id,l.title as list_title
-			from task t join list l on l.id=t.list_id where t.id=$1`,
+			from task t join list l on l.id=t.list_id where t.id=$1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 			[taskId],
 		)
 	).rows[0];
@@ -135,7 +136,7 @@ async function taskAndGuard(client: PoolClient, taskId: string) {
 		await client.query<{ role: Role }>(
 			`select m.role from membership m join "user" u on u.id=m.user_id
 			where m.workspace_id=$1 and m.user_id=current_setting('ditero.user_id',true)
-			and u.deleted_at is null`,
+			and u.deleted_at is null and ${standardIds("m.id")}`,
 			[task.workspace_id],
 		)
 	).rows[0]?.role;

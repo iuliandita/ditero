@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import { taskStateToken, visibleTaskSnapshot } from "./task-observation.ts";
 import type { ApiActor } from "./tokens.ts";
@@ -15,6 +16,49 @@ export function canonicalChildRow(row: Record<string, unknown>): string {
 }
 const unavailable = () =>
 	new PublicApiError(503, "temporarily-unavailable", "Try again shortly");
+
+// Native deletion bypasses the observation for cascades and attachment retirement.
+export async function assertStandardDeletionScope(
+	client: PoolClient,
+	kind: "task" | "list",
+	id: string,
+) {
+	const taskScope = kind === "task" ? "id=$1 or parent_id=$1" : "list_id=$1";
+	const listParent =
+		kind === "list" ? "or (parent_kind='list' and parent_id=$1)" : "";
+	const listDependents =
+		kind === "list"
+			? `union all select 1 from calendar_feed where list_id=$1 and not (${standardIds("workspace_id")})
+			union all select 1 from inbound_webhook where list_id=$1 and not (${standardIds("workspace_id")})`
+			: "";
+	const hidden = await client.query(
+		`with tasks as (select id,list_id,parent_id from task where ${taskScope})
+		select 1 from (
+			select 1 from tasks t join list l on l.id=t.list_id
+				where not (${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")})
+			union all select 1 from comment where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from task_assignee where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from task_label e join label l on l.id=e.label_id
+				where e.task_id in (select id from tasks) and not (${standardIds("e.id", "e.label_id", "l.workspace_id")})
+			union all select 1 from habit_log where habit_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from task_completion_event where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from imported_completion_event where task_id in (select id from tasks) and not (${standardIds("id", "source_row_id")})
+			union all select 1 from reminder_state where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from invite where attach_task_id in (select id from tasks) and not (${standardIds("id", "workspace_id")})
+			union all select 1 from focus_session where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from karma_event where task_id in (select id from tasks) and not (${standardIds("id")})
+			union all select 1 from task_notification_activation where task_id in (select id from tasks) and not (${standardIds("owning_source_id", "owning_job_id", "expected_relationships#>>'{evidence,workspaceId}'")})
+			union all select 1 from attachment where not (${standardIds("id", "workspace_id", "parent_id")})
+				and ((parent_kind='task' and parent_id in (select id from tasks))
+					or (parent_kind='comment' and parent_id in (select id from comment where task_id in (select id from tasks)))
+					${listParent})
+			${listDependents}
+		) dependents limit 1`,
+		[id],
+	);
+	if (hidden.rowCount)
+		throw new PublicApiError(404, "not-found", "Resource not found");
+}
 
 export async function observeDeletionChildren(
 	client: PoolClient,
@@ -40,7 +84,9 @@ export async function observeDeletionChildren(
  'created_at',to_char(t.created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
  'completed_at',to_char(t.completed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
  'recurrence_anchor_at',to_char(t.recurrence_anchor_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"')) as row
- from task t where t.parent_id=$1 order by t.id collate "C"`,
+ from task t join list l on l.id=t.list_id
+ where t.parent_id=$1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}
+ order by t.id collate "C"`,
 		[taskId],
 	);
 	let count = 0;

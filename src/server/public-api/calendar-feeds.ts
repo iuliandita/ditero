@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	UserContextError,
 	withLiveUserContext,
@@ -37,15 +38,15 @@ async function lockScope(
 	workspaceId: string,
 ) {
 	const workspace = await client.query(
-		"select id from workspace where id=$1 for share",
+		`select id from workspace where id=$1 and ${standardIds("id")} for share`,
 		[workspaceId],
 	);
 	const membership = await client.query(
-		"select id from membership where user_id=$1 and workspace_id=$2 for share",
+		`select id from membership where user_id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 		[userId, workspaceId],
 	);
 	const list = await client.query(
-		"select id from list where id=$1 and workspace_id=$2 for share",
+		`select id from list where id=$1 and workspace_id=$2 and ${standardIds("id", "workspace_id", "folder_id")} for share`,
 		[listId, workspaceId],
 	);
 	if (
@@ -74,14 +75,14 @@ export async function createCalendarFeed(
 		if (live.rowCount !== 1) throw new UserContextError();
 		const spendProof = await authorize?.(client);
 		const list = await client.query<{ workspaceId: string }>(
-			`select l.workspace_id as "workspaceId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2`,
+			`select l.workspace_id as "workspaceId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id", "m.id")}`,
 			[parsed.listId, userId],
 		);
 		if (list.rowCount !== 1) throw unavailable();
 		const workspaceId = list.rows[0].workspaceId;
 		await lockScope(client, userId, parsed.listId, workspaceId);
 		const count = await client.query<{ count: number }>(
-			"select count(*)::integer count from calendar_feed where user_id=$1 and revoked_at is null and expires_at>statement_timestamp()",
+			`select count(*)::integer count from calendar_feed where user_id=$1 and ${standardIds("list_id", "workspace_id")} and revoked_at is null and expires_at>statement_timestamp()`,
 			[userId],
 		);
 		if (count.rows[0].count >= CALENDAR_FEED_ACTIVE_LIMIT)
@@ -115,7 +116,7 @@ export async function listCalendarFeeds(pool: Pool, userId: string) {
 		async (client) =>
 			(
 				await client.query<FeedMetadata>(
-					`select ${fields} from calendar_feed where user_id=$1 order by (revoked_at is null and expires_at>statement_timestamp()) desc,created_at desc,id limit 100`,
+					`select ${fields} from calendar_feed where user_id=$1 and ${standardIds("list_id", "workspace_id")} order by (revoked_at is null and expires_at>statement_timestamp()) desc,created_at desc,id limit 100`,
 					[userId],
 				)
 			).rows,
@@ -131,7 +132,7 @@ export async function revokeCalendarFeed(
 			"select set_config('statement_timeout','5000',true),set_config('lock_timeout','1000',true)",
 		);
 		const row = await client.query(
-			"update calendar_feed set revoked_at=coalesce(revoked_at,statement_timestamp()) where id=$1 and user_id=$2 returning id",
+			`update calendar_feed set revoked_at=coalesce(revoked_at,statement_timestamp()) where id=$1 and user_id=$2 and ${standardIds("list_id", "workspace_id")} returning id`,
 			[id, userId],
 		);
 		if (row.rowCount !== 1) throw unavailable();
@@ -147,13 +148,14 @@ export async function downloadCalendarFeed(pool: Pool, secret: string) {
 			"select set_config('statement_timeout','5000',true),set_config('lock_timeout','1000',true),set_config('ditero.calendar_feed_hash',$1,true)",
 			[hashSecret(secret)],
 		);
+		// Check the stored scope before a feed secret can trigger an account lock.
 		const initial = await client.query<{
 			id: string;
 			userId: string;
 			listId: string;
 			workspaceId: string;
 		}>(
-			`select id,user_id as "userId",list_id as "listId",workspace_id as "workspaceId" from calendar_feed where secret_hash=$1 and revoked_at is null and expires_at>statement_timestamp()`,
+			`select id,user_id as "userId",list_id as "listId",workspace_id as "workspaceId" from calendar_feed where secret_hash=$1 and ${standardIds("list_id", "workspace_id")} and revoked_at is null and expires_at>statement_timestamp()`,
 			[hashSecret(secret)],
 		);
 		const feed = initial.rows[0];

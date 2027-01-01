@@ -4,6 +4,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
 import { maxQueuedPerUser } from "../../config/worker.ts";
 import type * as tables from "../../db/schema.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import type { Transaction } from "../notifications/join-transaction.ts";
 import { enqueueOutboxBatch } from "../notifications/outbox.ts";
 import {
@@ -70,11 +71,12 @@ export async function myWorkspaceKeys(
 		        (select r.id from key_grant_request r
 		         where r.membership_id = mk.membership_id
 		           and r.requested_version = mk.key_version
+		           and ${standardIds("r.id", "r.workspace_id")}
 		         order by r.requested_at desc, r.id desc limit 1) as request_id
 		 from membership_key mk
 		 join workspace_key wk
 		   on wk.workspace_id = mk.workspace_id and wk.version = mk.key_version
-		 where mk.user_id = $1
+		 where mk.user_id = $1 and ${standardIds("mk.id", "mk.workspace_id", "mk.membership_id")}
 		 order by mk.workspace_id, mk.key_version`,
 		[userId],
 	);
@@ -125,7 +127,7 @@ export async function pendingGrants(
 		 left join user_key uk
 		   on uk.user_id = r.user_id and uk.retired_at is null
 		  and uk.state = 'ready'
-		 where r.state = 'key_pending'
+		 where r.state = 'key_pending' and ${standardIds("r.id", "r.workspace_id", "r.membership_id", "gm.id")}
 		 order by r.requested_at, r.id`,
 		[granterId],
 	);
@@ -160,8 +162,8 @@ export async function requestWorkspaceKey(
 	state: "pending" | "ready";
 } | null> {
 	const workspace = await client.query(
-		`select id from workspace where id = $1 and exists (
-		 select 1 from membership where workspace_id = $1 and user_id = $2
+		`select id from workspace where id = $1 and ${standardIds("id")} and exists (
+		 select 1 from membership where workspace_id = $1 and user_id = $2 and ${standardIds("id")}
 		) for key share`,
 		[workspaceId, userId],
 	);
@@ -194,7 +196,7 @@ export async function requestWorkspaceKey(
 		 join workspace_key wk
 		   on wk.workspace_id = r.workspace_id
 		  and wk.version = r.requested_version and wk.active
-		 where r.user_id = $1 and r.workspace_id = $2
+		 where r.user_id = $1 and ${standardIds("r.id", "r.workspace_id", "r.membership_id")} and r.workspace_id = $2
 		   and r.state in ('key_pending', 'ready')
 		 order by r.requested_at desc, r.id desc limit 1`,
 		[userId, workspaceId],
@@ -249,7 +251,7 @@ export async function myGrants(
 		          ) h
 		        ), '[]'::jsonb) as holders
 		 from key_grant_request r
-		 where r.user_id = $1
+		 where r.user_id = $1 and ${standardIds("r.id", "r.workspace_id", "r.membership_id")}
 		 order by r.requested_at, r.id`,
 		[userId],
 	);
@@ -323,7 +325,7 @@ export async function submitGrant(
 		 from key_grant_request r
 		 join membership gm
 		   on gm.workspace_id = r.workspace_id and gm.user_id = $2
-		 where r.id = $1 and r.state in ('key_pending', 'ready')`,
+		 where r.id = $1 and r.state in ('key_pending', 'ready') and ${standardIds("r.id", "r.workspace_id", "r.membership_id", "gm.id")}`,
 		[input.requestId, granterId],
 	);
 	const request = found.rows[0];
@@ -465,7 +467,7 @@ export async function markGrantFailed(
 	}>(
 		`update key_grant_request
 		 set state = 'failed', failure_reason = $3
-		 where id = $1 and user_id = $2 and state in ('key_pending', 'ready')
+		 where id = $1 and user_id = $2 and state in ('key_pending', 'ready') and ${standardIds("id", "workspace_id", "membership_id")}
 		 returning membership_id, workspace_id, requested_version`,
 		[requestId, recipientId, reason],
 	);
@@ -527,6 +529,7 @@ export async function notifyGrantCapable(
 		 and uk.state = 'ready'
 		where r.id = ${requestId} and r.user_id = ${requesterId}
 		  and r.state = 'key_pending'
+		  and ${sql.raw(standardIds("r.id", "r.workspace_id", "r.membership_id", "m.id"))}
 		  -- Unreachable today and kept anyway: a request only exists because the
 		  -- member held no wrap for that version, and it leaves key_pending the
 		  -- moment they get one. It stops being unreachable as soon as a second
@@ -596,6 +599,11 @@ export async function queueGrantNotice(
 	requestId: string,
 	requesterId: string,
 ): Promise<void> {
+	const request = await tx.execute(sql`
+		select r.id from key_grant_request r
+		where r.id = ${requestId} and r.user_id = ${requesterId}
+		  and ${sql.raw(standardIds("r.id", "r.workspace_id", "r.membership_id"))}`);
+	if (!request.rows.length) return;
 	await tx.execute(sql`
 		insert into key_grant_notice (request_id, requester_id)
 		values (${requestId}, ${requesterId}) on conflict do nothing`);
@@ -619,29 +627,46 @@ const NOTICE_BATCH = 100;
 
 /**
  * Queues notices whose first attempt failed. Every replica may run it: a row
- * being handled elsewhere is skipped. A row that fails, or whose recipient is
- * locked, is put off for a minute, so it cannot hold up the others.
+ * being handled elsewhere is skipped. A row that fails is put off for a
+ * minute, so it cannot hold up the others.
  */
 export async function retryGrantNotices(
 	database: NodePgDatabase<typeof tables>,
 ): Promise<number> {
-	const { rows: due } = await database.execute<{ request_id: string }>(sql`
-		select request_id from key_grant_notice
-		where next_attempt_at <= now()
-		order by next_attempt_at, request_id limit ${NOTICE_BATCH}`);
+	const { rows: due } = await database.transaction((tx) =>
+		tx.execute<{ request_id: string; requester_id: string }>(sql`
+			select n.request_id, n.requester_id from key_grant_notice n
+			-- Set row security for this notice before reading its request.
+			cross join lateral (
+				select n.request_id, set_config('ditero.user_id', n.requester_id, true) as requester_id
+				offset 0
+			) ctx
+			cross join lateral (
+				select 1 from key_grant_request r
+				join membership m on m.id=r.membership_id and m.user_id=r.user_id and m.workspace_id=r.workspace_id
+				join workspace w on w.id=m.workspace_id
+				where r.id=ctx.request_id and r.user_id=ctx.requester_id
+					and ${sql.raw(standardIds("r.id", "m.id", "w.id"))}
+				offset 0
+			) visible
+			where n.next_attempt_at <= now() and ${sql.raw(standardIds("n.request_id"))}
+			order by n.next_attempt_at, n.request_id limit ${NOTICE_BATCH}`),
+	);
 	let queued = 0;
-	for (const { request_id: requestId } of due) {
+	for (const { request_id: requestId, requester_id: requesterId } of due) {
 		try {
 			queued += await database.transaction(async (tx) => {
-				const { rows } = await tx.execute<{ requester_id: string }>(sql`
-					select requester_id from key_grant_notice
-					where request_id = ${requestId} for update skip locked`);
-				if (!rows[0]) return 0;
-				const count = await notifyGrantCapable(
-					tx,
-					requestId,
-					rows[0].requester_id,
+				// The notice carries the requester whose RLS context can read the grant.
+				await tx.execute(
+					sql`select set_config('ditero.user_id', ${requesterId}, true)`,
 				);
+				const { rows } = await tx.execute(sql`
+					select n.request_id from key_grant_notice n join key_grant_request r on r.id=n.request_id
+					where n.request_id = ${requestId} and n.requester_id = ${requesterId}
+					  and ${sql.raw(standardIds("r.id", "r.workspace_id", "r.membership_id"))}
+					for update of n skip locked`);
+				if (!rows[0]) return 0;
+				const count = await notifyGrantCapable(tx, requestId, requesterId);
 				await tx.execute(
 					sql`delete from key_grant_notice where request_id = ${requestId}`,
 				);

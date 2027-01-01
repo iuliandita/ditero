@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	blockV4TasksWithFailedAssignments,
 	type ImportApplyCandidate,
@@ -17,6 +18,7 @@ import type {
 	PortableJson,
 	PortableRows,
 } from "../../domain/portability/v1.ts";
+import { hasPrivateMutationId, isPrivateId } from "../../domain/private-id.ts";
 import {
 	freezeV4Activation,
 	type V4Authority,
@@ -135,7 +137,7 @@ export async function freezeImportTargets(
 	}
 	function targetWorkspace(item: ImportApplyCandidate): string {
 		const id = mappings.workspaces[sourceWorkspace(item)];
-		if (!id) throw new ImportPlanError("invalid-mappings");
+		if (!id || isPrivateId(id)) throw new ImportPlanError("invalid-mappings");
 		return id;
 	}
 	const assigneeProofs = new Map<
@@ -165,7 +167,7 @@ export async function freezeImportTargets(
 						user_id: string;
 						workspace_id: string;
 					}>(
-						`select m.id, m.user_id, m.workspace_id from membership m where exists (select 1 from jsonb_to_recordset($1::jsonb) as p("user" text, workspace text) where m.user_id = p."user" and m.workspace_id = p.workspace) order by m.id collate "C" for share of m`,
+						`select m.id, m.user_id, m.workspace_id from membership m where exists (select 1 from jsonb_to_recordset($1::jsonb) as p("user" text, workspace text) where m.user_id = p."user" and m.workspace_id = p.workspace) and ${standardIds("m.id", "m.workspace_id")} order by m.id collate "C" for share of m`,
 						[JSON.stringify(pairs)],
 					);
 		const byPair = new Map(
@@ -215,7 +217,11 @@ export async function freezeImportTargets(
 			`select source_key, collection, source_row_id, target_id, target_workspace_id, content_digest, last_target_digest, version from import_source_map where owner_user_id = $1 and source_id = $2 and source_key = any($3::text[]) order by source_key collate "C" for share`,
 			[ownerId, sourceId, keys.slice(offset, offset + 256)],
 		);
-		for (const map of result.rows) maps.set(map.source_key, map);
+		for (const map of result.rows) {
+			if (hasPrivateMutationId(map))
+				throw new ImportPlanError("invalid-mappings");
+			maps.set(map.source_key, map);
+		}
 	}
 	const targets = new Map<
 		ImportTargetCollection,
@@ -296,7 +302,7 @@ export async function freezeImportTargets(
 		}
 		if (currentTaskIds.length) {
 			const probe = await client.query<{ count: string; bytes: string }>(
-				`select count(*)::text as count, coalesce(sum(octet_length(id) + octet_length(user_id)), 0)::text as bytes from task_assignee where task_id = any($1::text[])`,
+				`select count(*)::text as count, coalesce(sum(octet_length(id) + octet_length(user_id)), 0)::text as bytes from task_assignee where task_id = any($1::text[]) and ${standardIds("id", "task_id")}`,
 				[currentTaskIds],
 			);
 			if (
@@ -305,8 +311,20 @@ export async function freezeImportTargets(
 			)
 				throw new ImportFreezeLimitError();
 		}
+		const scope =
+			collection === "tasks"
+				? `${standardIds("r.id", "r.list_id", "r.parent_id")} and not exists (
+					select 1 from list l where l.id = r.list_id and not (${standardIds("l.workspace_id", "l.folder_id")})
+				)`
+				: collection === "lists"
+					? standardIds("r.id", "r.workspace_id", "r.folder_id")
+					: collection === "folders" || collection === "labels"
+						? standardIds("r.id", "r.workspace_id")
+						: collection === "taskLabels"
+							? standardIds("r.id", "r.task_id", "r.label_id")
+							: standardIds("r.id", "r.task_id");
 		const found = await client.query<{ id: string }>(
-			`select r.id from "${table}" r where ${predicate} order by r.id collate "C" for share`,
+			`select r.id from "${table}" r where (${predicate}) and ${scope} order by r.id collate "C" for share`,
 			parameters,
 		);
 		const rows = new Map<string, Record<string, unknown>>();

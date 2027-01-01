@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskRelationshipSnapshot,
@@ -49,10 +50,10 @@ export async function visibleTaskRelationships(
 		// One statement snapshot covers scope and both complete sets; pages never truncate evidence.
 		await client.query(
 			`declare api_task_relationships no scroll cursor for
-   with seat as (select t.id,t.list_id,l.workspace_id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2)
+   with seat as (select t.id,t.list_id,l.workspace_id from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id where t.id=$1 and m.user_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")})
     , pairs as (select 'scope' as kind,s.id,s.list_id,s.workspace_id from seat s
-   union all select 'assignee',a.user_id,null,null from task_assignee a join seat s on s.id=a.task_id
-   union all select 'label',a.label_id,null,null from task_label a join seat s on s.id=a.task_id
+   union all select 'assignee',a.user_id,null,null from task_assignee a join seat s on s.id=a.task_id where ${standardIds("a.id")}
+   union all select 'label',a.label_id,null,null from task_label a join seat s on s.id=a.task_id join label b on b.id=a.label_id where ${standardIds("a.id", "a.label_id", "b.workspace_id")}
    ) select * from pairs order by kind collate "C",id collate "C"`,
 			[taskId, userId],
 		);

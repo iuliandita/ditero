@@ -15,6 +15,7 @@ import {
 	lockInviteMembership,
 	lockInviteTask,
 	reconcileInviteAssignment,
+	standardInvite,
 } from "./invite-task-activation.ts";
 
 export type AcceptFailure =
@@ -59,7 +60,7 @@ export async function acceptInvite(
 		const [inv] = await tx
 			.select()
 			.from(invite)
-			.where(eq(invite.token, token))
+			.where(and(eq(invite.token, token), standardInvite))
 			.limit(1);
 		if (!inv) throw new InviteAcceptError("not_found", "invite not found");
 		const attachedAssign =
@@ -112,7 +113,7 @@ export async function acceptInvite(
 		const [current] = await tx
 			.select()
 			.from(invite)
-			.where(eq(invite.token, token))
+			.where(and(eq(invite.token, token), standardInvite))
 			.for("update");
 		if (!current) throw new InviteAcceptError("not_found", "invite not found");
 		if (
@@ -274,7 +275,13 @@ export async function previewInvite(
 		})
 		.from(invite)
 		.innerJoin(workspace, eq(invite.workspaceId, workspace.id))
-		.where(and(eq(invite.token, token), eq(workspace.kind, "shared")))
+		.where(
+			and(
+				eq(invite.token, token),
+				eq(workspace.kind, "shared"),
+				standardInvite,
+			),
+		)
 		.limit(1);
 	if (!row || !canRedeem(domainRow(row), now)) return { valid: false };
 	return {

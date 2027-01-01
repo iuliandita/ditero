@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiListUpdate,
@@ -15,6 +16,7 @@ import {
 	lockZeroContainerWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { listStateToken, visibleListSnapshot } from "./list-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
 
@@ -87,6 +89,7 @@ export function updateApiList(
 				[actor.userId, requestId],
 			);
 			if (receipt.rowCount) {
+				rejectPrivateApiIds(receipt.rows[0]);
 				const stored = receipt.rows[0];
 				if (stored.resource_kind !== "list" || stored.request_hash !== hash)
 					throw new PublicApiError(
@@ -173,11 +176,11 @@ export function updateApiList(
 			);
 			if (!live.rowCount) return;
 			const workspace = await client.query(
-				"select id from workspace where id=$1 for share",
+				`select id from workspace where id=$1 and ${standardIds("id")} for share`,
 				[input.workspaceId],
 			);
 			const membership = await client.query<{ role: string }>(
-				"select role from membership where workspace_id=$1 and user_id=$2 for share",
+				`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 				[input.workspaceId, userId],
 			);
 			if (!workspace.rowCount || !membership.rowCount) return;
@@ -227,5 +230,6 @@ export function updateApiList(
 			}
 			authorityHeld = true;
 		},
+		{ listId, ...input },
 	);
 }

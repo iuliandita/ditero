@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskPlacement,
@@ -14,6 +15,7 @@ import {
 	lockZeroTaskWrite,
 	withZeroUserContext,
 } from "../../zero/task-activation.ts";
+import { rejectPrivateApiIds } from "./contracts.ts";
 import { observeDeletionChildren } from "./deletion-observation.ts";
 import { listStateToken, visibleListSnapshot } from "./list-observation.ts";
 import {
@@ -78,7 +80,7 @@ export function placeApiTask(
 		"write",
 		async (client, actor) => {
 			const authority = await client.query<{ role: string }>(
-				"select role from membership where workspace_id=$1 and user_id=$2 for share",
+				`select role from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 				[input.workspaceId, actor.userId],
 			);
 			if (!authority.rowCount) throw notFound();
@@ -101,6 +103,7 @@ export function placeApiTask(
 				[actor.userId, requestId],
 			);
 			if (receipt.rowCount) {
+				rejectPrivateApiIds(receipt.rows[0]);
 				const row = receipt.rows[0];
 				if (
 					row.resource_kind !== "task" ||
@@ -155,6 +158,16 @@ export function placeApiTask(
 				);
 			let movedChildren = 0;
 			if (relocation) {
+				if (
+					(
+						await client.query(
+							`select 1 from task t join list l on l.id=t.list_id
+							where t.parent_id=$1 and not (${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}) limit 1`,
+							[taskId],
+						)
+					).rowCount
+				)
+					throw notFound();
 				const children = await observeDeletionChildren(
 					client,
 					taskId,
@@ -227,11 +240,12 @@ export function placeApiTask(
 					'select id from "user" where id=$1 and deleted_at is null for update',
 					[userId],
 				);
-				await client.query("select id from workspace where id=$1 for share", [
-					input.workspaceId,
-				]);
 				await client.query(
-					"select id from membership where workspace_id=$1 and user_id=$2 for share",
+					`select id from workspace where id=$1 and ${standardIds("id")} for share`,
+					[input.workspaceId],
+				);
+				await client.query(
+					`select id from membership where workspace_id=$1 and user_id=$2 and ${standardIds("id", "workspace_id")} for share`,
 					[input.workspaceId, userId],
 				);
 				return;
@@ -289,5 +303,6 @@ export function placeApiTask(
 				}
 			}
 		},
+		{ taskId, ...input },
 	);
 }

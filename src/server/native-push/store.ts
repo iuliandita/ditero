@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	UserContextError,
 	withLiveUserContext,
@@ -25,15 +26,15 @@ type StoredPushRegistration = PushRegistration | DesktopPushRegistration;
 
 // Authority is checked and locked at retrieval, not assumed from enqueue time.
 // Rows are locked in the order the OF list names them: the order writers use.
-const desktopAuthority = `(
+const desktopAuthority = `${standardIds("o.id", "o.reminder_state_id", "o.payload->>'commentId'", "o.payload->>'workspaceId'")} and (
  (jsonb_typeof(o.payload->'taskId')='string' and o.payload->>'taskId'<>'' and exists (
   select 1 from task t join list l on l.id=t.list_id join workspace w on w.id=l.workspace_id
   join membership m on m.workspace_id=w.id and m.user_id=$2
-  where t.id=o.payload->>'taskId' for share of w,m,l,t
+  where t.id=o.payload->>'taskId' and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")} for share of w,m,l,t
  )) or (not (o.payload ? 'taskId') and o.payload->>'kind'='key_grant'
  and jsonb_typeof(o.payload->'workspaceId')='string' and exists (
   select 1 from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2
-  where w.id=o.payload->>'workspaceId' for share of w,m
+  where w.id=o.payload->>'workspaceId' and ${standardIds("w.id", "m.id")} for share of w,m
  ))
 )`;
 export class PushAuthorityError extends Error {}
@@ -99,7 +100,7 @@ export class NativePushStore {
 					`select o.payload, o.payload::text as payload_text from native_push_registration r
 					 join notification_outbox o on o.native_registration_id=r.id and o.recipient_user_id=r.user_id
 					 where r.id=$1 and r.session_id=$2 and r.user_id=$3 and r.device_id=$4
-					 and o.id=$5 and o.channel_kind='nativepush'`,
+					 and o.id=$5 and o.channel_kind='nativepush' and ${standardIds("o.id", "o.reminder_state_id", "o.payload->>'taskId'", "o.payload->>'workspaceId'", "o.payload->>'commentId'")}`,
 					[...registrationScope, input.notificationId],
 				);
 				const notification = notifications.rows[0];
@@ -118,7 +119,7 @@ export class NativePushStore {
 					from task t join list l on l.id=t.list_id
 					join workspace w on w.id=l.workspace_id
 					join membership m on m.workspace_id=w.id and m.user_id=$2
-					where t.id=$1 for share of w,m,l,t`,
+					where t.id=$1 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")} for share of w,m,l,t`,
 						[raw.taskId, owner.userId],
 					);
 					const row = target.rows[0];
@@ -139,7 +140,7 @@ export class NativePushStore {
 					)
 						return null;
 					const target = await client.query<{ workspace_id: string }>(
-						"select w.id as workspace_id from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2 where w.id=$1 for share of w,m",
+						`select w.id as workspace_id from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2 where w.id=$1 and ${standardIds("w.id", "m.id")} for share of w,m`,
 						[raw.workspaceId, owner.userId],
 					);
 					destination = target.rows[0]

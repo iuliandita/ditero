@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	digestImportContent,
 	type FrozenImportItem,
@@ -12,6 +13,7 @@ import {
 } from "../../domain/portability/import-history-row.ts";
 import type { PortableJson } from "../../domain/portability/v1.ts";
 import { portableRows } from "../../domain/portability/validate.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { type Role, WRITE_ROLES } from "../../domain/role.ts";
 import {
 	ImportPlanStoreError,
@@ -19,6 +21,7 @@ import {
 } from "./import-plan-store.ts";
 import {
 	digestImportTarget,
+	standardImportJob,
 	taskCreatedAtPresent,
 	taskRecurrencePresent,
 } from "./import-target.ts";
@@ -124,6 +127,8 @@ async function ordinaryParent(
 	if (!proof.success || proof.data.workspace.sourceId !== sourceWorkspace)
 		return "workspace-mismatch";
 	const workspaceId = proof.data.workspace.targetId;
+	if ([workspaceId, item.targetId, sourceWorkspace].some(isPrivateId))
+		return "parent-unapplied";
 	const pins = await client.query(
 		`select 1 from import_workspace_map where source_id=$1 and owner_user_id=$2 and source_workspace_id=$3 and target_workspace_id=$4`,
 		[job.sourceId, ownerId, sourceWorkspace, workspaceId],
@@ -157,8 +162,8 @@ async function ordinaryParent(
 		return "parent-unapplied";
 	const live = await client.query<Record<string, unknown>>(
 		item.collection === "lists"
-			? `select l.* from list l where l.id=$1 and l.workspace_id=$2`
-			: `select t.* from task t join list l on l.id=t.list_id where t.id=$1 and l.workspace_id=$2`,
+			? `select l.* from list l where l.id=$1 and l.workspace_id=$2 and ${standardIds("l.id", "l.workspace_id", "l.folder_id")}`
+			: `select t.* from task t join list l on l.id=t.list_id where t.id=$1 and l.workspace_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 		[item.targetId, workspaceId],
 	);
 	if (live.rows.length !== 1) return "parent-unavailable";
@@ -246,7 +251,7 @@ async function historicalParent(
 	)
 		return "workspace-mismatch";
 	const seats = await client.query<{ id: string; role: Role }>(
-		`select m.id, m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and m.workspace_id=$2`,
+		`select m.id, m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and m.workspace_id=$2 and ${standardIds("m.id", "m.workspace_id")}`,
 		[ownerId, parent.workspaceId],
 	);
 	if (seats.rows.length !== 1 || !WRITE_ROLES.has(seats.rows[0].role))
@@ -273,7 +278,7 @@ async function historicalParent(
 	)
 		return "historical-proof-unavailable";
 	const rows = await client.query<Record<string, unknown>>(
-		`select c.* from comment c join task t on t.id=c.task_id join list l on l.id=t.list_id where c.id=$1 and c.task_id=$2 and l.workspace_id=$3`,
+		`select c.* from comment c join task t on t.id=c.task_id join list l on l.id=t.list_id where c.id=$1 and c.task_id=$2 and l.workspace_id=$3 and ${standardIds("c.id", "t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}`,
 		[item.targetId, parent.id, parent.workspaceId],
 	);
 	const row = rows.rows[0];
@@ -322,7 +327,7 @@ async function committedDestination(
     and p.source_fingerprint=$6 and p.source_metadata=$7::jsonb
     and p.document_digest=$8 and p.mapping_digest=$9 and p.plan_digest=$10
     and p.target_parent_kind=$11 and p.committed_at is not null
-    and p.revision>0 and m.role in ('owner','admin','member')`,
+    and p.revision>0 and ${standardIds("p.import_source_id", "p.target_workspace_id", "p.target_parent_id", "p.source_attachment_id", "m.id")} and m.role in ('owner','admin','member')`,
 		[
 			ownerId,
 			jobId,
@@ -352,7 +357,7 @@ async function readAttachmentMigrationParentPage(
 ) {
 	checkpoint();
 	const jobs = await client.query<Job>(
-		`select j.source_id as "sourceId", j.document_digest as "documentDigest", j.mapping_digest as "mappingDigest", j.plan_digest as "planDigest", j.planner_version as "plannerVersion", s.schema_version as "schemaVersion", j.apply_supported as "applySupported", r.state from import_job j join import_source s on s.id=j.source_id and s.owner_user_id=j.owner_user_id join import_run r on r.job_id=j.id and r.owner_user_id=j.owner_user_id where j.id=$1 and j.owner_user_id=$2`,
+		`select j.source_id as "sourceId", j.document_digest as "documentDigest", j.mapping_digest as "mappingDigest", j.plan_digest as "planDigest", j.planner_version as "plannerVersion", s.schema_version as "schemaVersion", j.apply_supported as "applySupported", r.state from import_job j join import_source s on s.id=j.source_id and s.owner_user_id=j.owner_user_id join import_run r on r.job_id=j.id and r.owner_user_id=j.owner_user_id where j.id=$1 and j.owner_user_id=$2 and ${standardImportJob("j")}`,
 		[jobId, ownerId],
 	);
 	const job = jobs.rows[0];
@@ -463,7 +468,7 @@ async function readAttachmentMigrationParentPage(
 				: "parent-unapplied";
 			if (typeof parent !== "string") {
 				const seats = await client.query<{ role: Role }>(
-					`select m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and m.workspace_id=$2`,
+					`select m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and m.workspace_id=$2 and ${standardIds("m.id", "m.workspace_id")}`,
 					[ownerId, parent.workspaceId],
 				);
 				if (seats.rows.length !== 1 || !WRITE_ROLES.has(seats.rows[0].role))

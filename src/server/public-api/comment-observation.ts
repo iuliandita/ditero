@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiCommentSnapshot,
@@ -30,7 +31,7 @@ export async function visibleCommentSnapshot(
  to_jsonb(c) || jsonb_build_object('created_at',${instant("c.created_at")},'edited_at',${instant("c.edited_at")},
  'imported_at',${instant("c.imported_at")},'provenance_redacted_at',${instant("c.provenance_redacted_at")})) as captured
  from comment c join task t on t.id=c.task_id join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id
- where c.id=$1 and c.task_id=$2 and m.user_id=$3`,
+ where c.id=$1 and c.task_id=$2 and m.user_id=$3 and ${standardIds("c.id", "t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[commentId, taskId, userId],
 	);
 	const row = result.rows[0];

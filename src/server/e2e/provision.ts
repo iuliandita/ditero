@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { lockIdentityShared } from "./identity-rotation.ts";
 
 // Design 4.2: only Owner and Admin may mint a workspace key version. A Member
@@ -68,8 +69,8 @@ export async function pendingProvisions(
 		   on wk.workspace_id = w.id and wk.active
 		 left join membership_key mk
 		   on mk.membership_id = m.id and mk.key_version = wk.version
-		 where (wk.id is null and m.role = any($2))
-		    or (wk.id is not null and mk.id is null)
+		 where ${standardIds("w.id", "m.id")} and ((wk.id is null and m.role = any($2))
+		    or (wk.id is not null and mk.id is null))
 		 order by w.id`,
 		[userId, [...MINT_ROLES]],
 	);
@@ -106,7 +107,7 @@ export async function provisionWorkspace(
 		input.workspaceId,
 	]);
 	const membership = await client.query<{ id: string; role: string }>(
-		"select id, role from membership where workspace_id = $1 and user_id = $2 for update",
+		`select id, role from membership where workspace_id = $1 and user_id = $2 and ${standardIds("id", "workspace_id")} for update`,
 		[input.workspaceId, userId],
 	);
 	const seat = membership.rows[0];

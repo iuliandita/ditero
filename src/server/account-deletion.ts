@@ -6,7 +6,9 @@ import {
 	confirmationRefusal,
 	type RequireActionProof,
 } from "../auth/factor-confirmation.ts";
+import { standardIds } from "../db/standard-ids.ts";
 import { withUserContext } from "../db/user-context.ts";
+import { isPrivateId } from "../domain/private-id.ts";
 import type { Guards } from "./guards.ts";
 import {
 	blockAccountActivation,
@@ -19,6 +21,7 @@ type WorkspaceWarning = { id: string; name: string };
 type DeletionPreview = {
 	lastHolderWorkspaces: WorkspaceWarning[];
 	soleOwnerWorkspaces: WorkspaceWarning[];
+	privateWorkspacePresent?: true;
 };
 
 type AccountDeletionOptions = {
@@ -35,6 +38,7 @@ const deleteBody = z.object({
 async function deletionPreview(
 	client: PoolClient,
 	userId: string,
+	privateWorkspacePresent: boolean,
 ): Promise<DeletionPreview> {
 	const [lastHolder, soleOwner] = await Promise.all([
 		client.query<WorkspaceWarning>(
@@ -44,7 +48,7 @@ async function deletionPreview(
 			   on mine.workspace_id = w.id and mine.user_id = $1
 			 join attachment a
 			   on a.workspace_id = w.id and a.state = 'committed'
-			 where w.kind = 'shared'
+			 where w.kind = 'shared' and ${standardIds("w.id")}
 			   and exists (
 			     select 1
 			     from membership_key mk
@@ -71,7 +75,7 @@ async function deletionPreview(
 			       and holder.deleted_at is null
 			       and mk.key_version = a.key_version
 			   )
-			 order by w.name, w.id`,
+			 order by name, w.id`,
 			[userId],
 		),
 		client.query<WorkspaceWarning>(
@@ -81,7 +85,7 @@ async function deletionPreview(
 			   on mine.workspace_id = w.id
 			  and mine.user_id = $1
 			  and mine.role = 'owner'
-			 where w.kind = 'shared'
+			 where w.kind = 'shared' and ${standardIds("w.id")}
 			   and not exists (
 			     select 1
 			     from membership other
@@ -91,17 +95,18 @@ async function deletionPreview(
 			       and other.role = 'owner'
 			       and owner_user.deleted_at is null
 			   )
-			 order by w.name, w.id`,
+			 order by name, w.id`,
 			[userId],
 		),
 	]);
 	return {
 		lastHolderWorkspaces: lastHolder.rows,
 		soleOwnerWorkspaces: soleOwner.rows,
+		...(privateWorkspacePresent ? { privateWorkspacePresent: true } : {}),
 	};
 }
 
-async function accountLockScope(client: PoolClient, userId: string) {
+async function accountWorkspaceIds(client: PoolClient, userId: string) {
 	const workspaces = await client.query<{ id: string }>(
 		`select w.id from workspace w
 		 where w.owner_id = $1
@@ -114,6 +119,16 @@ async function accountLockScope(client: PoolClient, userId: string) {
 		client,
 		userId,
 	);
+	return [
+		...new Set([
+			...workspaces.rows.map((row) => row.id),
+			...activationWorkspaces,
+		]),
+	].sort();
+}
+
+async function accountLockScope(client: PoolClient, userId: string) {
+	const workspaceIds = await accountWorkspaceIds(client, userId);
 	const replacements = await client.query<{ user_id: string }>(
 		`select distinct candidate.user_id from (
 		   select m.user_id from workspace w join membership m on m.workspace_id = w.id
@@ -126,12 +141,7 @@ async function accountLockScope(client: PoolClient, userId: string) {
 		[userId],
 	);
 	return {
-		workspaceIds: [
-			...new Set([
-				...workspaces.rows.map((row) => row.id),
-				...activationWorkspaces,
-			]),
-		].sort(),
+		workspaceIds,
 		userIds: [
 			...new Set([userId, ...replacements.rows.map((row) => row.user_id)]),
 		].sort(),
@@ -419,9 +429,14 @@ export function accountDeletionRoutes(
 		.get(
 			"/api/account/deletion-preview",
 			guards.guardedGet(async (_request, session) =>
-				withUserContext(pool, session.user.id, (client) =>
-					deletionPreview(client, session.user.id),
-				),
+				withUserContext(pool, session.user.id, async (client) => {
+					const workspaces = await accountWorkspaceIds(client, session.user.id);
+					return deletionPreview(
+						client,
+						session.user.id,
+						workspaces.some(isPrivateId),
+					);
+				}),
 			),
 		)
 		.post(
@@ -440,13 +455,22 @@ export function accountDeletionRoutes(
 						async (client) => {
 							const scope = await lockAccountScope(client, session.user.id);
 							if (scope.deletedAt) return { deleted: true };
+							if (scope.workspaceIds.some(isPrivateId))
+								return Response.json(
+									{ code: "private-workspace-present" },
+									{ status: 409 },
+								);
 							const spendProof = await requireProof(
 								client,
 								request,
 								session,
 								"delete-account",
 							);
-							const preview = await deletionPreview(client, session.user.id);
+							const preview = await deletionPreview(
+								client,
+								session.user.id,
+								false,
+							);
 							if (preview.soleOwnerWorkspaces.length > 0) {
 								return Response.json(
 									{

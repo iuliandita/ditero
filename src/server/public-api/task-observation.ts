@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskSnapshot,
@@ -26,7 +27,7 @@ export async function visibleTaskSnapshot(
 		 t.recurrence_relative as "recurrenceRelative",t.recurrence_anchor_at as "recurrenceAnchorAt",
 		 t.recurrence_consumed as "recurrenceConsumed",m.role
 		 from task t join list l on l.id=t.list_id join membership m on m.workspace_id=l.workspace_id
-		 where t.id=$1 and m.user_id=$2`,
+		 where t.id=$1 and m.user_id=$2 and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id")}`,
 		[taskId, userId],
 	);
 	const row = result.rows[0];

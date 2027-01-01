@@ -1,5 +1,8 @@
+import type { Pool, PoolClient } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { hashImportValue } from "../../domain/portability/import-digest.ts";
 import type { PortableJson } from "../../domain/portability/v1.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 
 // Keep target fingerprints on the portable fields, not database bookkeeping.
 export const IMPORT_TARGETS = {
@@ -160,4 +163,109 @@ export function digestImportTarget(
 		],
 		checkpoint,
 	);
+}
+
+// A legacy job is atomic with respect to the namespace. Skipping individual
+// ordinals would change its digest, accounting and resume semantics.
+export function standardImportJob(job: string): string {
+	return `${standardIds(`${job}.id`, `${job}.source_id`)} and not exists (
+		select 1 from import_item pi where pi.job_id = ${job}.id and not (${standardIds(
+			"pi.source_id",
+			"pi.target_id",
+			"pi.dependency_proof->'workspace'->>'sourceId'",
+			"pi.dependency_proof->'workspace'->>'targetId'",
+			"pi.dependency_proof->'assignee'->>'membershipId'",
+			"pi.dependency_proof->'fallback'->>'membershipId'",
+			"pi.dependency_proof#>>'{activation,expectedRelationships,evidence,workspaceId}'",
+			"pi.dependency_proof->'parent'->>'id'",
+			"pi.dependency_proof->'parent'->>'workspaceId'",
+			"pi.dependency_proof->'parent'->>'listId'",
+			"pi.dependency_proof->'parent'->>'membershipId'",
+			"pi.dependency_proof->'ledger'->>'targetParentId'",
+			"pi.target_precondition->'naturalKey'->>'workspaceId'",
+			"pi.target_precondition->'naturalKey'->>'taskId'",
+			"pi.target_precondition->'naturalKey'->>'labelId'",
+			"pi.payload->>'workspaceId'",
+			"pi.payload->>'listId'",
+			"pi.payload->>'taskId'",
+			"pi.payload->>'parentId'",
+			"pi.payload->>'folderId'",
+			"pi.payload->>'labelId'",
+			"pi.payload->>'habitId'",
+			"pi.payload->'ledger'->>'targetParentId'",
+		)})
+	)`;
+}
+
+const jobScopeCache = new WeakMap<Pool, Map<string, boolean>>();
+
+export async function visibleImportJobVersion(
+	pool: Pool,
+	client: PoolClient,
+	ownerId: string,
+	jobId: string,
+): Promise<string | null> {
+	const {
+		rows: [job],
+	} = await client.query<{ created_txid: string }>(
+		`select created_txid from import_job where id=$1 and owner_user_id=$2 and ${standardIds("id", "source_id")}`,
+		[jobId, ownerId],
+	);
+	if (!job) return null;
+	return (await isStandardImportJobVersion(
+		pool,
+		client,
+		ownerId,
+		jobId,
+		job.created_txid,
+	))
+		? job.created_txid
+		: null;
+}
+
+export async function isStandardImportJobVersion(
+	pool: Pool,
+	client: PoolClient,
+	ownerId: string,
+	jobId: string,
+	createdTxid: string,
+): Promise<boolean> {
+	if (isPrivateId(jobId)) return false;
+	let cache = jobScopeCache.get(pool);
+	if (!cache) {
+		cache = new Map();
+		jobScopeCache.set(pool, cache);
+	}
+	// The ledger policies allow items to be inserted only in the job's creation
+	// transaction. A discarded and re-created job gets a different transaction ID.
+	const key = `${jobId}:${createdTxid}`;
+	let standard = cache.get(key);
+	if (standard === undefined) {
+		const result = await client.query(
+			`select 1 from import_job j where j.id=$1 and j.owner_user_id=$2 and j.created_txid=$3 and ${standardImportJob("j")}`,
+			[jobId, ownerId, createdTxid],
+		);
+		standard = result.rowCount === 1;
+		const oldest = cache.keys().next();
+		if (cache.size >= 256 && !oldest.done) cache.delete(oldest.value);
+		cache.set(key, standard);
+	}
+	return standard;
+}
+
+export function standardImportSourceMappings(sourceId: string): string {
+	return `${standardIds(sourceId)} and not exists (
+		select 1 from import_workspace_map m where m.source_id = ${sourceId}
+			and not (${standardIds("m.source_workspace_id", "m.target_workspace_id")})
+	) and not exists (
+		select 1 from import_source_map m where m.source_id = ${sourceId}
+			and not (${standardIds("m.source_row_id", "m.target_id", "m.target_workspace_id")})
+	)`;
+}
+
+// Source-wide operations also touch retained mappings and can cascade to jobs.
+export function standardImportSource(sourceId: string): string {
+	return `${standardImportSourceMappings(sourceId)} and not exists (
+		select 1 from import_job j where j.source_id = ${sourceId} and not (${standardImportJob("j")})
+	)`;
 }

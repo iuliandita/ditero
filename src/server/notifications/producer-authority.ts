@@ -1,8 +1,10 @@
 import { type SQL, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
-import type * as tables from "../../db/schema.ts";
+import * as tables from "../../db/schema.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import { nextEscalation } from "../../domain/escalation.ts";
 import { resolveEscalationPolicy } from "../../domain/escalation-policy.ts";
+import { PRIVATE_ID_PATTERN } from "../../domain/private-id.ts";
 import {
 	DEFAULT_PREF,
 	loadChannels,
@@ -58,6 +60,14 @@ export type ProducerTask = {
 };
 
 type Pair = { id: string; user_id: string };
+// These scans all join task to list before projecting titles.
+export const standardProducerTask = sql`
+	(${tables.task.id} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${tables.task.listId} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${tables.task.parentId} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${tables.list.workspaceId} like ${PRIVATE_ID_PATTERN}) is not true
+	and (${tables.list.folderId} like ${PRIVATE_ID_PATTERN}) is not true`;
+
 type Member = { id: string; user_id: string; workspace_id: string };
 type Reminder = {
 	id: string;
@@ -207,6 +217,7 @@ async function taskRow(
 			t.fallback_user_id, t.urgent, l.owner_id as list_owner_id,
 			l.workspace_id, l.kind as list_kind
 		from task t join list l on l.id = t.list_id where t.id = ${taskId}
+		and ${sql.raw(standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id"))}
 	`);
 	const row = rows[0];
 	if (!row) return null;
@@ -237,8 +248,8 @@ async function pairs(
 	lock: boolean,
 ): Promise<Pair[]> {
 	const query = lock
-		? sql`select id, user_id from task_assignee where task_id = ${taskId} order by id collate "C" for share`
-		: sql`select id, user_id from task_assignee where task_id = ${taskId} order by id collate "C"`;
+		? sql`select id, user_id from task_assignee where task_id = ${taskId} and ${sql.raw(standardIds("id"))} order by id collate "C" for share`
+		: sql`select id, user_id from task_assignee where task_id = ${taskId} and ${sql.raw(standardIds("id"))} order by id collate "C"`;
 	return (await tx.execute<Pair>(query)).rows;
 }
 
@@ -249,8 +260,8 @@ async function memberships(
 	lockIds?: string[],
 ): Promise<Member[]> {
 	const query = lockIds
-		? sql`select id, user_id, workspace_id from membership where id = any(${textIds(lockIds)}) order by id collate "C" for share`
-		: sql`select id, user_id, workspace_id from membership where workspace_id = ${workspaceId} and user_id = any(${textIds(userIds)}) order by id collate "C"`;
+		? sql`select id, user_id, workspace_id from membership where id = any(${textIds(lockIds)}) and ${sql.raw(standardIds("id"))} order by id collate "C" for share`
+		: sql`select id, user_id, workspace_id from membership where workspace_id = ${workspaceId} and user_id = any(${textIds(userIds)}) and ${sql.raw(standardIds("id"))} order by id collate "C"`;
 	return (await tx.execute<Member>(query)).rows;
 }
 
@@ -259,7 +270,7 @@ async function reminder(tx: Transaction, id: string): Promise<Reminder | null> {
 		await tx.execute<Reminder>(sql`
 			select id, task_id, recipient_user_id, occurrence_at, status,
 				fire_count, next_attempt_at, deferred_until, fired_late
-			from reminder_state where id = ${id}
+			from reminder_state where id = ${id} and ${sql.raw(standardIds("id", "task_id"))}
 		`)
 	).rows[0];
 	return row ? parsedReminder(row) : null;
@@ -275,7 +286,7 @@ async function origins(
 			fire_count, next_attempt_at, deferred_until, fired_late
 		from reminder_state
 		where task_id = ${taskId} and occurrence_at = ${occurrenceAt}
-			and status = 'escalated'
+			and status = 'escalated' and ${sql.raw(standardIds("id"))}
 		order by id limit ${MAX_RELATIONSHIPS + 1}
 	`);
 	if (rows.length > MAX_RELATIONSHIPS)
@@ -321,7 +332,7 @@ export async function withProducerAuthority<T>(
 	const probe = await tx.execute<{ count: number; bytes: string }>(sql`
 		select count(*)::int as count,
 			coalesce(sum(octet_length(id) + octet_length(user_id)), 0)::text as bytes
-		from task_assignee where task_id = ${candidate.taskId}
+		from task_assignee where task_id = ${candidate.taskId} and ${sql.raw(standardIds("id"))}
 	`);
 	if (
 		!probe.rows[0] ||

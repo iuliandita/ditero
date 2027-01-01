@@ -2,7 +2,9 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { standardIds } from "../../db/standard-ids.ts";
 import { storageKeyFor } from "../../domain/attachment.ts";
+import { isPrivateId } from "../../domain/private-id.ts";
 import { type Role, WRITE_ROLES } from "../../domain/role.ts";
 import {
 	AttachmentQuotaError,
@@ -219,7 +221,7 @@ function validateActiveBinding(p: Association, a: Attempt, f: Ordinary) {
 }
 async function authority(client: PoolClient, owner: string, workspace: string) {
 	const seats = await client.query<{ role: Role }>(
-		"select m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and w.id=$2",
+		`select m.role from membership m join workspace w on w.id=m.workspace_id where m.user_id=$1 and w.id=$2 and ${standardIds("m.id", "w.id")}`,
 		[owner, workspace],
 	);
 	if (seats.rows.length !== 1 || !WRITE_ROLES.has(seats.rows[0].role))
@@ -249,6 +251,15 @@ async function retained(
 	if (found.rows.length > 1) fail("migration-identity-conflict");
 	const p = found.rows[0];
 	if (!p) return null;
+	if (
+		[
+			p.import_source_id,
+			p.source_attachment_id,
+			p.target_workspace_id,
+			p.target_parent_id,
+		].some(isPrivateId)
+	)
+		fail("migration-not-found", 404);
 	const discovery = p.current_attempt_id
 		? await client.query<Attempt>(
 				"select * from attachment_migration_attempt where id=$1 and association_id=$2 and owner_user_id=$3",

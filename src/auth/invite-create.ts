@@ -1,11 +1,12 @@
 // Server-side invite creation. The token is generated here and returned ONCE over
 // HTTP (never synced, never stored client-side). Role-escalation is the crown-jewel
 // gate: a caller can only mint an invite for a role they are entitled to grant.
-import { eq } from "drizzle-orm";
+import { and, eq, notLike } from "drizzle-orm";
 import { db as defaultDb } from "../db/client.ts";
 import { invite, list, task, workspace } from "../db/schema.ts";
 import { canIssueInvite, newInviteToken } from "../domain/invite.ts";
 import { isValidInviteEmail } from "../domain/invite-email.ts";
+import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import { ROLES, type Role } from "../domain/role.ts";
 import {
 	ackBaseUrl,
@@ -139,7 +140,13 @@ export async function createInvite(
 			.select({ workspaceId: list.workspaceId })
 			.from(task)
 			.innerJoin(list, eq(task.listId, list.id))
-			.where(eq(task.id, input.attachTaskId))
+			.where(
+				and(
+					eq(task.id, input.attachTaskId),
+					notLike(task.id, PRIVATE_ID_PATTERN),
+					notLike(list.id, PRIVATE_ID_PATTERN),
+				),
+			)
 			.limit(1);
 		const row = rows[0];
 		if (!row) throw new InviteCreateError(400, "attach task not found");

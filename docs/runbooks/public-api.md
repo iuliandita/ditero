@@ -5,6 +5,12 @@ updates, observed task completion and deletion, and authenticated iCalendar
 snapshots, fixed-list calendar subscriptions and list-bound task webhooks.
 Write tokens do not grant workspace access.
 
+The reserved private workspace namespace is outside this API. Listings,
+calendar snapshots and stored capability lists omit it. Saved views and
+dashboards also omit references to private workspace content, and a dashboard
+panel that refers to any is left out as a whole. Exports do the same. Calendar feeds
+and task webhooks require a list in the standard workspace namespace.
+
 ## Tokens
 
 Open account settings in the browser and select Personal access tokens. Create a

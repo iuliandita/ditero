@@ -1635,7 +1635,7 @@ test("ordinary finalize winning the old-target lock yields the committed receipt
 	const first = await reserveAttachmentMigration(restricted(), f.request);
 	await uploadTarget(first.targetAttachmentId as string);
 	const finalizer = gatedPool(restricted(), (sql) =>
-		sql.includes("from attachment where id = $1 for update"),
+		/from attachment where id = \$1\b[\s\S]* for update$/.test(sql),
 	);
 	const recovery = gatedPool(restricted(), () => false);
 	const request = recoveryRequest(f, first, true);
@@ -1714,7 +1714,7 @@ test("ordinary sweep holding the old target completes deletion before replacemen
 		[first.targetAttachmentId],
 	);
 	const sweepPool = gatedPool(admin, (sql) =>
-		sql.includes("from attachment where id = $1 for update"),
+		/from attachment where id = \$1\b[\s\S]* for update$/.test(sql),
 	);
 	const recovery = gatedPool(restricted(), () => false);
 	const sweeping = attachmentSweep(sweepPool.pool, memoryStore());

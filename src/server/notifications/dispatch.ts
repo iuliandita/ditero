@@ -10,6 +10,7 @@ import { z } from "zod";
 import * as tables from "../../db/schema.ts";
 import type { Locale } from "../../domain/locale.ts";
 import type { ChannelKind } from "../../domain/notification-channel.ts";
+import { hasPrivateMutationId, isPrivateId } from "../../domain/private-id.ts";
 import { notify_assign_body } from "../../paraglide/messages/notify_assign_body.js";
 import { notify_key_grant_body } from "../../paraglide/messages/notify_key_grant_body.js";
 import { notify_mention_body } from "../../paraglide/messages/notify_mention_body.js";
@@ -129,6 +130,7 @@ const DEFAULT_ADAPTERS: Partial<Record<ChannelKind, ChannelAdapter>> = {
 export function renderPayload(
 	raw: unknown,
 ): Omit<ChannelPayload, "ackUrl"> | null {
+	if (hasPrivateMutationId(raw)) return null;
 	const reminder = reminderPayloadSchema.safeParse(raw);
 	if (reminder.success) {
 		// A row enqueued before the locale was carried, or one carrying an
@@ -260,6 +262,8 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 	}
 	return async (row: OutboxRow, signal: AbortSignal) => {
 		try {
+			if (isPrivateId(row.reminderStateId) || hasPrivateMutationId(row.payload))
+				return permanent("dispatch: notification authority unavailable");
 			if (row.channelKind === "nativepush")
 				return await nativeDelivery(row, {
 					allowedPrivateCIDRs: deps.allowedPrivateCIDRs,
@@ -297,9 +301,13 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 						"email: recipient confirmation required; queued mail discarded",
 				};
 			const send = async () => {
-				const ackUrl = await mintAckUrl(deps.database, row, deps.ackBaseUrl);
 				const refusal = await deliveryRefusal(deps.database, row);
 				if (refusal) return refusal;
+				const ackUrl = await mintAckUrl(deps.database, row, deps.ackBaseUrl);
+				if (ackUrl) {
+					const recheck = await deliveryRefusal(deps.database, row);
+					if (recheck) return recheck;
+				}
 				return await adapter.send(
 					channel.config,
 					{ ...payload, ackUrl },

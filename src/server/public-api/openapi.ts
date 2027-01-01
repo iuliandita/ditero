@@ -1030,7 +1030,7 @@ export function publicApiOpenApi() {
 			title: "Ditero public API",
 			version: "1",
 			description:
-				"Membership-scoped discovery and idempotent list/task writes for scripts and agents. Results use stable IDs; dashboard tasks are stored in authorized backing lists. Collection pages are ordered by ID and are live reads, not frozen snapshots.",
+				"Membership-scoped discovery and idempotent list/task writes for scripts and agents. Results use stable IDs; dashboard tasks are stored in authorized backing lists. Collection pages are ordered by ID and are live reads, not frozen snapshots. Private workspaces and their content are outside the public API, including calendar feeds and webhooks.",
 		},
 		paths,
 		components: {

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as tables from "../../db/schema.ts";
+import { standardIds } from "../../db/standard-ids.ts";
 import {
 	decryptField,
 	type FieldKeyRing,
@@ -77,7 +78,7 @@ export function createNativeDelivery(
 					const member = await tx.execute(sql`
       select m.id from task t join list l on l.id=t.list_id
       join membership m on m.workspace_id=l.workspace_id and m.user_id=${row.recipientUserId}
-      where t.id=${taskId}
+      where t.id=${taskId} and ${sql.raw(standardIds("t.id", "t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id", "m.id"))}
       for share of m,l,t
      `);
 					if (member.rows.length === 0)
@@ -89,7 +90,7 @@ export function createNativeDelivery(
 					return permanent("native push notification authority unavailable");
 				} else {
 					const member = await tx.execute(
-						sql`select id from membership where workspace_id=${raw.workspaceId} and user_id=${row.recipientUserId} for share`,
+						sql`select id from membership where workspace_id=${raw.workspaceId} and user_id=${row.recipientUserId} and ${sql.raw(standardIds("id", "workspace_id"))} for share`,
 					);
 					if (member.rows.length === 0)
 						return permanent("native push workspace authority retired");

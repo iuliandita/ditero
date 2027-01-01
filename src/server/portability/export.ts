@@ -6,6 +6,7 @@ import {
 	type QueryResult,
 	type QueryResultRow,
 } from "pg";
+import { standardIds } from "../../db/standard-ids.ts";
 import { UserContextError } from "../../db/user-context.ts";
 import type {
 	PortableExportV1,
@@ -16,6 +17,8 @@ import {
 	PortableExportValidationError,
 	validatePortableComplexity,
 } from "../../domain/portability/validate.ts";
+import { isPrivateViewRef } from "../../domain/private-id.ts";
+import { omitPrivateSurfaceReferences } from "../private-surface-references.ts";
 import {
 	type ImportedCompletionEvent,
 	type NativeCompletionEvent,
@@ -245,8 +248,10 @@ async function preflight(
 }
 
 const workspaceScope = "r.workspace_id = any($1::text[])";
-const visibleTasks =
-	"select t.id from task t join list l on l.id = t.list_id where l.workspace_id = any($1::text[])";
+const visibleTasks = `select t.id from task t join list l on l.id = t.list_id where l.workspace_id = any($1::text[]) and ${standardIds("t.id", "t.list_id", "t.parent_id", "l.folder_id")}`;
+// Keep the existing behavior for deleted and out-of-scope ordinary task links.
+const standardTaskLink = `not exists (select 1 from task t join list l on l.id=t.list_id
+	where t.id=r.task_id and not (${standardIds("t.list_id", "t.parent_id", "l.workspace_id", "l.folder_id")}))`;
 const taskScope = `r.task_id in (${visibleTasks})`;
 const pageScope = `((r.scope = 'personal' and r.owner_id = $2) or (r.scope = 'workspace' and ${workspaceScope}))`;
 
@@ -445,7 +450,7 @@ async function exportPortableJsonVersion(
 		}
 		await preflight(
 			query,
-			'select workspace_id as "workspaceId" from membership where user_id = $1',
+			`select workspace_id as "workspaceId" from membership where user_id = $1 and ${standardIds("id", "workspace_id")}`,
 			[userId],
 			maxRows,
 			maxBytes,
@@ -455,7 +460,7 @@ async function exportPortableJsonVersion(
 		for await (const row of cursorRows<{ workspaceId: string }>(
 			query,
 			signal,
-			'select workspace_id as "workspaceId" from membership where user_id = $1 order by id collate "C" for share',
+			`select workspace_id as "workspaceId" from membership where user_id = $1 and ${standardIds("id", "workspace_id")} order by id collate "C" for share`,
 			[userId],
 		)) {
 			workspaceIds.push(row.workspaceId);
@@ -552,7 +557,21 @@ async function exportPortableJsonVersion(
 				.join(", ");
 			const order = key === "karma" ? "user_id" : "id";
 			// All identifiers and expressions above are static; only values are bound.
-			const selection = `select ${projection} from "${table}" r where ${where}`;
+			const ids = fields
+				.filter((field) =>
+					["id", "workspaceId", "folderId", "taskId", "parentId"].includes(
+						field,
+					),
+				)
+				.map(
+					(field) =>
+						`r.${field.replace(/[A-Z]/g, (char) => `_${char.toLowerCase()}`)}`,
+				);
+			const standard =
+				key === "principals" || key === "userPrefs" || !ids.length
+					? "true"
+					: standardIds(...ids);
+			const selection = `select ${projection} from "${table}" r where (${where}) and ${standard}`;
 			// Measure inside the snapshot before any page materializes text values
 			// in the application. PostgreSQL JSON formatting is conservative here.
 			await preflight(
@@ -571,6 +590,15 @@ async function exportPortableJsonVersion(
 				parameters,
 			)) {
 				check();
+				if (key === "userPrefs") {
+					if (isPrivateViewRef(row.homeViewRef)) row.homeViewRef = null;
+					if (Array.isArray(row.pinnedViews))
+						row.pinnedViews = row.pinnedViews.filter(
+							(ref) => !isPrivateViewRef(ref),
+						);
+				}
+				if (key === "views" || key === "dashboards")
+					omitPrivateSurfaceReferences(key, row);
 				let projected: unknown = row;
 				if (version === 2 && key === "comments")
 					projected = v2Comment(
@@ -618,8 +646,8 @@ async function exportPortableJsonVersion(
 		if (version === 1) {
 			const importedHistory = await query<{ present: boolean }>(
 				`select (
-					exists(select 1 from comment r where r.source_namespace is not null and ${taskScope})
-					or exists(select 1 from template r where r.source_namespace is not null and ${workspaceScope})
+					exists(select 1 from comment r where r.source_namespace is not null and ${taskScope} and ${standardIds("r.id")})
+					or exists(select 1 from template r where r.source_namespace is not null and ${workspaceScope} and ${standardIds("r.id")})
 				) as present`,
 				[workspaceIds],
 			);
@@ -630,7 +658,7 @@ async function exportPortableJsonVersion(
 		await collect(
 			"taskLabels",
 			"task_label",
-			`${taskScope} and r.label_id in (select id from label where workspace_id = any($1::text[]))`,
+			`${taskScope} and r.label_id in (select id from label where workspace_id = any($1::text[]) and ${standardIds("id")})`,
 			[workspaceIds],
 		);
 		await collect("templates", "template", workspaceScope, [workspaceIds]);
@@ -642,9 +670,18 @@ async function exportPortableJsonVersion(
 		await collect("views", "view", pageScope);
 		await collect("dashboards", "dashboard", pageScope);
 		await collect("userPrefs", "user_pref", "r.id = $1", [userId]);
-		await collect("focusSessions", "focus_session", "r.user_id = $2");
+		await collect(
+			"focusSessions",
+			"focus_session",
+			`r.user_id = $2 and ${standardTaskLink}`,
+		);
 		await collect("karma", "karma", "r.user_id = $1", [userId]);
-		await collect("karmaEvents", "karma_event", "r.user_id = $1", [userId]);
+		await collect(
+			"karmaEvents",
+			"karma_event",
+			`r.user_id = $1 and ${standardIds("r.task_id")} and ${standardTaskLink}`,
+			[userId],
+		);
 		await collect(
 			"attachments",
 			"attachment",
@@ -728,7 +765,8 @@ async function exportPortableJsonVersion(
 					(field) =>
 						`r.${field.replace(/[A-Z]/g, (char) => `_${char.toLowerCase()}`)} as "${field}"`,
 				)
-				.join(", ")} from imported_completion_event r where ${taskScope}`;
+				.join(", ")} from imported_completion_event r where ${taskScope}
+					and ${standardIds("r.source_row_id", "r.actor_principal_id")}`;
 			await preflight(
 				query,
 				importedSelection,
