@@ -604,3 +604,17 @@ After rollback from a release that supports private workspaces, update Ditero
 again to delete an account associated with a private workspace or replace an
 identity that holds its keys. Both operations return a conflict on this version
 and preserve the existing account and keys.
+
+### Private workspace row checks (migration 0103)
+
+Apply migration 0103 with the migration role. It replaces seven ID checks to
+allow the sealed row format for future private workspaces. If the migration
+times out waiting for a lock, stop writers and retry. The usual coordinated
+backup still applies, and the Zero schema and client queues stay compatible.
+No released feature creates private rows yet.
+
+While the database has no private rows, keep migration 0103 in place and use
+the existing application rollback procedure. Once private rows exist, roll
+forward with a release that supports them and disable new private workspace
+creation while recovering. Keep private edits queued on their devices until
+the compatible server is back. An older release cannot process those edits.

@@ -10,7 +10,6 @@ import {
 	integer,
 	json,
 	jsonb,
-	type PgColumn,
 	pgEnum,
 	pgPolicy,
 	pgSchema,
@@ -30,24 +29,16 @@ import type {
 import type { AccountSetupGeneratedIds } from "../domain/account-setup-storage.ts";
 import type { Locale } from "../domain/locale.ts";
 import { CHANNEL_ERROR_CODES } from "../domain/notification-retry.ts";
-import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import { session, user } from "./auth-schema.ts";
+import {
+	optionalSealedField,
+	privateRowId,
+	scopeIds,
+	sealedField,
+	standardIds,
+} from "./private-checks.ts";
 
 export * from "./auth-schema.ts";
-
-// Private content has no writers yet. Reserve its IDs at the database boundary.
-function standardIds(table: string, ...columns: PgColumn[]) {
-	return check(
-		`${table}_standard_ids`,
-		sql.join(
-			columns.map(
-				(column) =>
-					sql`${column} not like ${sql.raw(`'${PRIVATE_ID_PATTERN}'`)}`,
-			),
-			sql` and `,
-		),
-	);
-}
 
 export const personalAccessToken = pgTable(
 	"personal_access_token",
@@ -438,7 +429,14 @@ export const workspace = pgTable(
 		rotationRequired: boolean("rotation_required").notNull().default(false),
 	},
 	(t) => [
-		standardIds("workspace", t.id),
+		scopeIds(
+			"workspace",
+			[t.id],
+			sql`
+			${privateRowId(t.id)} and ${t.kind} = 'shared'
+			and ${sealedField(t.name, "workspace.name")}
+		`,
+		),
 		uniqueIndex("workspace_personal_owner")
 			.on(t.ownerId)
 			.where(sql`${t.kind} = 'personal'`),
@@ -458,7 +456,13 @@ export const membership = pgTable(
 		role: roleEnum("role").notNull().default("member"),
 	},
 	(t) => [
-		standardIds("membership", t.id, t.workspaceId),
+		scopeIds(
+			"membership",
+			[t.id, t.workspaceId],
+			sql`
+			${privateRowId(t.id)} and ${t.id} = ${t.workspaceId} and ${t.role} = 'owner'
+		`,
+		),
 		unique("membership_user_workspace").on(t.userId, t.workspaceId),
 	],
 );
@@ -475,7 +479,13 @@ export const workspaceAccessScope = pgTable(
 		workspaceId: text("workspace_id").notNull(),
 	},
 	(t) => [
-		standardIds("workspace_access_scope", t.id, t.workspaceId),
+		scopeIds(
+			"workspace_access_scope",
+			[t.id, t.workspaceId],
+			sql`
+			${privateRowId(t.id)} and ${t.id} = ${t.workspaceId}
+		`,
+		),
 		index("workspace_access_scope_user_id_idx").on(t.userId),
 		pgPolicy("workspace_access_scope_own_select", {
 			for: "select",
@@ -521,7 +531,17 @@ export const list = pgTable(
 			.notNull()
 			.default("sink"),
 	},
-	(t) => [standardIds("list", t.id, t.workspaceId, t.folderId)],
+	(t) => [
+		scopeIds(
+			"list",
+			[t.id, t.workspaceId, t.folderId],
+			sql`
+			${privateRowId(t.id)} and ${privateRowId(t.workspaceId)}
+			and ${t.folderId} is null and ${t.icon} is null
+			and ${sealedField(t.title, "list.title")}
+		`,
+		),
+	],
 );
 
 export const attachment = pgTable(
@@ -615,7 +635,22 @@ export const task = pgTable(
 		urgent: boolean("urgent").notNull().default(false),
 	},
 	(t) => [
-		standardIds("task", t.id, t.listId, t.parentId),
+		scopeIds(
+			"task",
+			[t.id, t.listId, t.parentId],
+			sql`
+			${privateRowId(t.id)} and ${privateRowId(t.listId)}
+			and (${t.parentId} is null or ${privateRowId(t.parentId)})
+			and ${sealedField(t.title, "task.title")}
+			and ${optionalSealedField(t.notes, "task.notes")}
+			and ${optionalSealedField(t.category, "task.category")}
+			and ${optionalSealedField(t.quantity, "task.quantity")}
+			and ${optionalSealedField(t.unit, "task.unit")}
+			and ${t.priority} between 0 and 3 and not ${t.hasImportActivation}
+			and ${t.fallbackUserId} is null and ${t.reminderTime} is null
+			and ${t.repeatEveryMin} is null and ${t.maxRepeats} is null and not ${t.urgent}
+		`,
+		),
 		foreignKey({
 			columns: [t.parentId],
 			foreignColumns: [t.id],
@@ -1255,7 +1290,13 @@ export const habitLog = pgTable(
 			.notNull(),
 	},
 	(t) => [
-		standardIds("habit_log", t.id, t.habitId),
+		scopeIds(
+			"habit_log",
+			[t.id, t.habitId],
+			sql`
+			${privateRowId(t.id)} and ${privateRowId(t.habitId)}
+		`,
+		),
 		unique("habit_log_habit_date").on(t.habitId, t.date),
 		index("habit_log_completed_by_idx").on(t.completedBy),
 	],
@@ -1289,7 +1330,13 @@ export const karmaEvent = pgTable(
 			.notNull(),
 	},
 	(t) => [
-		standardIds("karma_event", t.id, t.taskId),
+		scopeIds(
+			"karma_event",
+			[t.id, t.taskId],
+			sql`
+			${privateRowId(t.id)} and (${t.taskId} is null or ${privateRowId(t.taskId)})
+		`,
+		),
 		unique("karma_event_task_id_unique").on(t.taskId),
 	],
 );

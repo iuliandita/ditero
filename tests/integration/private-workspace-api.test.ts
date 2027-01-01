@@ -9,9 +9,11 @@ import { createInvite } from "../../src/auth/invite-create.ts";
 import { claimFastInvite } from "../../src/auth/invite-fast-path.ts";
 import { createManagedAccount } from "../../src/auth/managed-account.ts";
 import * as schema from "../../src/db/schema.ts";
+import { deriveTextKey, sealText } from "../../src/domain/e2e/text.ts";
 import type { PortableExportV1 } from "../../src/domain/portability/v1.ts";
 import type { PortableExportV2 } from "../../src/domain/portability/v2.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
+import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import { CALENDAR_FEED_PREFIX } from "../../src/domain/public-api-calendar-feed.ts";
 import { canonicalApiFolderCreate } from "../../src/domain/public-api-folder.ts";
 import { WEBHOOK_PREFIX } from "../../src/domain/public-api-webhook.ts";
@@ -83,6 +85,8 @@ const workspace = "a2-workspace";
 const list = "a2-list";
 const task = "a2-task";
 const p = PRIVATE_ID_PREFIX;
+const privateWorkspace = newPrivateId();
+const privateList = newPrivateId();
 const secretText = "hidden-7a3d8e-content";
 const incomingText = "rejected-4ec231-content";
 const fixedNow = new Date("2026-09-20T12:05:00Z");
@@ -184,13 +188,46 @@ beforeAll(async () => {
 	const client = await pool.connect();
 	try {
 		await client.query("begin");
-		const result = await client.query<{ drop: string; restore: string }>(`
+		// Exercise the guards against deliberately mixed and unsupported rows.
+		const malformedChecks = [
+			"attachment_standard_ids",
+			"comment_standard_ids",
+			"focus_session_standard_ids",
+			"folder_standard_ids",
+			"invite_standard_ids",
+			"karma_event_scope_ids",
+			"label_standard_ids",
+			"list_scope_ids",
+			"membership_scope_ids",
+			"reminder_state_standard_ids",
+			"task_scope_ids",
+			"task_assignee_standard_ids",
+			"task_label_standard_ids",
+			"workspace_access_scope_scope_ids",
+		];
+		const result = await client.query<{ drop: string; restore: string }>(
+			`
 			select format('alter table %s drop constraint %I', conrelid::regclass, conname) as drop,
 				format('alter table %s add constraint %I %s', conrelid::regclass, conname, pg_get_constraintdef(oid)) as restore
-			from pg_constraint where conname like '%#_standard#_ids' escape '#'
-		`);
-		expect(result.rows.length).toBeGreaterThan(0);
+			from pg_constraint where connamespace = 'public'::regnamespace and conname = any($1)
+		`,
+			[malformedChecks],
+		);
+		expect(result.rowCount).toBe(malformedChecks.length);
 		for (const { drop } of result.rows) await client.query(drop);
+		const key = await deriveTextKey(new Uint8Array(32), privateWorkspace, 1);
+		const sealedName = await sealText(
+			secretText,
+			key,
+			"workspace.name",
+			privateWorkspace,
+		);
+		const sealedList = await sealText(
+			secretText,
+			key,
+			"list.title",
+			privateList,
+		);
 		await client.query(`
 			insert into "user" (id, name, email) values
 				('${actor}', 'Actor', 'actor@example.test'),
@@ -198,24 +235,24 @@ beforeAll(async () => {
 				('a2-hidden-peer', '${secretText}', 'hidden@example.test');
 			insert into workspace (id, kind, owner_id, name) values
 				('${workspace}', 'shared', '${actor}', 'Standard workspace'),
-				('${p}workspace', 'shared', '${actor}', '${secretText}');
+				('${privateWorkspace}', 'shared', '${actor}', '${sealedName}');
 			insert into membership (id, workspace_id, user_id, role) values
 				('a2-seat', '${workspace}', '${actor}', 'owner'),
 				('a2-peer-seat', '${workspace}', 'a2-peer', 'member'),
-				('a2-hidden-seat', '${p}workspace', '${actor}', 'owner'),
-				('a2-hidden-peer-seat', '${p}workspace', 'a2-hidden-peer', 'member');
+				('${privateWorkspace}', '${privateWorkspace}', '${actor}', 'owner'),
+				('a2-hidden-peer-seat', '${privateWorkspace}', 'a2-hidden-peer', 'member');
 			insert into folder (id, workspace_id, name, sort_key) values
 				('a2-folder', '${workspace}', 'Standard folder', 'a0'),
-				('${p}folder', '${p}workspace', '${secretText}', 'a0');
+				('${p}folder', '${privateWorkspace}', '${secretText}', 'a0');
 			insert into list (id, workspace_id, owner_id, title, sort_key) values
 				('${list}', '${workspace}', '${actor}', 'Standard list', 'a0'),
 				('a2-list-two', '${workspace}', '${actor}', 'Second list', 'a1'),
-				('${p}list', '${p}workspace', '${actor}', '${secretText}', 'a0'),
-				('a2-hidden-list', '${p}workspace', '${actor}', '${secretText}', 'a1');
+				('${privateList}', '${privateWorkspace}', '${actor}', '${sealedList}', 'a0'),
+				('a2-hidden-list', '${privateWorkspace}', '${actor}', '${secretText}', 'a1');
 			insert into task (id, list_id, title, sort_key, parent_id, due_at, reminder_time) values
 				('${task}', '${list}', 'Standard task', 'a0', null, '2026-09-20T12:00Z', '12:00'),
 				('z-a2-task', '${list}', 'Second task', 'a1', null, null, null),
-				('${p}task', '${p}list', '${secretText}', 'a0', null, '2026-09-20T12:00Z', '12:00'),
+				('${p}task', '${privateList}', '${secretText}', 'a0', null, '2026-09-20T12:00Z', '12:00'),
 				('a2-hidden-task', 'a2-hidden-list', '${secretText}', 'a0', null, null, null),
 				('a2-active-hidden-task', 'a2-hidden-list', '${secretText}', 'a1', null, null, null),
 				('${p}child', '${list}', '${secretText}', 'a0', '${task}', null, null);
@@ -234,7 +271,7 @@ beforeAll(async () => {
 				('z-a2-comment', '${task}', '${actor}', 'Second comment');
 			insert into invite (id, workspace_id, token, created_by, email, max_uses, expires_at) values
 				('a2-invite', '${workspace}', 'a2-ordinary-token', '${actor}', 'peer@example.test', 1, now() + interval '10 minute'),
-				('a2-hidden-invite', '${p}workspace', 'a2-hidden-token', '${actor}', 'peer@example.test', 1, now() + interval '10 minute');
+				('a2-hidden-invite', '${privateWorkspace}', 'a2-hidden-token', '${actor}', 'peer@example.test', 1, now() + interval '10 minute');
 			insert into focus_session (id, user_id, task_id, kind, started_at, ended_at, duration_sec) values
 				('a2-focus', '${actor}', '${task}', 'work', now(), now(), 0),
 				('a2-hidden-focus', '${actor}', '${p}task', 'work', now(), now(), 0);
@@ -242,7 +279,7 @@ beforeAll(async () => {
 				filename_ciphertext, content_type_ciphertext, dek_wrapped, declared_bytes, observed_bytes, storage_key, uploaded_by)
 			values ('a2-file', '${workspace}', 'task', '${task}', 1, 'committed', 'a', 'b', 'c', 4, 4, 'ordinary-blob', '${actor}'),
 				('${p}file', '${workspace}', 'task', '${task}', 1, 'committed', 'a', 'b', 'c', 4, 4, 'reserved-blob', '${actor}'),
-				('a2-hidden-file', '${p}workspace', 'task', '${p}task', 1, 'committed', 'a', 'b', 'c', 4, 4, 'private-blob', '${actor}');
+				('a2-hidden-file', '${privateWorkspace}', 'task', '${p}task', 1, 'committed', 'a', 'b', 'c', 4, 4, 'private-blob', '${actor}');
 			insert into task_notification_activation (task_id, status, generation) values ('a2-hidden-task', 'pending', 1);
 		`);
 		for (const [table, id, secret] of [
@@ -252,7 +289,7 @@ beforeAll(async () => {
 			await client.query(
 				`insert into ${table}(id,user_id,list_id,workspace_id,name,secret_hash,hint,expires_at)
 				values($1,$2,$3,$4,$5,$6,'test',now()+interval '1 day')`,
-				[id, actor, `${p}list`, `${p}workspace`, secretText, hash(secret)],
+				[id, actor, privateList, privateWorkspace, secretText, hash(secret)],
 			);
 		}
 		await client.query("commit");
@@ -323,8 +360,8 @@ test("public API omits private rows, relations and people before paging or obser
 	).toBe(2);
 
 	for (const path of [
-		`/api/v1/workspaces/${p}workspace`,
-		`/api/v1/lists/${p}list`,
+		`/api/v1/workspaces/${privateWorkspace}`,
+		`/api/v1/lists/${privateList}`,
 		"/api/v1/lists/a2-hidden-list",
 		"/api/v1/tasks/a2-hidden-task",
 		`/api/v1/tasks/${p}task/observation`,
@@ -342,7 +379,7 @@ test("writes and dependent deletes refuse reserved IDs before persisting text or
 	const collectedLogs = vi.spyOn(console, "error");
 	try {
 		const privatePatch = {
-			listId: `${p}list`,
+			listId: privateList,
 			expectedState: placeholder,
 			patch: { title: incomingText },
 		};
@@ -374,7 +411,7 @@ test("writes and dependent deletes refuse reserved IDs before persisting text or
 		expect(refused).toEqual(missing);
 		await clean(
 			await request("/api/v1/tasks", "POST", {
-				listId: `${p}list`,
+				listId: privateList,
 				title: incomingText,
 			}),
 			404,
@@ -428,7 +465,7 @@ test("writes and dependent deletes refuse reserved IDs before persisting text or
 				workspaceId: workspace,
 				listId: list,
 				expectedState: placeholder,
-				targetListId: `${p}list`,
+				targetListId: privateList,
 				expectedTargetState: placeholder,
 				sortKey: "a0",
 				cascadeChildren: true,
@@ -582,7 +619,7 @@ test("calendar snapshots, linked calendars and webhooks refuse their private sco
 	expect(await clean(await request("/api/v1/calendar.ics"), 200)).toContain(
 		"SUMMARY:Standard task",
 	);
-	await clean(await request(`/api/v1/calendar.ics?listId=${p}list`), 404);
+	await clean(await request(`/api/v1/calendar.ics?listId=${privateList}`), 404);
 	const ownerLock = await pool.connect();
 	try {
 		await ownerLock.query("begin");
@@ -602,7 +639,7 @@ test("calendar snapshots, linked calendars and webhooks refuse their private sco
 		const records = await data(path);
 		expect(records.feeds ?? records.data).toEqual([]);
 		await clean(
-			await request(path, "POST", { name: incomingText, listId: `${p}list` }),
+			await request(path, "POST", { name: incomingText, listId: privateList }),
 			404,
 		);
 	}
@@ -653,7 +690,7 @@ test("both archive versions exclude the graph before projecting text and file se
 	await data(`/api/tasks/history?taskId=${task}&workspaceId=${workspace}`);
 	await clean(
 		await request(
-			`/api/tasks/history?taskId=${p}task&workspaceId=${p}workspace`,
+			`/api/tasks/history?taskId=${p}task&workspaceId=${privateWorkspace}`,
 		),
 		404,
 	);
@@ -667,7 +704,7 @@ test.each([
 	const condition = {
 		field: "list",
 		operator: "in",
-		value: [list, `${p}list`],
+		value: [list, privateList],
 	};
 	const lonePrivate = { field: "folder", operator: "eq", value: `${p}folder` };
 	const filter = {
@@ -678,7 +715,7 @@ test.each([
 		layout: "list",
 		groupBy: "none",
 		sort: { field: "title", dir: "asc" },
-		workspaceScope: { mode: "subset", ids: [workspace, `${p}workspace`] },
+		workspaceScope: { mode: "subset", ids: [workspace, privateWorkspace] },
 	};
 	const focusPanel = {
 		id: "ordinary",
@@ -736,7 +773,7 @@ test.each([
 			actor,
 			filter,
 			display,
-			{ ...display, workspaceScope: { mode: "one", id: `${p}workspace` } },
+			{ ...display, workspaceScope: { mode: "one", id: privateWorkspace } },
 		],
 	);
 	await pool.query(
@@ -820,7 +857,7 @@ test("import rejects source and destination IDs before saving, and hides an exis
 		label: incomingText,
 	};
 	const mappings = {
-		workspaces: { [workspace]: `${p}workspace` },
+		workspaces: { [workspace]: privateWorkspace },
 		principals: { [actor]: actor, "a2-peer": null },
 	};
 	await expect(
@@ -941,7 +978,7 @@ test("invites, mail and managed account creation cannot resolve the private work
 	).rejects.toMatchObject({ reason: "not_found" });
 	await expect(
 		createInvite(
-			{ workspaceId: `${p}workspace`, role: "member", email: null },
+			{ workspaceId: privateWorkspace, role: "member", email: null },
 			actor,
 			db,
 		),
@@ -949,7 +986,7 @@ test("invites, mail and managed account creation cannot resolve the private work
 	await expect(
 		createManagedAccount(
 			{
-				workspaceId: `${p}workspace`,
+				workspaceId: privateWorkspace,
 				guardianId: actor,
 				displayName: incomingText,
 				password: "example-password",
@@ -961,7 +998,7 @@ test("invites, mail and managed account creation cannot resolve the private work
 	expect(
 		await sendInviteMail(
 			{
-				workspaceId: `${p}workspace`,
+				workspaceId: privateWorkspace,
 				token: "a2-hidden-token",
 				email: "peer@example.test",
 				inviterId: actor,
@@ -1043,10 +1080,10 @@ test("attachments, warnings and workspace key routes guard lookups using the sto
 	expect((await data(`/api/e2e/members/${workspace}/keys`)).canRotate).toBe(
 		true,
 	);
-	await clean(await request(`/api/e2e/members/${p}workspace/keys`), 404);
+	await clean(await request(`/api/e2e/members/${privateWorkspace}/keys`), 404);
 	await clean(
 		await request("/api/e2e/grants/request", "POST", {
-			workspaceId: `${p}workspace`,
+			workspaceId: privateWorkspace,
 		}),
 		404,
 	);
@@ -1058,10 +1095,10 @@ test("attachments, warnings and workspace key routes guard lookups using the sto
 test("earlier reserved grant notices leave room for ordinary notices", async () => {
 	await pool.query(
 		`insert into key_grant_request(id,membership_id,user_id,workspace_id,requested_version)
-		select 'a2-hidden-key-request-' || g, 'a2-hidden-seat', $1, $2, g
+		select 'a2-hidden-key-request-' || g, '${privateWorkspace}', $1, $2, g
 		from generate_series(1,100) g
 		union all select 'a2-key-request','a2-peer-seat','a2-peer',$3,1`,
-		[actor, `${p}workspace`, workspace],
+		[actor, privateWorkspace, workspace],
 	);
 	await pool.query(
 		`insert into key_grant_notice(request_id,requester_id,next_attempt_at)
@@ -1104,21 +1141,21 @@ describe("retained workspace keys", () => {
 		await pool.query(
 			`insert into workspace_key (id,workspace_id,version,commitment,minted_by)
 			values ('a2-key',$1,101,$4,$3),('a2-private-key',$2,101,$4,$3)`,
-			[workspace, `${p}workspace`, actor, commitment],
+			[workspace, privateWorkspace, actor, commitment],
 		);
 		await pool.query(
 			`insert into membership_key (id,membership_id,user_id,workspace_id,key_version,enc,ciphertext,recipient_public_key,granted_by)
 			values ('a2-wrap','a2-seat',$1,$2,101,$5,'ordinary wrap',$4,$1),
-				('a2-private-wrap','a2-hidden-seat',$1,$3,101,$5,$6,$4,$1)`,
-			[actor, workspace, `${p}workspace`, actorKey, enc, secretText],
+				('a2-private-wrap','${privateWorkspace}',$1,$3,101,$5,$6,$4,$1)`,
+			[actor, workspace, privateWorkspace, actorKey, enc, secretText],
 		);
 		await pool.query(
 			`insert into key_grant_request (id,membership_id,user_id,workspace_id,requested_version)
 			values ('a2-other-ordinary-request','a2-peer-seat','a2-peer',$2,101),
 				('a2-other-private-request','a2-hidden-peer-seat','a2-hidden-peer',$3,101),
 				('a2-my-ordinary-request','a2-seat',$1,$2,101),
-				('a2-my-private-request','a2-hidden-seat',$1,$3,102)`,
-			[actor, workspace, `${p}workspace`],
+				('a2-my-private-request','${privateWorkspace}',$1,$3,102)`,
+			[actor, workspace, privateWorkspace],
 		);
 		await pool.query(
 			`insert into key_grant_request (id,membership_id,user_id,workspace_id,requested_version,state,requested_at)
@@ -1183,7 +1220,7 @@ describe("retained workspace keys", () => {
 
 	test.each([
 		{
-			path: `workspaces/${p}workspace/rotate`,
+			path: `workspaces/${privateWorkspace}/rotate`,
 			status: 404,
 			body: { previousVersion: 101, commitment, grants: [] },
 		},
@@ -1268,7 +1305,7 @@ describe("retained workspace keys", () => {
 				filename_ciphertext,content_type_ciphertext,dek_wrapped,declared_bytes,
 				observed_bytes,storage_key,uploaded_by)
 			values ($1,$2,'task','a2-hidden-task',101,'committed','a','b','c',4,4,$1,$3)`,
-			[attachmentId, `${p}workspace`, actor],
+			[attachmentId, privateWorkspace, actor],
 		);
 		try {
 			const preview = await data("/api/account/deletion-preview");
@@ -1287,11 +1324,11 @@ test.each([
 	if (role === "member") {
 		await pool.query(
 			"update workspace set owner_id='a2-hidden-peer' where id=$1",
-			[`${p}workspace`],
+			[privateWorkspace],
 		);
-		await pool.query(
-			"update membership set role='member' where id='a2-hidden-seat'",
-		);
+		await pool.query("update membership set role='member' where id=$1", [
+			privateWorkspace,
+		]);
 	}
 	try {
 		const preview = await data("/api/account/deletion-preview");
@@ -1311,11 +1348,11 @@ test.each([
 		if (role === "member") {
 			await pool.query("update workspace set owner_id=$1 where id=$2", [
 				actor,
-				`${p}workspace`,
+				privateWorkspace,
 			]);
-			await pool.query(
-				"update membership set role='owner' where id='a2-hidden-seat'",
-			);
+			await pool.query("update membership set role='owner' where id=$1", [
+				privateWorkspace,
+			]);
 		}
 	}
 	expect(
