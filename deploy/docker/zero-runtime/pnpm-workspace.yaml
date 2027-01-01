@@ -8,7 +8,7 @@ patchedDependencies:
 overrides:
   '@grpc/grpc-js': 1.14.7
   fastify: 5.12.10
-  'gcp-metadata@8.1.4>gaxios': 7.1.4
+  'gcp-metadata@8.1.4>gaxios': 7.3.1
   'protobufjs@7': 7.6.6
   'semver@7': 7.8.6
   'cloudevents@10.0.0>uuid': 11.1.1
@@ -18,6 +18,6 @@ overrides:
   'fast-uri@4.1.2': 4.2.4
   systeminformation: 5.33.18
   undici: 7.30.5
-  'oxfmt@0.65.0>tinypool': 2.1.2
+  'oxfmt@0.65.0>tinypool': 2.2.0
   cross-spawn: 7.1.2
   ws: 8.23.4
