@@ -371,6 +371,16 @@ const appearanceStrings = ["light", "dark"]
 const mutatorFields: Record<string, [string, string?]> = {
 	"accountSetup.apply": ["requestId"],
 	"workspace.create": ["id membershipId", "name"],
+	"privateList.create": ["id workspaceId", "title sortKey"],
+	"privateList.update": ["id workspaceId", "title sortKey"],
+	"privateList.delete": ["id workspaceId"],
+	"privateTask.create": [
+		"id workspaceId listId parentId",
+		`${taskText} sortKey`,
+	],
+	"privateTask.update": ["id workspaceId", `${taskText} sortKey rrule`],
+	"privateTask.move": ["id workspaceId listId", "sortKey"],
+	"privateTask.delete": ["id workspaceId"],
 	"task.create": ["id listId parentId", `${taskText} sortKey`],
 	"task.update": [
 		"id fallbackUserId",

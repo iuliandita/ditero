@@ -33,7 +33,10 @@ import { lockBrowserSession } from "./e2e/private-workspaces.ts";
 import type { Guards, Session } from "./guards.ts";
 import { readJsonObject } from "./native-auth/contracts.ts";
 import { withLeaderLock } from "./notifications/scheduler.ts";
-import { isTransientDatabaseError } from "./retry-mutations.ts";
+import {
+	databaseFailure,
+	isTransientDatabaseError,
+} from "./retry-mutations.ts";
 import { apiNotFoundResponse } from "./server-error.ts";
 
 type Provider = Pick<
@@ -59,17 +62,6 @@ export function refusalReason(message: string): RefusalReason {
 	)
 		return "not_found";
 	return "other";
-}
-
-function databaseCode(error: unknown): string {
-	for (
-		let current = error, depth = 0;
-		current instanceof Error && depth < 5;
-		current = current.cause, depth++
-	)
-		if ("code" in current && typeof current.code === "string")
-			return current.code;
-	return "unknown";
 }
 
 async function insertRefusal(
@@ -167,7 +159,7 @@ export function refusalRecorder(
 			// error's own message, which can quote it, belongs in the log.
 			console.error("refused edits: could not keep an edit", {
 				mutator: isMutator(edit.name) ? edit.name : "unknown",
-				code: databaseCode(error),
+				code: databaseFailure(error).code,
 			});
 		}
 	}
@@ -369,7 +361,7 @@ export function refusedEditRoutes(
 		} catch (error) {
 			if (error instanceof UserContextError) return refuse("unauthorized", 401);
 			console.error("refused edits: request failed", {
-				code: databaseCode(error),
+				code: databaseFailure(error).code,
 			});
 			return refuse("refused-edits-failed", 503);
 		}
@@ -521,7 +513,7 @@ export function startRefusedEditSweep(pool: Pool): Cron {
 				);
 			} catch (error) {
 				console.error("refused edits: removing expired edits failed", {
-					code: databaseCode(error),
+					code: databaseFailure(error).code,
 				});
 			}
 		},

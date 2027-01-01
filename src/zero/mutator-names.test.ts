@@ -29,6 +29,13 @@ list.update
 membership.leave
 membership.remove
 membership.setRole
+privateList.create
+privateList.delete
+privateList.update
+privateTask.create
+privateTask.delete
+privateTask.move
+privateTask.update
 reminder.ack
 task.assign
 task.complete

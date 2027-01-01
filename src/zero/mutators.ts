@@ -91,6 +91,7 @@ import {
 	lockMembershipRoleChange,
 	removeMembershipWithActivation,
 } from "./membership-activation.ts";
+import { privateList, privateTask } from "./private-mutators.ts";
 import {
 	type Dashboard,
 	type HabitLog,
@@ -113,6 +114,7 @@ import {
 	reconcileZeroActiveRecipients,
 } from "./task-activation.ts";
 import { appendZeroCompletionEvent } from "./task-completion-history.ts";
+import { childrenFirst, taskSchedulePatch } from "./task-write-fields.ts";
 import { createSharedWorkspace } from "./workspace-create.ts";
 
 const DENIED = "access denied: need member+";
@@ -1066,6 +1068,8 @@ function defineCheckedMutator<
 }
 
 export const mutatorDefinitions = {
+	privateList,
+	privateTask,
 	accountSetup: {
 		apply: defineCheckedMutator(
 			accountSetupRequestSchema,
@@ -1225,16 +1229,12 @@ export const mutatorDefinitions = {
 				// complete/skip paths never read back an unparseable recurrence.
 				if (args.rrule != null) parseRule(args.rrule);
 				const now = Date.now();
-				const effRrule =
-					args.rrule !== undefined ? args.rrule : (task.rrule ?? null);
-				const effDueAt = args.dueAt !== undefined ? args.dueAt : task.dueAt;
-				const effRelative =
-					args.recurrenceRelative ?? task.recurrenceRelative ?? false;
-				const scheduleChanged =
-					effRrule !== (task.rrule ?? null) ||
-					effRelative !== (task.recurrenceRelative ?? false) ||
-					(args.dueAt !== undefined && args.dueAt !== task.dueAt);
-				const reset = effRrule !== null && scheduleChanged;
+				const {
+					rrule: effRrule,
+					changed: scheduleChanged,
+					reset,
+					state: recurrenceState,
+				} = taskSchedulePatch(task, args, now);
 				const effDone =
 					args.done ??
 					(reset && (task.rrule ?? null) !== null ? false : task.done);
@@ -1251,12 +1251,6 @@ export const mutatorDefinitions = {
 					throw new Error(
 						"reset recurrence schedule before reopening an exhausted series",
 					);
-				const recurrenceState =
-					effRrule === null
-						? { recurrenceAnchorAt: null, recurrenceConsumed: null }
-						: reset
-							? { recurrenceAnchorAt: effDueAt ?? now, recurrenceConsumed: 0 }
-							: {};
 				// The escalation fallback receives this task's title on a push, so it
 				// must be a member of the task's own workspace -- narrower than the
 				// user-level default's "shares any workspace with you". The scheduler
@@ -1932,12 +1926,8 @@ export const mutatorDefinitions = {
 				if (tx.location === "server") await deleteZeroListTasks(tx, args.id);
 				else {
 					const tasks = await tx.run(zql.task.where("listId", args.id));
-					for (const t of tasks) {
-						if (t.parentId != null) await tx.mutate.task.delete({ id: t.id });
-					}
-					for (const t of tasks) {
-						if (t.parentId == null) await tx.mutate.task.delete({ id: t.id });
-					}
+					for (const { id } of childrenFirst(tasks))
+						await tx.mutate.task.delete({ id });
 				}
 				await tx.mutate.list.delete({ id: args.id });
 			},

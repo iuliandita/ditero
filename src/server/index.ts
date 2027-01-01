@@ -3,6 +3,7 @@
 // permission runs inside each mutator, driven by /api/zero/mutate.
 import { join } from "node:path";
 import { cors } from "@elysiajs/cors";
+import { consoleLogSink } from "@rocicorp/logger";
 import {
 	getMutator,
 	mustGetMutator,
@@ -124,6 +125,7 @@ import {
 } from "./portability/routes.ts";
 import {
 	assertPrivateCall,
+	executePrivateMutation,
 	PRIVATE_MUTATORS,
 	PRIVATE_QUERIES,
 } from "./private-calls.ts";
@@ -690,6 +692,24 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		);
 		const result = await handleMutateRequest({
 			dbProvider: retryMutations(refusals.provider),
+			logSink: {
+				log(level, context, message, ...details) {
+					// Zero's protocol parser includes malformed input in its errors.
+					if (
+						typeof message === "string" &&
+						message.startsWith("Failed to parse push ")
+					)
+						console.error(
+							"Zero push rejected malformed input",
+							message === "Failed to parse push query parameters"
+								? "query"
+								: "body",
+						);
+					// Printing a raw database error would show its detail, which can
+					// quote the submitted row.
+					else consoleLogSink.log(level, context, message, ...details);
+				},
+			},
 			handler: (transact, mutation) => {
 				refusals.note(mutation);
 				return transact(async (tx, name, args) => {
@@ -713,16 +733,38 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 							args: unknown;
 						}) => Promise<void>;
 					};
-					await withQueuedEvents(tx.dbTransaction.wrappedTransaction, () =>
-						withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
-							m.fn({ tx, ctx, args }),
-						),
-					);
+					const execute = () =>
+						withQueuedEvents(tx.dbTransaction.wrappedTransaction, () =>
+							withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
+								m.fn({ tx, ctx, args }),
+							),
+						);
+					if (known && PRIVATE_MUTATORS.has(known.mutatorName))
+						await executePrivateMutation(
+							known.mutatorName,
+							mutation.args.length,
+							execute,
+						);
+					else await execute();
 				});
 			},
 			request,
 			userID: ctx.id,
 		});
+		if (
+			"kind" in result &&
+			result.kind === "PushFailed" &&
+			result.reason === "parse"
+		) {
+			const { kind, origin, reason, mutationIDs } = result;
+			return Response.json({
+				kind,
+				origin,
+				reason,
+				mutationIDs,
+				message: "Invalid Zero push",
+			});
+		}
 		return result instanceof Response ? result : Response.json(result);
 	});
 
