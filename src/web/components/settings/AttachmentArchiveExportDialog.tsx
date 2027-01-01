@@ -20,6 +20,7 @@ import { createAttachmentExportController } from "../../lib/e2e/attachment-expor
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
 import { supportsAttachmentArchiveExport } from "../../lib/e2e/runtime.ts";
 import { formatBytes } from "../../lib/intl-format.ts";
+import { fetchPortabilityRead } from "../../lib/portability-read.ts";
 import { useExportBoundary } from "../../lib/zero.tsx";
 import { isZeroClientOwnerActive } from "../../lib/zero-lifecycle.ts";
 import { UnlockDialog } from "../e2e/UnlockDialog.tsx";
@@ -100,10 +101,10 @@ const controlClass =
 	"h-auto min-h-8 whitespace-normal py-1.5 pointer-coarse:min-h-11";
 
 async function boundedContent(signal: AbortSignal): Promise<string> {
-	const response = await fetch("/api/portability/export?version=2", {
-		credentials: "same-origin",
+	const response = await fetchPortabilityRead(
+		"/api/portability/export?version=2",
 		signal,
-	});
+	);
 	if (!response.ok || !response.body) {
 		await response.body?.cancel().catch(() => undefined);
 		throw new Error(

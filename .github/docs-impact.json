@@ -2,7 +2,7 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "87825b78ed58ca0155409cd84e87ef6a5948ae741e6f3dcddbcc4569f8e55240",
+			"sourceDigest": "8555f1228a5542dfb6276a1edd0404ae13dab40ed5faddf46d296a0b510d13fe",
 			"docs": ["docs/security.md", "docs/runbooks/sign-in-providers.md"],
 			"note": "Security settings ask for confirmation before passkey and provider changes, explain rate limits and offer to sign out other sessions. Tabs open during the upgrade need a reload, and accounts without a password need a fresh sign-in first. All six locales are updated."
 		},
