@@ -21,6 +21,7 @@ function app(rateLimit = async () => true) {
 			guardedPost: guardedPost as never,
 			guardedGet: guardedPost as never,
 		},
+		requireProof: vi.fn(),
 		rateLimit,
 		signZeroToken,
 	});

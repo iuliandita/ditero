@@ -8,6 +8,7 @@ import { mutators } from "../../src/zero/mutators.ts";
 import { queries } from "../../src/zero/queries.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 import { withZeroUserContext } from "../../src/zero/task-activation.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -161,7 +162,9 @@ test("membership removal and account deletion preserve the completed occurrence 
 			async ({ request }) =>
 				handler(request, { user: { id: member } } as Session),
 	};
-	const app = new Elysia().use(accountDeletionRoutes(runtime, guards));
+	const app = new Elysia().use(
+		accountDeletionRoutes(runtime, guards, acceptProof),
+	);
 	const response = await app.handle(
 		new Request("http://localhost/api/account/delete", {
 			method: "POST",

@@ -16,6 +16,7 @@ import {
 	revokePersonalAccessToken,
 	withPersonalAccessToken,
 } from "../../src/server/public-api/tokens.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -373,7 +374,7 @@ test("account deletion removes token metadata and hashes in the deletion transac
 		["http://localhost"],
 		async () => ({ user: { id: "api-viewer" } }) as Session,
 	);
-	const deletion = accountDeletionRoutes(runtime, guards);
+	const deletion = accountDeletionRoutes(runtime, guards, acceptProof);
 	const response = await deletion.handle(
 		new Request("http://localhost/api/account/delete", {
 			method: "POST",
@@ -420,7 +421,7 @@ test("token management is same-origin session-only and returns a secret once", a
 		headers.get("cookie") === "test-session" ? session : null,
 	);
 	const management = new Elysia().use(
-		personalAccessTokenRoutes(runtime, guards, async () => true),
+		personalAccessTokenRoutes(runtime, guards, async () => true, acceptProof),
 	);
 	const body = JSON.stringify({ name: "created in settings" });
 	const foreign = await management.handle(

@@ -4,7 +4,13 @@ import { join } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { nativeSignInCode } from "../../src/domain/native-sign-in-code.ts";
-import { configuredOrigin, uniqueEmail, webOrigin } from "./helpers.ts";
+import {
+	configuredOrigin,
+	confirmPassword,
+	passwordConfirmation,
+	uniqueEmail,
+	webOrigin,
+} from "./helpers.ts";
 
 // Consent never mounts Zero; its session fixture must not depend on workspace sync.
 async function signUpBrowserAccount(
@@ -266,7 +272,8 @@ test("system browser retains the native grant and approves only after explicit c
 		await expect(
 			page.getByTestId("native-authorize-approved"),
 		).not.toContainText(/connected/i);
-		expect(approvals).toBe(1);
+		// Refused once, then sent again with the sign-in made for this request.
+		expect(approvals).toBe(2);
 		const exchange = await api.post("/api/native/grants/exchange", {
 			data: { grantId, verifier },
 		});
@@ -287,7 +294,7 @@ test("system browser retains the native grant and approves only after explicit c
 		await expect(page.getByTestId("native-authorize-invalid")).toBeVisible();
 		await expect(page.getByRole("alert")).toBeVisible();
 		await expect(page.getByTestId("native-authorize-allow")).toHaveCount(0);
-		expect(approvals).toBe(1);
+		expect(approvals).toBe(2);
 		expect(zeroRequests).toBe(0);
 		expect(zeroSockets).toBe(0);
 	} finally {
@@ -366,7 +373,60 @@ test("switching browser accounts preserves the native request and requires repla
 		expect(await exchange.json()).toMatchObject({
 			userId: firstUserId,
 		});
-		expect(approvals).toBe(1);
+		expect(approvals).toBe(2);
+	} finally {
+		await api.dispose();
+	}
+});
+
+test("an earlier sign-in needs the password to allow a device, and none to cancel", async ({
+	page,
+	playwright,
+}) => {
+	test.setTimeout(120_000);
+	const userId = await signUpBrowserAccount(page, uniqueEmail("native-late"));
+	const api = await playwright.request.newContext({
+		baseURL: configuredOrigin("E2E_API_URL"),
+	});
+	try {
+		const verifier = randomBytes(32).toString("base64url");
+		const create = await api.post("/api/native/grants", {
+			data: {
+				challenge: createHash("sha256").update(verifier).digest("base64url"),
+				deviceLabel: "Late device",
+			},
+		});
+		expect(create.status()).toBe(200);
+		const { grantId } = await create.json();
+		const exchange = () =>
+			api.post("/api/native/grants/exchange", { data: { grantId, verifier } });
+		const authorize = `/native/authorize?grantId=${grantId}`;
+
+		await page.goto(authorize);
+		await page.getByTestId("native-authorize-cancel").click();
+		await expect(page).toHaveURL(`${webOrigin()}/`);
+		await expect(passwordConfirmation(page)).toHaveCount(0);
+		expect((await exchange()).status()).toBe(409);
+
+		await page.goto(authorize);
+		const allow = page.getByTestId("native-authorize-allow");
+		await allow.click();
+		const confirmation = passwordConfirmation(page);
+		await expect(confirmation).toContainText("allow this device");
+		await expect(confirmation.getByLabel("Current password")).toBeFocused();
+		await confirmation
+			.getByRole("button", { name: "Close", exact: true })
+			.click();
+		await expect(confirmation).toHaveCount(0);
+		await expect(allow).toBeFocused();
+		expect((await exchange()).status()).toBe(409);
+
+		await allow.click();
+		await confirmPassword(page);
+		await expect(page.getByTestId("native-authorize-approved")).toBeVisible();
+		const exchanged = await exchange();
+		expect(exchanged.status()).toBe(200);
+		expect(await exchanged.json()).toMatchObject({ userId });
 	} finally {
 		await api.dispose();
 	}

@@ -2,9 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "bc016bd9404f36ff9af0fcdc8cef63dd92cf122bac05e9107922460945434df3",
-			"docs": ["docs/security.md"],
-			"note": "Documents what sign-out, account switching and account deletion remove from the browser, and what keeping unsynced edits leaves behind."
+			"sourceDigest": "3c25b9aa1f3868834e4dad4534c1ef6bd766f887f6406551b7722401019fc3fd",
+			"docs": ["docs/security.md", "docs/runbooks/native-authentication.md"],
+			"note": "Deleting the account, creating an access token or calendar subscription, and allowing a device ask for the password in the same dialog as passkey and provider changes. Signing in for a device request adds no step. Accounts without a password need a fresh sign-in. Tabs open during the upgrade need a reload. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -38,8 +38,9 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "54e4e6d31a7bd46b3bc64441a652772cf77b1d0f6589e357a1d5a54c87f25eb9",
-			"noImpact": "Invite acceptance now locks rows in one fixed order. Sign-in, sessions, invitations and stored credentials behave as documented."
+			"sourceDigest": "ede42e92b9ad09828f341f50f270937810f111a983a8fd823ba4498e0a237287",
+			"docs": ["docs/runbooks/native-authentication.md"],
+			"note": "Approving a device needs a one-use confirmation for that request: the password, or a sign-in completed in the same browser after the request was made. Accounts without a password may use any sign-in from the last five minutes. Cancel needs none, and approved devices keep working. The same confirmation now covers account deletion, access tokens and calendar feeds."
 		},
 		"compatibility": {
 			"sourceDigest": "eb3ee80e9cc7b498df749f1bdf8d5d5895d5cdf7383db88344783b4b2f2b6574",
@@ -56,9 +57,9 @@
 			"note": "Comment editing now shares the 10,000-character limit of comment creation in the CLI and MCP server. Commands, tool names and output formats are unchanged."
 		},
 		"public-api": {
-			"sourceDigest": "ab0e1742ff643b6ba9a0fe2e8c2ca3530b804e50e1b6331eeed493e713ccb3f6",
-			"docs": ["docs/runbooks/public-api.md", "docs/cli.md", "docs/mcp.md"],
-			"note": "Assignment and mention notices are queued in the same transaction as the task, relationship or comment write. A write whose notice cannot be queued fails, saves nothing and can be retried with the same key. Requests, responses, idempotency and access rules are unchanged; no migration."
+			"sourceDigest": "2ca770b628cb725418b12fa9425a134857ded6b0bba562cd0a5c360593cb897e",
+			"docs": ["docs/runbooks/public-api.md"],
+			"note": "Creating an access token or calendar feed from a browser session returns 403 with a confirmation code until the owner confirms it. Listing, revoking and every request made with a token or feed link are unchanged."
 		}
 	}
 }

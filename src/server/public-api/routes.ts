@@ -1,6 +1,10 @@
 import { Elysia } from "elysia";
 import type { Pool } from "pg";
 import { z } from "zod";
+import {
+	confirmationRefusal,
+	type RequireActionProof,
+} from "../../auth/factor-confirmation.ts";
 import { UserContextError } from "../../db/user-context.ts";
 import {
 	apiResult,
@@ -124,6 +128,11 @@ async function apiRequest(run: () => Promise<unknown>): Promise<unknown> {
 				new PublicApiError(503, "temporarily-unavailable", "Try again shortly"),
 			);
 		}
+		const refusal = confirmationRefusal(error);
+		if (refusal)
+			return publicApiProblem(
+				new PublicApiError(403, refusal.code, refusal.message),
+			);
 		console.error("public API request failed");
 		return publicApiProblem(
 			new PublicApiError(
@@ -195,6 +204,7 @@ export function personalAccessTokenRoutes(
 	pool: Pool,
 	guards: Guards,
 	rateLimit: RateLimit,
+	requireProof: RequireActionProof,
 ) {
 	return new Elysia()
 		.get(
@@ -215,6 +225,8 @@ export function personalAccessTokenRoutes(
 							pool,
 							session.user.id,
 							await boundedJson(request),
+							(client) =>
+								requireProof(client, request, session, "create-access-token"),
 						),
 						null,
 						201,
@@ -239,6 +251,7 @@ export function calendarFeedRoutes(
 	pool: Pool,
 	guards: Guards,
 	rateLimit: RateLimit,
+	requireProof: RequireActionProof,
 ) {
 	return new Elysia()
 		.get(
@@ -291,6 +304,13 @@ export function calendarFeedRoutes(
 								pool,
 								session.user.id,
 								await boundedJson(request),
+								(client) =>
+									requireProof(
+										client,
+										request,
+										session,
+										"create-calendar-feed",
+									),
 							),
 							null,
 							201,

@@ -1,4 +1,4 @@
-import { type FormEvent, useId, useState } from "react";
+import { type FormEvent, type RefObject, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -17,10 +17,17 @@ import { SignOutOtherSessions } from "./SignOutOtherSessions.tsx";
 
 export function ConfirmSignInFactor({
 	action,
+	grantId,
+	description,
+	returnFocus,
 	onClose,
 	onConfirmed,
 }: {
 	action: FactorAction;
+	grantId?: string;
+	description?: string;
+	// For a trigger that is disabled while its request runs and so loses focus.
+	returnFocus?: RefObject<HTMLElement | null>;
 	onClose: () => void;
 	onConfirmed: () => void;
 }) {
@@ -38,7 +45,11 @@ export function ConfirmSignInFactor({
 		setError(null);
 		setLimited(false);
 		try {
-			const { data, error } = await confirmSignInFactor(action, password);
+			const { data, error } = await confirmSignInFactor(
+				action,
+				password,
+				grantId,
+			);
 			if (data?.status === true && !error) {
 				onConfirmed();
 				return;
@@ -71,16 +82,17 @@ export function ConfirmSignInFactor({
 			<DialogContent
 				showCloseButton={false}
 				onCloseAutoFocus={(event) => {
-					if (trigger instanceof HTMLElement && trigger.isConnected) {
+					const target = returnFocus?.current ?? trigger;
+					if (target instanceof HTMLElement && target.isConnected) {
 						event.preventDefault();
-						trigger.focus();
+						target.focus();
 					}
 				}}
 			>
 				<DialogHeader>
 					<DialogTitle>{m.security_confirm_factor_title()}</DialogTitle>
 					<DialogDescription>
-						{m.security_confirm_factor_description()}
+						{description ?? m.security_confirm_factor_description()}
 					</DialogDescription>
 				</DialogHeader>
 				<form className="grid gap-4" onSubmit={(event) => void confirm(event)}>

@@ -86,9 +86,22 @@ sessions need a new sign-in.
 Restart any provider-link or two-factor sign-in already in progress during an
 upgrade. An expired provider link returns to Settings so it can be started again.
 
+Deleting the account, creating a personal access token or calendar feed link, and
+approving a native device require the same confirmation. The server checks and
+spends it in the transaction that performs the action, under the user lock that a
+password change or session revocation also takes, so either of them ends an
+unused confirmation first or waits for the action. A refused action keeps the
+confirmation until it expires. A device confirmation is valid for that one request.
+A sign-in completed in that browser after the device made its request also confirms
+it, even for an account with a password. An earlier sign-in does not confirm it for
+an account with a password; without one, any sign-in from the last five minutes
+does. Leaving a request unapproved needs no confirmation. Personal access tokens, existing calendar
+links and approved devices keep working without one. Inbound webhooks are created
+with a write token, so they have no separate confirmation.
+
 Passkey enrollment checks the confirmation before issuing and before accepting
 the WebAuthn challenge. Browser cookies carry the confirmation only to the
-relevant auth routes, and only the hashes of their random secrets are stored.
+routes of the confirmed action, and only the hashes of their random secrets are stored.
 Provider linking spends confirmation before leaving Ditero. The callback
 uses the initiating session recorded in the sign-in flow and rechecks it
 under the same user lock used for password changes and resets.
@@ -369,7 +382,8 @@ still has its passphrase, recovery code, or remembered browser. See
 
 Account deletion moves personal attachments into the retention-aware deletion path and preserves
 shared-workspace attachments for remaining members. A sole shared-workspace owner must transfer
-ownership first. Deleting the last member able to open shared encrypted files requires an explicit
+ownership first. Deletion requires the confirmation described under
+[Authentication](#authentication). Deleting the last member able to open shared encrypted files requires an explicit
 key-loss acknowledgement. The account is tombstoned rather than physically removed so shared
 history can retain stable author references; credentials, sessions, memberships, private settings,
 notification data, and E2E key material are removed. See

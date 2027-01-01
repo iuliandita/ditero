@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
 import {
+	confirmByRequest,
+	confirmPassword,
 	goToSettings,
 	openMobileLists,
 	signUp,
@@ -186,6 +188,7 @@ test("calendar subscriptions: Viewer creates a bound URL once and revocation sto
 		});
 		await expectTouchTarget(dialogCreate, "dialog Create subscription");
 		await dialogCreate.click();
+		await confirmPassword(page);
 		const urlInput = dialog.getByTestId("calendar-feed-url");
 		await expect(urlInput).toBeVisible();
 		const url = await urlInput.inputValue();
@@ -293,6 +296,7 @@ test("calendar subscriptions: Viewer creates a bound URL once and revocation sto
 		await departedDialog
 			.getByRole("button", { name: "Create subscription", exact: true })
 			.click();
+		await confirmPassword(page);
 		const departedInput = departedDialog.getByTestId("calendar-feed-url");
 		await expect(departedInput).toBeVisible();
 		const departedUrl = await departedInput.inputValue();
@@ -367,6 +371,7 @@ test("calendar subscriptions: closing a pending creation discards its late URL; 
 	).toBeVisible();
 	await goToSettings(page);
 	await expectCoarsePointer(page);
+	await confirmByRequest(page.request, "create-calendar-feed");
 	let release: (() => void) | undefined;
 	const barrier = new Promise<void>((resolve) => {
 		release = resolve;

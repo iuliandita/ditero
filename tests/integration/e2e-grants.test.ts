@@ -537,6 +537,12 @@ describe("POST /api/e2e/grants", () => {
 
 	test("a grant overlapping recipient deletion completes without deadlock", async () => {
 		const grant = await goodGrant();
+		const confirmed = await call("POST", "/api/auth/confirm-sign-in-factor", {
+			cookie: newcomerCookie,
+			body: { action: "delete-account", password: "pw-123456" },
+		});
+		expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+		const proof = confirmed.headers.getSetCookie()[0].split(";", 1)[0];
 		const blocker = await pool.connect();
 		let deleting: Promise<Response> | undefined;
 		let granting: Promise<Response> | undefined;
@@ -550,7 +556,7 @@ describe("POST /api/e2e/grants", () => {
 				await blocker.query<{ pid: number }>("select pg_backend_pid() as pid")
 			).rows[0]?.pid;
 			deleting = call("POST", "/api/account/delete", {
-				cookie: newcomerCookie,
+				cookie: `${newcomerCookie}; ${proof}`,
 				body: { acknowledgeKeyLoss: true },
 			});
 			let deletionPid: number | undefined;

@@ -28,6 +28,8 @@ export async function createPersonalAccessToken(
 	pool: Pool,
 	userId: string,
 	input: unknown,
+	// The HTTP route always passes this; it returns the step that spends the proof.
+	authorize?: (client: PoolClient) => Promise<() => Promise<void>>,
 ) {
 	const parsed = tokenCreateSchema.safeParse(input);
 	if (!parsed.success)
@@ -43,6 +45,7 @@ export async function createPersonalAccessToken(
 			[userId],
 		);
 		if (!live.rowCount) throw new UserContextError();
+		const spendProof = await authorize?.(client);
 		const count = await client.query<{ count: number }>(
 			`select count(*)::integer as count from personal_access_token
 			where user_id = $1 and revoked_at is null and expires_at > statement_timestamp()`,
@@ -54,6 +57,7 @@ export async function createPersonalAccessToken(
 				"token-limit",
 				"Revoke an active token before creating another",
 			);
+		await spendProof?.();
 		const result = await client.query<TokenMetadata>(
 			`insert into personal_access_token
 			(id, user_id, name, token_hash, hint, access, created_at, expires_at)

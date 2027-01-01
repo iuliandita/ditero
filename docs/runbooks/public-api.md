@@ -14,7 +14,11 @@ Expiry defaults to 90 days and is limited to 365 days. Each account can have up 
 Listing tokens returns metadata only. Revoke unused tokens in the same settings
 section. Account deletion removes token records.
 
-Token management requires a browser session and same-origin requests. A bearer
+Token management requires a browser session and same-origin requests. Creating a
+token also asks for your password, or for a sign-in from the last five minutes when
+the account has no password. Without that confirmation the request returns 403 with
+`PASSWORD_CONFIRMATION_REQUIRED` or `SIGN_IN_CONFIRMATION_REQUIRED`. Listing and
+revoking tokens, and every request made with a token, need no confirmation. A bearer
 token cannot create another token. Native accounts open browser settings for this
 operation.
 
@@ -478,7 +482,9 @@ creation, rename, recolor or deletion are provided by this endpoint.
 Account sessions manage calendar subscriptions through `GET /api/calendar-feeds`,
 `POST /api/calendar-feeds` and `DELETE /api/calendar-feeds/:id`. Creation accepts
 only `name`, `listId` and `expiresInDays` (1–365, default 90). There can be at most
-20 active feeds per account. Viewer membership is sufficient. The server returns
+20 active feeds per account. Viewer membership is sufficient. Creation needs the same
+confirmation as a new access token and returns the same 403 codes without it. Listing,
+revoking and downloading do not. The server returns
 a secret and relative `/api/v1/calendar-feeds/:secret/calendar.ics` path once.
 Combine that path with your trusted configured server origin; it is a read-only
 capability independent of personal access tokens. Treat the URL as a secret.

@@ -12,6 +12,7 @@ import {
 	calendarFeedRoutes,
 	publicApiRoutes,
 } from "../../src/server/public-api/routes.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -566,6 +567,7 @@ test("management routes retain cookie authentication and origin guards", async (
 		runtime,
 		makeGuards(["http://localhost"], async () => null),
 		async () => true,
+		acceptProof,
 	);
 	const response = await management.handle(
 		new Request("http://localhost/api/calendar-feeds"),

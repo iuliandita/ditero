@@ -1,5 +1,9 @@
 import { Elysia } from "elysia";
 import type { Pool } from "pg";
+import {
+	confirmationRefusal,
+	type RequireActionProof,
+} from "../../auth/factor-confirmation.ts";
 import type { Guards } from "../guards.ts";
 import {
 	bootstrapNativeWorkspace,
@@ -23,6 +27,7 @@ export type NativeAuthDependencies = {
 	pool: Pool;
 	sessions: Sessions;
 	guards: Pick<Guards, "guardedPost" | "guardedGet">;
+	requireProof: RequireActionProof;
 	rateLimit: (request: Request, peerAddress?: string) => Promise<boolean>;
 	signZeroToken: (session: NativeSession) => Promise<string>;
 };
@@ -68,11 +73,26 @@ export function nativeAuthRoutes(deps: NativeAuthDependencies) {
 		if (!body.ok) return reply("invalid-request", body.status);
 		const input = parseApprove(body.value);
 		if (!input) return reply("invalid-request", 400);
-		const outcome = await store.approve(
-			input.grantId,
-			session.user.id,
-			session.session.id,
-		);
+		let outcome: Awaited<ReturnType<typeof store.approve>>;
+		try {
+			outcome = await store.approve(
+				input.grantId,
+				session.user.id,
+				session.session.id,
+				(client) =>
+					deps.requireProof(
+						client,
+						request,
+						session,
+						"approve-device",
+						input.grantId,
+					),
+			);
+		} catch (error) {
+			const refusal = confirmationRefusal(error);
+			if (refusal) return reply(refusal.code, 403);
+			throw error;
+		}
 		if (outcome === "busy") return reply("busy", 503, { "retry-after": "2" });
 		if (outcome !== "approved") return reply("invalid-grant", 400);
 		return ok({ approved: true });

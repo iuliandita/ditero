@@ -16,6 +16,7 @@ import type { Guards, Session } from "../../src/server/guards.ts";
 import { withProducerAuthority } from "../../src/server/notifications/producer-authority.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -164,7 +165,7 @@ test("a member of workspaces with mixed-case ids can delete the account", async 
 				handler(request, session),
 	};
 	const response = await new Elysia()
-		.use(accountDeletionRoutes(pool, guards))
+		.use(accountDeletionRoutes(pool, guards, acceptProof))
 		.handle(
 			new Request("http://localhost/api/account/delete", {
 				method: "POST",

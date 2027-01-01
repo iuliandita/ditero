@@ -89,6 +89,19 @@ pending account proofs in the same transaction. The browser making the change
 receives a new session cookie. Start any pending device sign-in again if its
 approval was tied to an ended session. See [security](../security.md) for the
 additional recovery steps that run on a password reset.
+Approval needs fresh proof from the account owner. Without it the endpoint returns
+403 with `SIGN_IN_CONFIRMATION_REQUIRED`. The page then calls
+`POST /api/auth/confirm-sign-in-factor` with `{ "action": "approve-device",
+"grantId": "..." }` and repeats the approval. That call succeeds without a password
+when the browser completed a sign-in, including any local second factor, after the
+grant was created, so signing in for the request adds no step. In a browser that was
+already signed in, it returns `PASSWORD_CONFIRMATION_REQUIRED` and the page asks for
+the password. An account without a password needs a sign-in from the last five
+minutes, otherwise it gets `SESSION_NOT_FRESH`; **Use a different account** signs
+out and returns to the same request. The proof works once, for that grant and
+browser session only. Cancel needs no proof, and devices that are already approved
+are unaffected. Reload approval pages that were open during the upgrade. See
+[security](../security.md#authentication).
 Approval derives the user and approving session from the browser, not from
 request fields. A native session cannot approve another grant. There is no
 caller-supplied callback URL.

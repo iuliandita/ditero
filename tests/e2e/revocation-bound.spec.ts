@@ -3,7 +3,12 @@ import { expect, test } from "@playwright/test";
 import { encodeSecProtocols } from "../../node_modules/@rocicorp/zero/out/zero-protocol/src/connect.js";
 import { clientSchemaFrom } from "../../node_modules/@rocicorp/zero/out/zero-schema/src/builder/schema-builder.js";
 import { schema } from "../../src/zero/schema.gen.ts";
-import { configuredOrigin, uniqueEmail, webOrigin } from "./helpers.ts";
+import {
+	configuredOrigin,
+	confirmByRequest,
+	uniqueEmail,
+	webOrigin,
+} from "./helpers.ts";
 
 for (const kind of ["browser", "native"] as const) {
 	test(`${kind} revocation closes an already authorized Zero subscription within the shipped interval`, async ({
@@ -47,6 +52,7 @@ for (const kind of ["browser", "native"] as const) {
 				});
 				expect(grant.status()).toBe(200);
 				const { grantId } = (await grant.json()) as { grantId: string };
+				await confirmByRequest(request, "approve-device", { grantId });
 				expect(
 					(
 						await request.post("/api/native/grants/approve", {

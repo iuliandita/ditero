@@ -35,6 +35,7 @@ import {
 import { normalizeDisplayName, signupDisplayName } from "./display-name.ts";
 import { withFieldEncryption } from "./encrypted-adapter.ts";
 import {
+	actionProof,
 	factorConfirmation,
 	limitPasswordChecks,
 	requireFactorConfirmation,
@@ -490,6 +491,8 @@ export const auth = betterAuth({
 			: []),
 	],
 });
+
+export const requireActionProof = actionProof(auth.$context);
 
 type HookContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
 

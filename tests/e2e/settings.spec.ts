@@ -3,8 +3,10 @@ import { expect, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
 import {
 	chooseOption,
+	confirmPassword,
 	goToSettings,
 	openMoreOptions,
+	passwordConfirmation,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -570,4 +572,38 @@ test("passkeys do not claim none before the list answers", async ({ page }) => {
 	await expect(page.getByTestId("passkeys-empty")).toBeVisible({
 		timeout: 15_000,
 	});
+});
+
+test("creating an access token confirms the password and keeps the form", async ({
+	page,
+}) => {
+	await openSettings(page, "access-token");
+	const panel = page.getByTestId("personal-access-tokens");
+	await panel
+		.getByRole("button", { name: "Create token", exact: true })
+		.click();
+	const dialog = page.getByTestId("pat-dialog");
+	const name = dialog.getByLabel("Token name", { exact: true });
+	await name.fill("Laptop");
+	const create = dialog.getByRole("button", {
+		name: "Create token",
+		exact: true,
+	});
+	await create.click();
+	const confirmation = passwordConfirmation(page);
+	await expect(confirmation.getByLabel("Current password")).toBeFocused();
+	await confirmation
+		.getByRole("button", { name: "Close", exact: true })
+		.click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(create).toBeFocused();
+	await expect(name).toHaveValue("Laptop");
+	const listed = async () =>
+		(await (await page.request.get("/api/personal-access-tokens")).json()).data;
+	expect(await listed()).toEqual([]);
+
+	await create.click();
+	await confirmPassword(page);
+	await expect(dialog.getByRole("textbox")).toHaveValue(/^ditero_pat_/);
+	expect(await listed()).toHaveLength(1);
 });

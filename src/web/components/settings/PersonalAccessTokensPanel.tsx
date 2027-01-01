@@ -6,6 +6,12 @@ import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { authClient } from "../../lib/auth-client.ts";
 import { copyText } from "../../lib/clipboard.ts";
+import {
+	confirmationMessage,
+	passwordRequired,
+	settle,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
 import { Button } from "../ui/button.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
 import {
@@ -17,6 +23,7 @@ import {
 	DialogTitle,
 } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
 const metadataSchema = z.object({
 	id: z.uuid(),
@@ -92,7 +99,7 @@ export function tokenErrorMessage(failure: unknown): string {
 				return m.pat_error_missing();
 		}
 	}
-	return m.pat_error_failed();
+	return confirmationMessage(failure) ?? m.pat_error_failed();
 }
 
 const CURL_EXAMPLE =
@@ -123,7 +130,9 @@ function TokenAccountPanel() {
 	const [secret, setSecret] = useState<string | null>(null);
 	const [copyStatus, setCopyStatus] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [revision, setRevision] = useState(0);
+	const submit = useRef<HTMLButtonElement>(null);
 	const owner = useRef(0);
 	const dialogOwner = useRef(0);
 	const action = useRef<AbortController | null>(null);
@@ -163,6 +172,7 @@ function TokenAccountPanel() {
 		action.current = null;
 		locked.current = false;
 		setBusy(false);
+		setConfirming(false);
 		setSecret(null);
 		setCopyStatus(null);
 		setError(null);
@@ -191,14 +201,23 @@ function TokenAccountPanel() {
 		action.current = controller;
 		const epoch = dialogOwner.current;
 		try {
-			const result = await requestPersonalAccessTokens("", createdSchema, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(parsed.data),
-				signal: controller.signal,
-			});
+			const result = await withRecentSignIn("create-access-token", () =>
+				settle(
+					requestPersonalAccessTokens("", createdSchema, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(parsed.data),
+						signal: controller.signal,
+					}),
+				),
+			);
 			if (controller.signal.aborted || epoch !== dialogOwner.current) return;
-			setSecret(result.token);
+			if (passwordRequired(result.error)) {
+				setConfirming(true);
+				return;
+			}
+			if (!result.data) throw result.error;
+			setSecret(result.data.token);
 			setRevision((value) => value + 1);
 		} catch (failure) {
 			if (!controller.signal.aborted && epoch === dialogOwner.current)
@@ -407,7 +426,11 @@ function TokenAccountPanel() {
 								</p>
 							)}
 							<DialogFooter>
-								<Button type="submit" disabled={busy || !name.trim()}>
+								<Button
+									ref={submit}
+									type="submit"
+									disabled={busy || !name.trim()}
+								>
 									{m.pat_create()}
 								</Button>
 							</DialogFooter>
@@ -415,6 +438,17 @@ function TokenAccountPanel() {
 					)}
 				</DialogContent>
 			</Dialog>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="create-access-token"
+					returnFocus={submit}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void create();
+					}}
+				/>
+			)}
 		</div>
 	);
 }
