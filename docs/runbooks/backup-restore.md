@@ -522,7 +522,9 @@ tries again.
 
 If the damage only shows while Ditero runs, later edits can no longer be saved on
 the device. Ditero then says "Not saved on this device" and keeps them only once
-they reach the server. The next start sets the damaged database aside.
+they reach the server. It says so at the next edit, or earlier if its regular
+background work finds the damage first. The next start sets the damaged database
+aside.
 
 The browser also stores a list of its Ditero databases. If that list is damaged,
 Ditero runs without a local database at every start, shows "Local data is

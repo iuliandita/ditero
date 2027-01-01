@@ -169,6 +169,7 @@ export function AppZeroProvider({
 							console.error("Zero local storage failed", failure);
 							tracker.setStorageFailed();
 						},
+						onLocalDamage: tracker.setStorageFailed,
 					});
 					owner = registerZeroClient(
 						userID,
