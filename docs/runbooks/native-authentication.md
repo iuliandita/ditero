@@ -268,7 +268,8 @@ session or device. Success returns `{ "revoked": true }`; already invalid,
 expired, revoked, or deleted-user credentials return 401. Browser sessions and
 other devices remain usable. New native lookups and previously issued Zero JWTs
 lose authorization after commit; the existing cache-stream limitation above
-still applies.
+still applies. Revocation does not wait for a push that is being sent; see
+[Native push delivery](native-push.md) for what can still arrive.
 
 The native client must retire its local sync client before changing account
 ownership and report network or local credential-cleanup failures truthfully.

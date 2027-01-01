@@ -78,6 +78,16 @@ Each notification produces a separate outbox row per registration with independe
 idempotency, bounded retries, and attempt history. Dispatch rechecks the live
 account, session, device, registration, and current task membership. Replaced,
 unregistered, expired, or revoked targets do not receive queued notifications.
+
+Every attempt, including a retry, makes this check in a short transaction that
+ends before the provider request, so a slow provider does not delay task edits or
+a revocation. Once a sign-out, unregistration, membership removal, or account
+deletion has committed, no later attempt passes the check. An attempt that passed
+it just before can still reach the provider, up to the notification deadline
+(`DITERO_NOTIFY_DEADLINE_MS`, 15 seconds by default), and a push the provider has
+already accepted can still arrive. Such a push contains only the identifiers
+described below; opening it requires a live session and current membership.
+
 Confirmed expired subscriptions retire exactly that registration; a replacement
 is preserved. The existing quiet-hours, producer activation, and escalation rules
 also apply to native targets. Native pushes carry no acknowledgement capability;

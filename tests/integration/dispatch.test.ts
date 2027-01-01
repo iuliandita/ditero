@@ -4,6 +4,7 @@
 // real query, and "every adapter result is recorded" is a delivery_attempt
 // assertion. All outbound HTTP is an injected double -- these tests must never
 // touch the network.
+import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { eq, inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
@@ -27,6 +28,8 @@ import {
 } from "../../src/server/notifications/capability.ts";
 import { createSendFn } from "../../src/server/notifications/dispatch.ts";
 import { workerTick } from "../../src/server/notifications/worker.ts";
+import { mutators } from "../../src/zero/mutators.ts";
+import { schema } from "../../src/zero/schema.gen.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -221,6 +224,49 @@ afterAll(async () => {
 });
 
 describe("dispatch", () => {
+	it("does not make the recipient's edits wait for a slow mail server", async () => {
+		await seedChannel(OWNER, "email", { address: "owner@example.test" });
+		await seedReminder("dp-rs-mail", OWNER);
+		await seedOutbox("dp-slow-mail", {
+			reminderStateId: "dp-rs-mail",
+			channelKind: "email",
+		});
+		const impatient = new Pool({
+			connectionString: databaseURL,
+			options: "-c lock_timeout=2000",
+		});
+		const { adapter, sent } = stubAdapter("email", async () => {
+			await zeroNodePg(schema, impatient).transaction((tx) =>
+				mutators.list.update.fn({
+					tx,
+					ctx: { id: OWNER },
+					args: { id: LIST, title: "Renamed during the send" },
+				}),
+			);
+			return { ok: true, status: 250 };
+		});
+		try {
+			await workerTick(db, {
+				send: createSendFn({ ...deps, adapters: { email: adapter } }),
+				timing,
+				replicaId: REPLICA,
+			});
+		} finally {
+			await impatient.end();
+		}
+		expect((await attemptsFor("dp-slow-mail"))[0]).toMatchObject({
+			retryClass: "ok",
+			error: null,
+		});
+		const token = sent[0].payload.ackUrl?.split("/").at(-1) ?? "";
+		expect(
+			await db
+				.select({ recipient: tables.ackCapability.recipientUserId })
+				.from(tables.ackCapability)
+				.where(eq(tables.ackCapability.tokenHash, hashAckToken(token))),
+		).toEqual([{ recipient: OWNER }]);
+	});
+
 	it("mints an ack capability and passes its URL to the adapter", async () => {
 		await seedChannel(OWNER, "ntfy");
 		const reminderId = await seedReminder("dp-r1", OWNER);
