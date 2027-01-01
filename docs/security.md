@@ -93,8 +93,9 @@ password change or session revocation also takes, so either of them ends an
 unused confirmation first or waits for the action. A refused action keeps the
 confirmation until it expires. A device confirmation is valid for that one request.
 A sign-in completed in that browser after the device made its request also confirms
-it, even for an account with a password; an earlier sign-in does not. Leaving a
-request unapproved needs no confirmation. Personal access tokens, existing calendar
+it, even for an account with a password. An earlier sign-in does not confirm it for
+an account with a password; without one, any sign-in from the last five minutes
+does. Leaving a request unapproved needs no confirmation. Personal access tokens, existing calendar
 links and approved devices keep working without one. Inbound webhooks are created
 with a write token, so they have no separate confirmation.
 
