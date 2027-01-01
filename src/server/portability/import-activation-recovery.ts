@@ -284,7 +284,7 @@ async function buildSnapshot(
 			`select m.id,m.user_id,m.role,u.name from membership m
 			join "user" u on u.id=m.user_id and u.deleted_at is null
 			where m.workspace_id=$1 and m.user_id=any($2::text[])
-			order by m.id for share`,
+			order by m.id collate "C" for share`,
 			[discovered.workspace_id, lockedUsers],
 		)
 	).rows;
@@ -318,7 +318,7 @@ async function buildSnapshot(
 			due_at: Date | null;
 			title: string;
 		}>(
-			"select id,list_id,parent_id,fallback_user_id,due_at,title from task where id=any($1::text[]) order by id for update",
+			'select id,list_id,parent_id,fallback_user_id,due_at,title from task where id=any($1::text[]) order by id collate "C" for update',
 			[ids],
 		)
 	).rows;
@@ -371,14 +371,14 @@ async function buildSnapshot(
 	const publicationEvidence = reviewBudget(guard, pairProbe, recipientProbe);
 	const pairs = (
 		await client.query<PairRow>(
-			"select id,task_id,user_id from task_assignee where task_id=$1 order by id for share",
+			'select id,task_id,user_id from task_assignee where task_id=$1 order by id collate "C" for share',
 			[taskId],
 		)
 	).rows;
 	const recipients = (
 		await client.query<RecipientRow>(
 			`select user_id,active,generation,cutoff,overdue_suppressed_due_at
-			from task_notification_recipient where task_id=$1 order by user_id for update`,
+			from task_notification_recipient where task_id=$1 order by user_id collate "C" for update`,
 			[taskId],
 		)
 	).rows;

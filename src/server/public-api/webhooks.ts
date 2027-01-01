@@ -17,8 +17,8 @@ import {
 import { withPersonalAccessToken } from "./tokens.ts";
 import {
 	createApiTaskTx,
-	type FlushApiEvents,
-	flushApiEvents,
+	type QueueApiEvents,
+	queueApiEvents,
 } from "./write.ts";
 
 type WebhookMetadata = {
@@ -175,7 +175,7 @@ export async function deliverWebhook(
 	secret: string | null,
 	routeId: string,
 	delivery: WebhookDelivery,
-	flush?: FlushApiEvents,
+	queue?: QueueApiEvents,
 ): Promise<Response> {
 	if (!secret || !validWebhookSecret(secret)) throw unauthorized();
 	const hash = sha256(secret);
@@ -269,6 +269,7 @@ export async function deliverWebhook(
 		}
 		if ((await hookValid("clock_timestamp()", "")).rowCount !== 1)
 			throw unauthorized();
+		await queueApiEvents(client, events, queue);
 		await client.query("commit");
 		response = apiResult(
 			{ id: taskId, listId: hook.listId, replayed },
@@ -281,6 +282,5 @@ export async function deliverWebhook(
 	} finally {
 		client.release();
 	}
-	await flushApiEvents(pool, events, flush);
 	return response;
 }

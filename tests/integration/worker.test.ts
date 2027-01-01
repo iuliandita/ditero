@@ -18,7 +18,10 @@ import type { WorkerTiming } from "../../src/config/worker.ts";
 import * as tables from "../../src/db/schema.ts";
 import type { ProviderResult } from "../../src/domain/notification-retry.ts";
 import { MAX_ATTEMPTS } from "../../src/domain/notification-retry.ts";
-import { enqueueOutbox } from "../../src/server/notifications/outbox.ts";
+import {
+	enqueueOutbox,
+	enqueueOutboxBatch,
+} from "../../src/server/notifications/outbox.ts";
 import {
 	claimBatch,
 	claimBatchSql,
@@ -774,6 +777,31 @@ describe("capacity and pruning", () => {
 		const options = { maxQueuedPerUser: 2, refusedLogged: new Set<string>() };
 		expect(await enqueueOutbox(db, insert, options)).toBe("inserted");
 		expect(await enqueueOutbox(db, insert, options)).toBe("duplicate");
+	});
+
+	test("a batch fills each recipient's own room and reports every row", async () => {
+		await seedOutbox("wk-batch-known");
+		const row = (recipientUserId: string, idempotencyKey: string) => ({
+			reminderStateId: null,
+			recipientUserId,
+			channelKind: "ntfy" as const,
+			payload: {},
+			idempotencyKey,
+			nextAttemptAt: new Date(),
+		});
+		expect(
+			await enqueueOutboxBatch(
+				db,
+				[
+					row(OWNER, "wk-batch-known"),
+					row(OWNER, "wk-batch-1"),
+					row(OTHER, "wk-batch-2"),
+					row(OWNER, "wk-batch-3"),
+					row(OTHER, "wk-batch-4"),
+				],
+				{ maxQueuedPerUser: 2, refusedLogged: new Set() },
+			),
+		).toEqual(["duplicate", "inserted", "inserted", "refused", "inserted"]);
 	});
 
 	test("sent, abandoned and failed rows are pruned past the retention window", async () => {

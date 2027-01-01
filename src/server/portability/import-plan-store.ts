@@ -201,7 +201,7 @@ export async function importTransaction<T>(
 				for (let offset = 0; offset < userIds.length; offset += 256) {
 					const batch = userIds.slice(offset, offset + 256);
 					const live = await bounded.query(
-						'select id from "user" where id = any($1::text[]) and deleted_at is null order by id for share',
+						'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
 						[batch],
 					);
 					if (live.rowCount !== batch.length)
@@ -274,7 +274,7 @@ async function authorizeMappings(
 		fail("invalid-principal-mapping", 400);
 	const workspaceIds = [...new Set(Object.values(mappings.workspaces))].sort();
 	const callers = await client.query<{ workspace_id: string; role: Role }>(
-		`select m.workspace_id, m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by m.id ${v4 ? "" : "for share of m, w"}`,
+		`select m.workspace_id, m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by w.id collate "C", m.id collate "C" ${v4 ? "" : "for share of w, m"}`,
 		[ownerId, workspaceIds],
 	);
 	if (
@@ -290,13 +290,13 @@ async function authorizeMappings(
 		),
 	].sort();
 	const live = await client.query(
-		`select id from "user" where id = any($1::text[]) and deleted_at is null order by id ${v4 ? "" : "for key share"}`,
+		`select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" ${v4 ? "" : "for key share"}`,
 		[principals],
 	);
 	if (live.rowCount !== principals.length)
 		fail("invalid-principal-mapping", 403);
 	const seats = await client.query<{ user_id: string; workspace_id: string }>(
-		`select user_id, workspace_id from membership where user_id = any($1::text[]) and workspace_id = any($2::text[]) order by id ${v4 ? "" : "for share"}`,
+		`select user_id, workspace_id from membership where user_id = any($1::text[]) and workspace_id = any($2::text[]) order by id collate "C" ${v4 ? "" : "for share"}`,
 		[principals, workspaceIds],
 	);
 	const existing = new Set(
@@ -453,7 +453,7 @@ export async function saveImportPlan(
 					),
 				].sort();
 				const live = await client.query(
-					'select id from "user" where id = any($1::text[]) and deleted_at is null order by id for share',
+					'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
 					[assignees],
 				);
 				if (live.rowCount !== assignees.length)

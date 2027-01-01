@@ -48,10 +48,10 @@ const flushed: CollectedEvent[][] = [];
 const app = publicApiRoutes(
 	runtime,
 	async () => true,
-	async (events) => {
+	async (events, client) => {
 		expect(
 			(
-				await admin.query(
+				await client.query(
 					"select count(*)::int n from public_api_request where user_id=any($1::text[])",
 					[[alice, bob]],
 				)
@@ -488,7 +488,7 @@ async function nativeLabels(labelIds: string[], hold?: () => Promise<void>) {
 	}
 }
 
-test("Member replacement commits assignments, labels, one receipt and native notice before flushing", async () => {
+test("Member replacement commits assignments, labels, one receipt and one native notice", async () => {
 	const input = await body(bobToken);
 	input.assigneeIds = [alice];
 	const response = await edit(input, randomUUID(), bobToken);

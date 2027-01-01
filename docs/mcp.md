@@ -316,7 +316,8 @@ Strict descriptor guards reject unknown fields, accessors and malformed Unicode
 before serialization. Create/update payloads are bounded to 64 KiB, deletion to
 4 KiB and protocol arguments to 64 KiB. Creation and editing preserve exact body
 whitespace and share the native 10,000-character limit. Creation-only lexical
-mentions notify current members after commit without invitations or grants.
+mentions queue notices for current members with the comment, without invitations or
+grants.
 Native author/write authority governs editing; author or Admin/Owner governs
 deletion, with Admin/Owner required for imported/null-author comments. Committed
 attachments retire for garbage collection under the explicit deletion scope.

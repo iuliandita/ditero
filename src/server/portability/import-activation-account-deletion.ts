@@ -108,15 +108,15 @@ export async function lockAccountActivationRows(
 		await lockPages(
 			client,
 			`select id from list where workspace_id = any($1::text[])
-			and ($2::text is null or id > $2) order by id limit $3 for update`,
+			and ($2::text is null or id collate "C" > $2) order by id collate "C" limit $3 for update`,
 			workspaceIds,
 		);
 		await lockPages(
 			client,
 			`select t.id from task t join list l on l.id = t.list_id
 			where l.workspace_id = any($1::text[])
-			and ($2::text is null or t.id > $2)
-			order by t.id limit $3 for update of t`,
+			and ($2::text is null or t.id collate "C" > $2)
+			order by t.id collate "C" limit $3 for update of t`,
 			workspaceIds,
 		);
 		await lockPages(
@@ -124,8 +124,8 @@ export async function lockAccountActivationRows(
 			`select p.id from task_assignee p
 			join task t on t.id = p.task_id join list l on l.id = t.list_id
 			where l.workspace_id = any($1::text[])
-			and ($2::text is null or p.id > $2)
-			order by p.id limit $3 for update of p`,
+			and ($2::text is null or p.id collate "C" > $2)
+			order by p.id collate "C" limit $3 for update of p`,
 			workspaceIds,
 		);
 		await lockPages(
@@ -133,8 +133,8 @@ export async function lockAccountActivationRows(
 			`select g.task_id as id from task_notification_activation g
 			join task t on t.id = g.task_id join list l on l.id = t.list_id
 			where l.workspace_id = any($1::text[])
-			and ($2::text is null or g.task_id > $2)
-			order by g.task_id limit $3 for update of g`,
+			and ($2::text is null or g.task_id collate "C" > $2)
+			order by g.task_id collate "C" limit $3 for update of g`,
 			workspaceIds,
 		);
 		let taskId: string | null = null;
@@ -147,8 +147,8 @@ export async function lockAccountActivationRows(
 				`select r.task_id, r.user_id from task_notification_recipient r
 				join task t on t.id = r.task_id join list l on l.id = t.list_id
 				where l.workspace_id = any($1::text[])
-				and ($2::text is null or (r.task_id,r.user_id) > ($2,$3))
-				order by r.task_id,r.user_id limit $4 for update of r`,
+				and ($2::text is null or (r.task_id collate "C",r.user_id collate "C") > ($2,$3))
+				order by r.task_id collate "C",r.user_id collate "C" limit $4 for update of r`,
 				[workspaceIds, taskId, recipientId, PAGE_SIZE],
 			);
 			if (result.rows.length === 0) break;

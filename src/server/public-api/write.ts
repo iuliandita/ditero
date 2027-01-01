@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
-import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool, PoolClient } from "pg";
-import * as tables from "../../db/schema.ts";
 import { mutatorErrorCode } from "../../domain/mutator-error.ts";
 import { PublicApiError } from "../../domain/public-api.ts";
 import {
@@ -19,13 +17,16 @@ import {
 } from "../../zero/task-activation.ts";
 import {
 	type CollectedEvent,
-	enqueueEventsSafely,
+	queueEvents,
 	withEventCollector,
 } from "../notifications/events.ts";
 import { readApiResource } from "./read.ts";
 import { type ApiActor, withPersonalAccessToken } from "./tokens.ts";
 
-export type FlushApiEvents = (events: CollectedEvent[]) => Promise<void>;
+export type QueueApiEvents = (
+	events: CollectedEvent[],
+	client: PoolClient,
+) => Promise<void>;
 const TASK_QUERY = {
 	limit: 1,
 	after: null,
@@ -275,19 +276,14 @@ async function createTask(
 	}
 }
 
-export async function flushApiEvents(
-	pool: Pool,
+// Call before the caller commits; a failure must roll the write back.
+export async function queueApiEvents(
+	client: PoolClient,
 	events: CollectedEvent[],
-	flush?: FlushApiEvents,
+	queue?: QueueApiEvents,
 ): Promise<void> {
 	if (!events.length) return;
-	if (flush) {
-		try {
-			await flush(events);
-		} catch {
-			console.error("public API notification enqueue after commit failed");
-		}
-	} else await enqueueEventsSafely(drizzle(pool, { schema: tables }), events);
+	await (queue ? queue(events, client) : queueEvents(client, events));
 }
 
 export async function writeApiTask(
@@ -295,18 +291,21 @@ export async function writeApiTask(
 	token: string | null,
 	input: ApiTaskCreate,
 	requestId: string,
-	flush?: FlushApiEvents,
+	queue?: QueueApiEvents,
 ): Promise<Response> {
-	const events: CollectedEvent[] = [];
 	let creationLocksHeld = false;
-	const response = await withPersonalAccessToken(
+	return withPersonalAccessToken(
 		pool,
 		token,
 		"write",
-		(client, actor) =>
-			withEventCollector(events, () =>
+		async (client, actor) => {
+			const events: CollectedEvent[] = [];
+			const response = await withEventCollector(events, () =>
 				createTask(client, actor, input, requestId, creationLocksHeld),
-			),
+			);
+			await queueApiEvents(client, events, queue);
+			return response;
+		},
 		async (client, userId) => {
 			creationLocksHeld = await prelockCreateAuthority(
 				client,
@@ -316,6 +315,4 @@ export async function writeApiTask(
 			);
 		},
 	);
-	await flushApiEvents(pool, events, flush);
-	return response;
 }

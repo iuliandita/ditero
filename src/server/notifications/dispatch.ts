@@ -42,6 +42,7 @@ import {
 	ackToken,
 	hashAckToken,
 } from "./capability.ts";
+import { deliveryRefusal } from "./delivery-authority.ts";
 import { EmailBudgetExhausted, withEmailBudget } from "./email-budget.ts";
 import { createNativeDelivery } from "./native-delivery.ts";
 import type { OutboxRow, SendFn } from "./worker.ts";
@@ -289,6 +290,8 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 				};
 			const send = async (database: ChannelDatabase) => {
 				const ackUrl = await mintAckUrl(database, row, deps.ackBaseUrl);
+				const refusal = await deliveryRefusal(database, row);
+				if (refusal) return refusal;
 				return await adapter.send(
 					channel.config,
 					{ ...payload, ackUrl },

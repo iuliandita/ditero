@@ -233,7 +233,7 @@ export async function lockInviteMembership(
 		)[0],
 	);
 	const members = await query(
-		"select id,user_id,workspace_id,role from membership where user_id=any($1::text[]) and workspace_id=$2 order by id",
+		'select id,user_id,workspace_id,role from membership where user_id=any($1::text[]) and workspace_id=$2 order by id collate "C"',
 		[userIds, input.workspaceId],
 	);
 	if (members.length !== memberCount) throw new InviteAuthorityChanged();
@@ -264,7 +264,7 @@ export async function lockInviteMembership(
 		!same(
 			members,
 			await query(
-				"select id,user_id,workspace_id,role from membership where user_id=any($1::text[]) and workspace_id=$2 order by id",
+				'select id,user_id,workspace_id,role from membership where user_id=any($1::text[]) and workspace_id=$2 order by id collate "C"',
 				[userIds, input.workspaceId],
 			),
 		)
@@ -355,7 +355,7 @@ export async function lockInviteTask(
 		)[0],
 	);
 	const observedMembers = await query(
-		"select id, user_id, workspace_id, role from membership where user_id = any($1::text[]) and workspace_id = $2 order by id",
+		'select id, user_id, workspace_id, role from membership where user_id = any($1::text[]) and workspace_id = $2 order by id collate "C"',
 		[userIds, input.workspaceId],
 	);
 	if (observedMembers.length !== memberCount)
@@ -396,7 +396,7 @@ export async function lockInviteTask(
 		!same(
 			observedMembers,
 			await query(
-				"select id, user_id, workspace_id, role from membership where user_id = any($1::text[]) and workspace_id = $2 order by id",
+				'select id, user_id, workspace_id, role from membership where user_id = any($1::text[]) and workspace_id = $2 order by id collate "C"',
 				[userIds, input.workspaceId],
 			),
 		)
@@ -555,7 +555,7 @@ export async function lockInviteEvidence(
 	if (locked.lookup.kind === "native") return;
 	await selectEvidenceWriter(query, locked, true);
 	const pairs = await query(
-		"select id from task_assignee where task_id = $1 order by id for share",
+		'select id from task_assignee where task_id = $1 order by id collate "C" for share',
 		[locked.taskId],
 	);
 	if (pairs.length > MAX_EVIDENCE_ROWS)
@@ -580,7 +580,7 @@ export async function lockInviteEvidence(
 	);
 	const count = charge({ ...locked.evidence }, rows[0]);
 	const recipients = await query(
-		"select user_id from task_notification_recipient where task_id = $1 order by user_id for update",
+		'select user_id from task_notification_recipient where task_id = $1 order by user_id collate "C" for update',
 		[locked.taskId],
 	);
 	if (recipients.length !== count) throw new InviteAuthorityChanged();

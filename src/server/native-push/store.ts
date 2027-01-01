@@ -24,11 +24,12 @@ import {
 type StoredPushRegistration = PushRegistration | DesktopPushRegistration;
 
 // Authority is checked and locked at retrieval, not assumed from enqueue time.
+// Rows are locked in the order the OF list names them: the order writers use.
 const desktopAuthority = `(
  (jsonb_typeof(o.payload->'taskId')='string' and o.payload->>'taskId'<>'' and exists (
   select 1 from task t join list l on l.id=t.list_id join workspace w on w.id=l.workspace_id
   join membership m on m.workspace_id=w.id and m.user_id=$2
-  where t.id=o.payload->>'taskId' for share of t,l,w,m
+  where t.id=o.payload->>'taskId' for share of w,m,l,t
  )) or (not (o.payload ? 'taskId') and o.payload->>'kind'='key_grant'
  and jsonb_typeof(o.payload->'workspaceId')='string' and exists (
   select 1 from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2
@@ -108,7 +109,7 @@ export class NativePushStore {
 					from task t join list l on l.id=t.list_id
 					join workspace w on w.id=l.workspace_id
 					join membership m on m.workspace_id=w.id and m.user_id=$2
-					where t.id=$1 for share of t,l,w,m`,
+					where t.id=$1 for share of w,m,l,t`,
 						[raw.taskId, owner.userId],
 					);
 					const row = target.rows[0];
@@ -166,7 +167,7 @@ export class NativePushStore {
 				`select b.notification_id from native_desktop_mailbox b join notification_outbox o on o.id=b.notification_id
 				where b.registration_id=$1 and b.user_id=$2 and b.received_at is null and b.expires_at>clock_timestamp()
 				and o.recipient_user_id=$2 and o.native_registration_id=$1 and o.channel_kind='nativepush'
-				and ${desktopAuthority} order by b.notification_id limit $3 for share of b,o`,
+				and ${desktopAuthority} order by b.notification_id collate "C" limit $3 for share of b,o`,
 				[registrationId, owner.userId, DESKTOP_POLL_LIMIT],
 			);
 			return messages.rows.map((row) => ({

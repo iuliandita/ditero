@@ -77,6 +77,7 @@ import {
 	insertAccountSetupContent,
 	lockAccountSetupState,
 } from "./account-setup-store.ts";
+import { ConcurrentChangeError } from "./concurrent-change.ts";
 import { collectEvent } from "./event-sink.ts";
 import {
 	lockMembershipRoleChange,
@@ -190,6 +191,31 @@ async function resolveMentions(
 	return out;
 }
 
+// Queuing a mention locks its recipient, so everyone a comment can touch is
+// locked up front, users before the task, in the order every task write uses.
+// Locking them after the insert deadlocks with a concurrent assignment.
+async function lockCommentWrite(
+	tx: Transaction<Schema>,
+	authorId: string,
+	taskId: string,
+	mentioned: string[],
+): Promise<void> {
+	try {
+		await lockZeroTaskWrite(tx, authorId, {
+			taskIds: [taskId],
+			allowPending: true,
+			extraUserIds: mentioned,
+		});
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			/^Task activation .+ changed$/.test(error.message)
+		)
+			throw new ConcurrentChangeError(error.message, { cause: error });
+		throw error;
+	}
+}
+
 // Shared content-write gate. Callers resolve the workspace themselves (direct
 // arg, or via list / task->list) and pass it in.
 async function requireWrite(
@@ -254,7 +280,7 @@ async function requireFocusTask(
 		`select t.id from task t join list l on l.id=t.list_id
 		 join membership m on m.workspace_id=l.workspace_id
 		 where t.id=$1 and l.workspace_id=$2 and m.user_id=$3
-		 for share of t,l,m`,
+		 for share of m,l,t`,
 		[taskId, task.list.workspaceId, userId],
 	);
 	if (Array.from(rows).length !== 1)
@@ -1243,7 +1269,7 @@ export const mutatorDefinitions = {
 				});
 				await reconcileZeroActiveRecipients(tx, args.taskId, locked);
 				// Assigning yourself is not news. Collected, not enqueued: the
-				// server drains this after the mutation commits (server/notifications/
+				// server queues this in the same transaction (server/notifications/
 				// events.ts); on the client it is a no-op.
 				if (args.userId !== ctx.id) {
 					collectEvent({
@@ -2241,12 +2267,40 @@ export const mutatorDefinitions = {
 				body: commentArg,
 			}),
 			async ({ tx, ctx, args }) => {
-				const task = await tx.run(
+				let task = await tx.run(
 					zql.task.where("id", args.taskId).related("list").one(),
 				);
 				if (!task) throw new Error("task not found");
-				const list = task.list as List;
-				await requireWrite(tx, ctx.id, list.workspaceId);
+				const { workspaceId } = task.list as List;
+				await requireWrite(tx, ctx.id, workspaceId);
+				// Only mentions that resolve to a current member of this workspace are
+				// notified; a mention of anyone else is the invite-on-mention flow's
+				// job, not a notification. Self-mentions are excluded.
+				const mentioned = await resolveMentions(
+					tx,
+					args.body,
+					workspaceId,
+					ctx.id,
+				);
+				if (tx.location === "server") {
+					await lockCommentWrite(tx, ctx.id, args.taskId, mentioned);
+					task = await tx.run(
+						zql.task.where("id", args.taskId).related("list").one(),
+					);
+					if (!task) throw new Error("task not found");
+					const current = await resolveMentions(
+						tx,
+						args.body,
+						workspaceId,
+						ctx.id,
+					);
+					if (
+						(task.list as List).workspaceId !== workspaceId ||
+						current.length !== mentioned.length ||
+						current.some((userId) => !mentioned.includes(userId))
+					)
+						throw new ConcurrentChangeError("comment recipients changed");
+				}
 				const existing = await tx.run(zql.comment.where("id", args.id).one());
 				if (existing) {
 					if (
@@ -2272,15 +2326,7 @@ export const mutatorDefinitions = {
 					created.body !== args.body
 				)
 					throw new Error("comment creation conflicts with existing state");
-				// Only mentions that resolve to a current member of this workspace are
-				// notified; a mention of anyone else is the invite-on-mention flow's
-				// job, not a notification. Self-mentions are excluded.
-				for (const userId of await resolveMentions(
-					tx,
-					args.body,
-					list.workspaceId,
-					ctx.id,
-				)) {
+				for (const userId of mentioned) {
 					collectEvent({
 						recipientUserId: userId,
 						event: {

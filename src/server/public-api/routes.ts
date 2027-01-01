@@ -87,9 +87,28 @@ import {
 	listWebhooks,
 	revokeWebhook,
 } from "./webhooks.ts";
-import { type FlushApiEvents, writeApiTask } from "./write.ts";
+import { type QueueApiEvents, writeApiTask } from "./write.ts";
 
 type RateLimit = (request: Request, peerAddress?: string) => Promise<boolean>;
+
+// Serialization failure, deadlock, lock timeout, canceled statement.
+const RETRYABLE_SQLSTATE = /^(40001|40P01|55P03|57014)$/;
+
+// Drizzle wraps the driver's error, so the code can sit anywhere on the chain.
+function isRetryable(error: unknown): boolean {
+	for (
+		let current = error, depth = 0;
+		current instanceof Error && depth < 5;
+		current = current.cause, depth++
+	)
+		if (
+			"code" in current &&
+			typeof current.code === "string" &&
+			RETRYABLE_SQLSTATE.test(current.code)
+		)
+			return true;
+	return false;
+}
 
 async function apiRequest(run: () => Promise<unknown>): Promise<unknown> {
 	try {
@@ -100,14 +119,7 @@ async function apiRequest(run: () => Promise<unknown>): Promise<unknown> {
 			return publicApiProblem(
 				new PublicApiError(401, "unauthorized", "Authentication is required"),
 			);
-		if (
-			error &&
-			typeof error === "object" &&
-			"code" in error &&
-			(error.code === "55P03" ||
-				error.code === "57014" ||
-				error.code === "40P01")
-		) {
+		if (isRetryable(error)) {
 			return publicApiProblem(
 				new PublicApiError(503, "temporarily-unavailable", "Try again shortly"),
 			);
@@ -313,7 +325,7 @@ export function calendarFeedRoutes(
 export function publicApiRoutes(
 	pool: Pool,
 	rateLimit: RateLimit,
-	flushEvents?: FlushApiEvents,
+	queueEvents?: QueueApiEvents,
 ) {
 	const app = new Elysia()
 		.get(
@@ -401,7 +413,7 @@ export function publicApiRoutes(
 						params.id,
 						input,
 						requestId,
-						flushEvents,
+						queueEvents,
 					);
 				}),
 			{ parse: "none" },
@@ -782,7 +794,7 @@ export function publicApiRoutes(
 					bearerToken(request.headers),
 					input,
 					requestId,
-					flushEvents,
+					queueEvents,
 				);
 			}),
 		)
@@ -1034,7 +1046,7 @@ export function publicApiRoutes(
 					const delivery = parseWebhookDelivery(
 						await boundedJson(request, WEBHOOK_DELIVERY_MAX_BYTES),
 					);
-					return deliverWebhook(pool, secret, params.id, delivery, flushEvents);
+					return deliverWebhook(pool, secret, params.id, delivery, queueEvents);
 				}),
 			{ parse: "none" },
 		)
@@ -1169,7 +1181,7 @@ export function publicApiRoutes(
 					null,
 					parseApiCommentCreate(await boundedJson(request, 65536)),
 					requestId,
-					flushEvents,
+					queueEvents,
 				);
 			}),
 		{ parse: "none" },

@@ -688,6 +688,14 @@ describe("workspace removal rotation", () => {
 			{ requested_version: 1, state: "revoked" },
 			{ requested_version: 2, state: "key_pending" },
 		]);
+		// Nobody can act on this request until the member enrolls.
+		expect(
+			(
+				await pool.query(
+					"select id from notification_outbox union all select request_id from key_grant_notice",
+				)
+			).rows,
+		).toEqual([]);
 	});
 
 	test("two rotation candidates converge on exactly one v2", async () => {

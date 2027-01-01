@@ -403,7 +403,7 @@ test("real native delivery preserves UUID open lookups and all notification kind
 		const notificationId = randomUUID(),
 			payload = kind === "key_grant" ? { kind, workspaceId } : { kind, taskId };
 		await admin.query(
-			"insert into notification_outbox(id,recipient_user_id,native_registration_id,channel_kind,payload,idempotency_key) values($1,$2,$3,'nativepush',$4,$1)",
+			"insert into notification_outbox(id,recipient_user_id,native_registration_id,channel_kind,payload,idempotency_key,status,claimed_by) values($1,$2,$3,'nativepush',$4,$1,'sending','relay-fixture')",
 			[
 				notificationId,
 				f.owner.userId,
@@ -419,6 +419,7 @@ test("real native delivery preserves UUID open lookups and all notification kind
 			channelKind: "nativepush",
 			payload,
 			attempts: 0,
+			claimedBy: "relay-fixture",
 		};
 		expect(await send(row, ctx(fetch))).toEqual({ ok: true, status: 202 });
 		expect(await send(row, ctx(fetch))).toEqual({ ok: true, status: 202 });
@@ -446,7 +447,17 @@ test("real native delivery preserves UUID open lookups and all notification kind
 		channelKind: "nativepush",
 		payload: { kind: "assign", taskId },
 		attempts: 0,
+		claimedBy: "relay-fixture",
 	};
+	await admin.query(
+		"insert into notification_outbox(id,recipient_user_id,native_registration_id,channel_kind,payload,idempotency_key,status,claimed_by) values($1,$2,$3,'nativepush',$4,$1,'sending','relay-fixture')",
+		[
+			row.id,
+			row.recipientUserId,
+			row.nativeRegistrationId,
+			JSON.stringify(row.payload),
+		],
+	);
 	const previous = seen.length;
 	expect((await send(row, ctx(fetch))).ok).toBe(false);
 	expect(seen.length).toBe(previous);

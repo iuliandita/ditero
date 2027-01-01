@@ -316,7 +316,7 @@ async function lockParent(
 	if (chain.rows.length !== 1) fail("parent-unavailable");
 	const ids = chain.rows[0];
 	const maps = await client.query<{ source_key: string }>(
-		`select m.source_key from import_source_map m join import_item i on i.source_key=m.source_key and i.job_id=$4 and i.target_id=m.target_id where m.source_id=$1 and m.owner_user_id=$2 and m.target_id=$3 and m.collection=$5 order by m.source_key limit 2 for share of m`,
+		`select m.source_key from import_source_map m join import_item i on i.source_key=m.source_key and i.job_id=$4 and i.target_id=m.target_id where m.source_id=$1 and m.owner_user_id=$2 and m.target_id=$3 and m.collection=$5 order by m.source_key collate "C" limit 2 for share of m`,
 		[
 			sourceId,
 			owner,

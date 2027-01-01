@@ -28,6 +28,11 @@ Two independent loops:
   `FOR UPDATE SKIP LOCKED`, sends them, and writes the outcome back behind a
   fence that only the claiming replica can pass. A replica that dies mid-send
   has its rows reclaimed by another replica once the lease expires.
+  Right before each send it checks that it still holds the row and that the
+  recipient is still a member of the workspace the notice is about. If the
+  recipient has left, the row fails without a send and the channel keeps its
+  health status. A removal in the moment between that check and the provider call
+  can still let one notice through.
 
 Sending is deliberately outside the leader lock, so a slow or hanging provider
 cannot stall the scan.
@@ -311,7 +316,7 @@ There is no exactly-once mode. Do not build anything that assumes one.
 
 The reassuring half of "at-least-once" is the duplicate. The half that matters
 for a medication reminder is that under specific, bounded conditions a
-notification is **never delivered at all**. There are five such paths:
+notification is **never delivered at all**. There are four such paths:
 
 1. **The grace window.** Each scan only looks back `DITERO_SCHEDULER_GRACE_MS`
    (default 1 hour). An occurrence older than that when the scheduler next runs
@@ -330,13 +335,20 @@ notification is **never delivered at all**. There are five such paths:
    response, the send is refused before or during transfer and marked permanently
    failed on the **first** attempt. No retry, because retrying re-probes the
    same target forever.
-5. **Event notifications are not transactional.** Assignment, mention, and
-   overdue notifications are enqueued *after* the mutation that caused them
-   commits, not inside its transaction. A crash in between loses the
-   notification. Reminders are not affected by this — their insert and enqueue
-   share one transaction.
 
-A sixth, narrower case: a single task producing an extreme number of occurrences
+Assignment and mention notifications are queued in the same transaction as the
+change that caused them, so a crash or a lost connection cannot separate the two.
+If one cannot be queued because of a database error, the change is not saved either.
+The queue cap above is the exception: the change is saved and the notification is
+refused with a log entry.
+
+Notices that a member is waiting for a workspace key are queued with the request
+too, but they never block it: if one cannot be queued, the member still joins, the
+request is saved, and the server tries the notice again every 15 seconds, or once
+a minute after a failed retry. These retries need
+`DITERO_BACKGROUND_JOBS` to be on, like the scheduler and the worker.
+
+A fifth, narrower case: a single task producing an extreme number of occurrences
 in one window (more than 64 distinct dates, or more than 1000 rrule iterations)
 is capped, and the scheduler logs a warning naming the task. The remaining
 occurrences in that window are not materialized.
@@ -358,6 +370,29 @@ phone in do-not-disturb, or the drop paths above will each cost you reminders.
 Do not use Ditero as the only thing standing between someone and a missed dose.
 Use a dedicated pill dispenser, a pharmacy service, or a device intended for the
 purpose, and treat Ditero as a convenience on top.
+
+## Upgrading queued key-grant notices
+
+Apply migration `0099` with the migration role before starting the updated app.
+It adds the `key_grant_notice` table, which holds key-grant notices still to be
+queued, and the `native_push_targets` function, which runs with the caller's
+rights. The runtime role needs `SELECT`, `INSERT`, `UPDATE` and `DELETE` on the
+table; the default privileges in
+[Database roles](runbooks/database-roles.md) already cover it. An older app can run
+with the migration in place.
+
+The migration also queues a notice for each key request that is still waiting and
+has no notification in the outbox, so a notice lost before the upgrade is sent once
+the updated app starts. It skips requests older than 30 days, because sent
+notifications are deleted after that time by default and it could not tell whether
+someone was told. The next time that member opens a client, the request is
+announced again. If `DITERO_OUTBOX_RETENTION_MS` is shorter than 30 days, a key
+holder may be told a second time about a request older than that setting.
+
+An older app that keeps running after the migration still sends its own notices, but
+it neither writes nor reads `key_grant_notice`. The queued notices wait for the
+updated app, and a notice the older app loses in that time is not recovered until
+the member opens a client.
 
 ## Upgrading channel delivery safeguards
 

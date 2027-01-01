@@ -301,7 +301,13 @@ test("each device has independent idempotency, retry, opaque encrypted requests,
 		nativeConfiguration: configuration,
 		fetch: async () => new Response("", { status: 410 }),
 	});
-	expect(await expired(first, ctx.signal)).toMatchObject({
+	await pool.query(
+		"update notification_outbox set next_attempt_at=now() where id=$1",
+		[first.id],
+	);
+	const [again] = await claimBatch(db, 100, "native-fixture");
+	expect(again.id).toBe(first.id);
+	expect(await expired(again, ctx.signal)).toMatchObject({
 		ok: false,
 		status: 410,
 	});
@@ -391,6 +397,43 @@ test("quiet hours defer native rows; revoke, replacement, expiration and members
 			])
 		).rowCount,
 	).toBe(1);
+});
+test("a claim that another worker took over sends nothing", async () => {
+	await pool.query("delete from native_push_registration where user_id=$1", [
+		user,
+	]);
+	await device();
+	await enqueue();
+	const [stale] = await claimBatch(db, 100, "native-fixture");
+	let calls = 0;
+	const send = createSendFn({
+		database: db,
+		allowedPrivateCIDRs: [],
+		deadlineMs: 2000,
+		ackBaseUrl: null,
+		nativeConfiguration: configuration,
+		fetch: async () => {
+			calls++;
+			return new Response("", { status: 201 });
+		},
+	});
+	await pool.query(
+		"update notification_outbox set status='queued',claimed_at=null,claimed_by=null where id=$1",
+		[stale.id],
+	);
+	const [current] = await claimBatch(db, 100, "native-other");
+	expect(current.id).toBe(stale.id);
+	expect(await send(stale, ctx.signal)).toEqual({
+		ok: false,
+		error: "dispatch: the claim on this row is gone",
+	});
+	expect(calls).toBe(0);
+	expect((await send(current, ctx.signal)).ok).toBe(true);
+	expect(calls).toBe(1);
+	await pool.query(
+		"delete from notification_outbox where recipient_user_id=$1",
+		[user],
+	);
 });
 test("FCM uses operator authority and bounded opaque payload; only confirmed UNREGISTERED expires target", async () => {
 	const keys = generateKeyPairSync("rsa", { modulusLength: 2048 });
