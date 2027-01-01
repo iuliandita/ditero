@@ -566,3 +566,31 @@ The groups with pending edits share each database's recovery limit evenly. An
 edit that exceeds its group's remaining budget can be skipped while smaller
 edits are recovered. The list and the JSON download contain up to 2,000 edits
 across all databases and report when recovery is incomplete.
+
+## Private Workspace ID Reservation
+
+Take the usual coordinated backup and apply migration 0102 with the migration
+role before starting the updated app. It reserves the `dpriv1-` prefix for
+future private workspaces and their content. The migration scans the existing
+IDs before installing the checks, and it stops and names the table if an ID
+uses the prefix. It does not rewrite rows or add a new backup or restore
+requirement.
+
+The migration can stop in two ways. Both leave the database unchanged:
+
+- `canceling statement due to lock timeout` (`55P03`): another session held one of
+  the tables for more than five seconds. Stop the old app, Zero and long-running
+  queries or dumps, then run it again.
+- It names a table that already uses the prefix. Ditero's own clients create UUIDs,
+  so such a row comes from a custom client. Find it with the query below, using the
+  table from the message. Start the previous release, delete the item there, and
+  upgrade again. If the table has no `id` match, the row points to an item with
+  the prefix in another table; delete that item.
+
+  ```sql
+  select * from task where id like 'dpriv1-%';
+  ```
+
+The Zero publication, client schema, and queued edit format are unchanged.
+Existing clients continue to sync ordinary edits. This release cannot create
+private workspaces. Keep migration 0102 in place during an app rollback.

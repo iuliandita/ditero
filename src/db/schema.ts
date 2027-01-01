@@ -10,6 +10,7 @@ import {
 	integer,
 	json,
 	jsonb,
+	type PgColumn,
 	pgEnum,
 	pgPolicy,
 	pgSchema,
@@ -29,9 +30,24 @@ import type {
 import type { AccountSetupGeneratedIds } from "../domain/account-setup-storage.ts";
 import type { Locale } from "../domain/locale.ts";
 import { CHANNEL_ERROR_CODES } from "../domain/notification-retry.ts";
+import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import { session, user } from "./auth-schema.ts";
 
 export * from "./auth-schema.ts";
+
+// Private content has no writers yet. Reserve its IDs at the database boundary.
+function standardIds(table: string, ...columns: PgColumn[]) {
+	return check(
+		`${table}_standard_ids`,
+		sql.join(
+			columns.map(
+				(column) =>
+					sql`${column} not like ${sql.raw(`'${PRIVATE_ID_PATTERN}'`)}`,
+			),
+			sql` and `,
+		),
+	);
+}
 
 export const personalAccessToken = pgTable(
 	"personal_access_token",
@@ -422,6 +438,7 @@ export const workspace = pgTable(
 		rotationRequired: boolean("rotation_required").notNull().default(false),
 	},
 	(t) => [
+		standardIds("workspace", t.id),
 		uniqueIndex("workspace_personal_owner")
 			.on(t.ownerId)
 			.where(sql`${t.kind} = 'personal'`),
@@ -440,7 +457,10 @@ export const membership = pgTable(
 			.references(() => workspace.id),
 		role: roleEnum("role").notNull().default("member"),
 	},
-	(t) => [unique("membership_user_workspace").on(t.userId, t.workspaceId)],
+	(t) => [
+		standardIds("membership", t.id, t.workspaceId),
+		unique("membership_user_workspace").on(t.userId, t.workspaceId),
+	],
 );
 
 // A relationship-free sync projection; canonical membership remains authoritative.
@@ -455,6 +475,7 @@ export const workspaceAccessScope = pgTable(
 		workspaceId: text("workspace_id").notNull(),
 	},
 	(t) => [
+		standardIds("workspace_access_scope", t.id, t.workspaceId),
 		index("workspace_access_scope_user_id_idx").on(t.userId),
 		pgPolicy("workspace_access_scope_own_select", {
 			for: "select",
@@ -468,32 +489,40 @@ export const workspaceAccessScope = pgTable(
 	],
 ).enableRLS();
 
-export const folder = pgTable("folder", {
-	id: text("id").primaryKey(),
-	workspaceId: text("workspace_id")
-		.notNull()
-		.references(() => workspace.id),
-	name: text("name").notNull(),
-	sortKey: text("sort_key").notNull(),
-});
+export const folder = pgTable(
+	"folder",
+	{
+		id: text("id").primaryKey(),
+		workspaceId: text("workspace_id")
+			.notNull()
+			.references(() => workspace.id),
+		name: text("name").notNull(),
+		sortKey: text("sort_key").notNull(),
+	},
+	(t) => [standardIds("folder", t.id, t.workspaceId)],
+);
 
-export const list = pgTable("list", {
-	id: text("id").primaryKey(),
-	workspaceId: text("workspace_id")
-		.notNull()
-		.references(() => workspace.id),
-	ownerId: text("owner_id")
-		.notNull()
-		.references(() => user.id),
-	title: text("title").notNull(),
-	kind: listKindEnum("kind").notNull().default("tasks"),
-	icon: text("icon"), // null -> per-kind default (icon-map.ts)
-	folderId: text("folder_id").references(() => folder.id),
-	sortKey: text("sort_key").notNull(),
-	completedDisplay: completedDisplayEnum("completed_display")
-		.notNull()
-		.default("sink"),
-});
+export const list = pgTable(
+	"list",
+	{
+		id: text("id").primaryKey(),
+		workspaceId: text("workspace_id")
+			.notNull()
+			.references(() => workspace.id),
+		ownerId: text("owner_id")
+			.notNull()
+			.references(() => user.id),
+		title: text("title").notNull(),
+		kind: listKindEnum("kind").notNull().default("tasks"),
+		icon: text("icon"), // null -> per-kind default (icon-map.ts)
+		folderId: text("folder_id").references(() => folder.id),
+		sortKey: text("sort_key").notNull(),
+		completedDisplay: completedDisplayEnum("completed_display")
+			.notNull()
+			.default("sink"),
+	},
+	(t) => [standardIds("list", t.id, t.workspaceId, t.folderId)],
+);
 
 export const attachment = pgTable(
 	"attachment",
@@ -541,6 +570,7 @@ export const attachment = pgTable(
 		deletedAt: timestamp("deleted_at", { withTimezone: true }),
 	},
 	(t) => [
+		standardIds("attachment", t.id, t.workspaceId, t.parentId),
 		index("attachment_parent").on(t.parentKind, t.parentId),
 		index("attachment_sweep").on(t.state, t.reservationExpiresAt),
 		index("attachment_delete_sweep").on(t.state, t.deletedAt),
@@ -585,6 +615,7 @@ export const task = pgTable(
 		urgent: boolean("urgent").notNull().default(false),
 	},
 	(t) => [
+		standardIds("task", t.id, t.listId, t.parentId),
 		foreignKey({
 			columns: [t.parentId],
 			foreignColumns: [t.id],
@@ -863,7 +894,10 @@ export const label = pgTable(
 		name: text("name").notNull(),
 		color: text("color").notNull().default("gray"),
 	},
-	(t) => [unique("label_workspace_name").on(t.workspaceId, t.name)],
+	(t) => [
+		standardIds("label", t.id, t.workspaceId),
+		unique("label_workspace_name").on(t.workspaceId, t.name),
+	],
 );
 
 export const taskLabel = pgTable(
@@ -878,6 +912,7 @@ export const taskLabel = pgTable(
 			.references(() => label.id, { onDelete: "cascade" }),
 	},
 	(t) => [
+		standardIds("task_label", t.id, t.taskId, t.labelId),
 		unique("task_label_pair").on(t.taskId, t.labelId),
 		index("task_label_label_id_idx").on(t.labelId),
 	],
@@ -912,6 +947,7 @@ export const template = pgTable(
 		}),
 	},
 	(t) => [
+		standardIds("template", t.id, t.workspaceId),
 		check(
 			"template_provenance",
 			sql`(
@@ -962,7 +998,10 @@ export const invite = pgTable(
 			.defaultNow()
 			.notNull(),
 	},
-	(t) => [uniqueIndex("invite_token").on(t.token)],
+	(t) => [
+		standardIds("invite", t.id, t.workspaceId, t.attachTaskId),
+		uniqueIndex("invite_token").on(t.token),
+	],
 );
 
 export const taskAssignee = pgTable(
@@ -976,7 +1015,10 @@ export const taskAssignee = pgTable(
 			.notNull()
 			.references(() => user.id, { onDelete: "cascade" }),
 	},
-	(t) => [unique("task_assignee_pair").on(t.taskId, t.userId)],
+	(t) => [
+		standardIds("task_assignee", t.id, t.taskId),
+		unique("task_assignee_pair").on(t.taskId, t.userId),
+	],
 );
 
 export const comment = pgTable(
@@ -1007,6 +1049,7 @@ export const comment = pgTable(
 		}),
 	},
 	(t) => [
+		standardIds("comment", t.id, t.taskId),
 		check(
 			"comment_provenance",
 			sql`(
@@ -1039,26 +1082,30 @@ export const managedAccount = pgTable("managed_account", {
 		.notNull(),
 });
 
-export const view = pgTable("view", {
-	id: text("id").primaryKey(),
-	ownerId: text("owner_id")
-		.notNull()
-		.references(() => user.id, { onDelete: "cascade" }),
-	// null => personal / cross-workspace view; set => workspace-shared
-	workspaceId: text("workspace_id").references(() => workspace.id),
-	name: text("name").notNull(),
-	icon: text("icon"),
-	scope: viewScopeEnum("scope").notNull().default("personal"),
-	filter: jsonb("filter").notNull(), // FilterGroup AST (src/domain/view-filter.ts, later task)
-	display: jsonb("display").notNull(), // ViewDisplay (src/domain/view-filter.ts, later task)
-	sortKey: text("sort_key").notNull(), // fractional sort-key for sidebar order (matches folder/list/task)
-	createdAt: timestamp("created_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-});
+export const view = pgTable(
+	"view",
+	{
+		id: text("id").primaryKey(),
+		ownerId: text("owner_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		// null => personal / cross-workspace view; set => workspace-shared
+		workspaceId: text("workspace_id").references(() => workspace.id),
+		name: text("name").notNull(),
+		icon: text("icon"),
+		scope: viewScopeEnum("scope").notNull().default("personal"),
+		filter: jsonb("filter").notNull(), // FilterGroup AST (src/domain/view-filter.ts, later task)
+		display: jsonb("display").notNull(), // ViewDisplay (src/domain/view-filter.ts, later task)
+		sortKey: text("sort_key").notNull(), // fractional sort-key for sidebar order (matches folder/list/task)
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [standardIds("view", t.id, t.workspaceId)],
+);
 
 export const accountSetup = pgTable(
 	"account_setup",
@@ -1208,6 +1255,7 @@ export const habitLog = pgTable(
 			.notNull(),
 	},
 	(t) => [
+		standardIds("habit_log", t.id, t.habitId),
 		unique("habit_log_habit_date").on(t.habitId, t.date),
 		index("habit_log_completed_by_idx").on(t.completedBy),
 	],
@@ -1240,23 +1288,30 @@ export const karmaEvent = pgTable(
 			.defaultNow()
 			.notNull(),
 	},
-	(t) => [unique("karma_event_task_id_unique").on(t.taskId)],
+	(t) => [
+		standardIds("karma_event", t.id, t.taskId),
+		unique("karma_event_task_id_unique").on(t.taskId),
+	],
 );
 
-export const focusSession = pgTable("focus_session", {
-	id: text("id").primaryKey(),
-	userId: text("user_id")
-		.notNull()
-		.references(() => user.id, { onDelete: "cascade" }),
-	taskId: text("task_id").references(() => task.id, { onDelete: "set null" }),
-	kind: focusKindEnum("kind").notNull(),
-	startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
-	endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
-	durationSec: integer("duration_sec").notNull(),
-	createdAt: timestamp("created_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-});
+export const focusSession = pgTable(
+	"focus_session",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		taskId: text("task_id").references(() => task.id, { onDelete: "set null" }),
+		kind: focusKindEnum("kind").notNull(),
+		startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+		endedAt: timestamp("ended_at", { withTimezone: true }).notNull(),
+		durationSec: integer("duration_sec").notNull(),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [standardIds("focus_session", t.id, t.taskId)],
+);
 
 // IDs-only acknowledgement relation. Server timing lives in a separate table.
 export const focusIntervalStart = pgTable(
@@ -1330,25 +1385,29 @@ export const focusIntervalClock = serverPrivate
 	)
 	.enableRLS();
 
-export const dashboard = pgTable("dashboard", {
-	id: text("id").primaryKey(),
-	ownerId: text("owner_id")
-		.notNull()
-		.references(() => user.id, { onDelete: "cascade" }),
-	// null => personal / cross-workspace dashboard; set => workspace-shared
-	workspaceId: text("workspace_id").references(() => workspace.id),
-	scope: dashboardScopeEnum("scope").notNull().default("personal"),
-	name: text("name").notNull(),
-	icon: text("icon"),
-	panels: jsonb("panels").notNull().default(sql`'[]'::jsonb`), // Panel[] (validated via panelsSchema in mutators)
-	sortKey: text("sort_key").notNull(), // fractional sort-key for sidebar order (matches view)
-	createdAt: timestamp("created_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-	updatedAt: timestamp("updated_at", { withTimezone: true })
-		.defaultNow()
-		.notNull(),
-});
+export const dashboard = pgTable(
+	"dashboard",
+	{
+		id: text("id").primaryKey(),
+		ownerId: text("owner_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		// null => personal / cross-workspace dashboard; set => workspace-shared
+		workspaceId: text("workspace_id").references(() => workspace.id),
+		scope: dashboardScopeEnum("scope").notNull().default("personal"),
+		name: text("name").notNull(),
+		icon: text("icon"),
+		panels: jsonb("panels").notNull().default(sql`'[]'::jsonb`), // Panel[] (validated via panelsSchema in mutators)
+		sortKey: text("sort_key").notNull(), // fractional sort-key for sidebar order (matches view)
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+		updatedAt: timestamp("updated_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [standardIds("dashboard", t.id, t.workspaceId)],
+);
 
 export const notificationChannel = pgTable(
 	"notification_channel",
@@ -1413,6 +1472,7 @@ export const reminderState = pgTable(
 			.notNull(),
 	},
 	(t) => [
+		standardIds("reminder_state", t.id, t.taskId),
 		unique("reminder_state_occurrence").on(
 			t.taskId,
 			t.occurrenceAt,

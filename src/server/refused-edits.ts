@@ -9,6 +9,7 @@ import {
 	mutatorContentLimit,
 	mutatorErrorCode,
 } from "../domain/mutator-error.ts";
+import { hasPrivateMutationId } from "../domain/private-id.ts";
 import {
 	authoredText,
 	isKeptMutator,
@@ -160,7 +161,9 @@ export function refusalRecorder(
 
 	return {
 		note({ clientID, id, name, args }) {
-			if (isMutator(name) && !isKeptMutator(name)) return;
+			const known = isMutator(name);
+			if (known && !isKeptMutator(name)) return;
+			if (hasPrivateMutationId(args, !known)) return;
 			const kept = keptArgs(name, args[0]);
 			if (authoredText(name, kept).length === 0) return;
 			edits.set(key({ clientID, id }), { name, args: kept });
