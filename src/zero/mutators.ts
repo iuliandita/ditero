@@ -1158,8 +1158,11 @@ export const mutatorDefinitions = {
 				const target = await tx.run(zql.list.where("id", args.listId).one());
 				if (!target) throw new Error("list not found");
 				await requireWrite(tx, ctx.id, target.workspaceId);
-				const task = await tx.run(zql.task.where("id", args.id).one());
+				const task = await tx.run(
+					zql.task.where("id", args.id).related("list").one(),
+				);
 				if (!task) throw new Error("task not found");
+				await requireWrite(tx, ctx.id, (task.list as List).workspaceId);
 				const locked = await lockZeroTaskWrite(tx, ctx.id, {
 					taskIds: [args.id],
 					targetListIds: [args.listId],
