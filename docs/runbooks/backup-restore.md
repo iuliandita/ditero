@@ -643,3 +643,12 @@ the existing application rollback procedure. Once private rows exist, roll
 forward with a release that supports them and disable new private workspace
 creation while recovering. Keep private edits queued on their devices until
 the compatible server is back. An older release cannot process those edits.
+
+### Task and list indexes (migration 0104)
+
+Apply migration 0104 with the migration role. It adds an index on `task.list_id`
+and one on `list.workspace_id`, so syncing one person's tasks no longer reads
+every task on the server. Edits to tasks and lists wait while PostgreSQL builds
+the indexes. Zero adds them to its replica without a resync. No data, client or
+backup format changes. Keep the indexes in place during an app rollback; an
+older release works with them.

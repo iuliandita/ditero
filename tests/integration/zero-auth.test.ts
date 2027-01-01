@@ -1,11 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
-import {
-	defineMutator,
-	defineMutators,
-	defineQueries,
-	defineQuery,
-} from "@rocicorp/zero";
+import { defineMutator, defineMutators } from "@rocicorp/zero";
 import { makeSignature } from "better-auth/crypto";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
 import { Pool } from "pg";
@@ -13,20 +8,21 @@ import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import { mutatorContentLimit } from "../../src/domain/mutator-error.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
+import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
+import { PRIVATE_QUERIES } from "../../src/server/private-calls.ts";
 import {
 	nativeZeroPayload,
 	ZERO_TOKEN_TTL_SECONDS,
 	zeroAuthConfig,
 } from "../../src/server/zero-auth.ts";
-import { type schema, zql } from "../../src/zero/schema.gen.ts";
+import type { schema } from "../../src/zero/schema.gen.ts";
 
-// No private name is registered yet, so add one of each and a release switch.
+// Test dispatch with the real queries and a synthetic private mutator.
 const release = vi.hoisted(() => ({ open: false }));
 vi.mock("../../src/server/private-calls.ts", async (original) => ({
 	...(await original<typeof import("../../src/server/private-calls.ts")>()),
-	PRIVATE_QUERIES: new Set(["privateTest.read"]),
 	PRIVATE_MUTATORS: new Set(["privateTest.write"]),
 }));
 vi.mock("../../src/config/private-workspaces.ts", async (original) => {
@@ -36,15 +32,6 @@ vi.mock("../../src/config/private-workspaces.ts", async (original) => {
 		...actual,
 		privateWorkspacePolicy: () =>
 			actual.privateWorkspacePolicy(process.env, release.open),
-	};
-});
-vi.mock("../../src/zero/queries.ts", async (original) => {
-	const actual = await original<typeof import("../../src/zero/queries.ts")>();
-	return {
-		...actual,
-		queries: defineQueries(actual.queries, {
-			privateTest: { read: defineQuery(() => zql.task) },
-		}),
 	};
 });
 vi.mock("../../src/zero/mutators.ts", async (original) => {
@@ -476,16 +463,32 @@ test.each([
 	).toEqual([{ title: "Authorized mutation" }]);
 });
 
-async function callQuery(token: string, name: string) {
-	const response = await zeroRequest("query", token, [
-		"transform",
-		[{ id: randomUUID(), name, args: [{ id: "input-canary" }] }],
-	]);
+type QueryCall = { name: string; args: unknown[] };
+
+async function callQueries(token: string, calls: readonly QueryCall[]) {
+	const requests = calls.map((call) => ({ id: randomUUID(), ...call }));
+	const response = await zeroRequest("query", token, ["transform", requests]);
 	expect(response.status).toBe(200);
-	const { queries } = (await response.json()) as {
-		queries: { ast?: unknown; error?: string; message?: string }[];
+	const result = (await response.json()) as {
+		kind: string;
+		userID: string;
+		queries: {
+			id: string;
+			name: string;
+			ast?: unknown;
+			error?: string;
+			message?: string;
+		}[];
 	};
-	return queries[0];
+	expect(result.kind).toBe("QueryResponse");
+	expect(result.queries.map(({ id, name }) => ({ id, name }))).toEqual(
+		requests.map(({ id, name }) => ({ id, name })),
+	);
+	return result;
+}
+
+async function callQuery(token: string, name: string) {
+	return (await callQueries(token, [{ name, args: [{}] }])).queries[0];
 }
 async function callMutator(token: string, name: string, args: unknown) {
 	const clientID = randomUUID();
@@ -509,9 +512,35 @@ async function callMutator(token: string, name: string, args: unknown) {
 	expect(rows).toEqual([{ lastMutationID: "1" }]);
 	return mutations[0].result;
 }
-const title = async (f: Fixture) =>
-	(await admin.query("select title from task where id=$1", [f.taskId])).rows[0]
-		.title;
+const privateTaskId = newPrivateId();
+const noArgQueries = [
+	"privateWorkspaces.mine",
+	"privateMemberships.mine",
+	"privateLists.mine",
+	"privateTasks.mine",
+	"privateHabitLogs.mine",
+	"privateKarmaEvents.mine",
+];
+const privateQueryCalls: QueryCall[] = [
+	...noArgQueries.map((name) => ({ name, args: [] })),
+	{
+		name: "privateTaskCompletionEvents.latest",
+		args: [{ taskId: privateTaskId, habitDate: null }],
+	},
+	{
+		name: "privateTaskCompletionEvents.page",
+		args: [{ taskId: privateTaskId, cursor: null }],
+	},
+];
+
+test("the dispatch matrix covers every private query", () => {
+	expect(privateQueryCalls.map(({ name }) => name).sort()).toEqual(
+		[...PRIVATE_QUERIES].sort(),
+	);
+});
+
+const standardQuery = { name: "tasks|mine", args: [{}] };
+const denied = { error: "app", message: "access denied [code:denied]" };
 
 test.each([
 	{ kind: "browser", released: true, encryption: "true", setting: "true" },
@@ -520,7 +549,12 @@ test.each([
 	{ kind: "native", released: true, encryption: "true", setting: "true" },
 	{ kind: "browser", released: false, encryption: "true", setting: "true" },
 	{ kind: "browser", released: true, encryption: "false", setting: "false" },
-])("private names with %o", async ({ kind, released, encryption, setting }) => {
+])("private and standard operations in mixed batches with %o", async ({
+	kind,
+	released,
+	encryption,
+	setting,
+}) => {
 	release.open = released;
 	vi.stubEnv("DITERO_E2E_ENABLED", encryption);
 	vi.stubEnv("DITERO_PRIVATE_WORKSPACES", setting);
@@ -528,41 +562,160 @@ test.each([
 		const f = await fixture();
 		const token =
 			kind === "browser" ? await browserToken(f) : await nativeToken(f);
-		const query = await callQuery(token, "privateTest.read");
-		const mutation = await callMutator(token, "privateTest.write", {
-			id: f.taskId,
-			title: "input-canary",
-		});
-		if (kind === "browser" && released && encryption === "true") {
+		const allowed = kind === "browser" && released && encryption === "true";
+		const baseline = await callQueries(token, [standardQuery]);
+		const aliases = privateQueryCalls.map(({ name, args }) => ({
+			name: name.replace(".", "|"),
+			args,
+		}));
+		const result = await callQueries(token, [
+			...privateQueryCalls,
+			standardQuery,
+			...aliases,
+		]);
+		expect(result.userID).toBe(f.userId);
+		const standard = result.queries[privateQueryCalls.length];
+		expect(standard).toHaveProperty("ast");
+		expect(standard).toEqual({ ...baseline.queries[0], id: standard.id });
+		for (const alias of result.queries.slice(privateQueryCalls.length + 1)) {
+			expect(alias).toMatchObject(denied);
+			expect(alias).not.toHaveProperty("ast");
+		}
+		for (const query of result.queries.slice(0, privateQueryCalls.length)) {
+			if (allowed) {
+				expect(query).toHaveProperty("ast");
+				expect(query).not.toHaveProperty("error");
+			} else {
+				expect(query).toMatchObject(denied);
+				expect(query).not.toHaveProperty("ast");
+			}
+		}
+		await assertMixedWrites(token, f, allowed);
+	} finally {
+		release.open = false;
+		vi.unstubAllEnvs();
+	}
+});
+
+test("the open browser dispatch validates the arguments of every private query", async () => {
+	release.open = true;
+	vi.stubEnv("DITERO_E2E_ENABLED", "true");
+	vi.stubEnv("DITERO_PRIVATE_WORKSPACES", "false");
+	try {
+		const f = await fixture();
+		const token = await browserToken(f);
+		const latest = { taskId: privateTaskId, habitDate: null };
+		const cursor = { recordedAt: 123, id: randomUUID() };
+		const page = { taskId: privateTaskId, cursor };
+		const invalid: QueryCall[] = [
+			...noArgQueries.flatMap((name) =>
+				[{}, null, [], "extra"].map((arg) => ({ name, args: [arg] })),
+			),
+			...[
+				[],
+				[null],
+				[{ taskId: privateTaskId }],
+				[{ ...latest, habitDate: "2026-02-30" }],
+				[{ ...latest, habitDate: 1 }],
+				[{ ...latest, taskId: f.taskId }],
+				[{ ...latest, taskId: `${PRIVATE_ID_PREFIX}bad` }],
+				[{ ...latest, extra: true }],
+			].map((args) => ({ name: "privateTaskCompletionEvents.latest", args })),
+			...[
+				[],
+				[null],
+				[{ taskId: privateTaskId }],
+				[{ ...page, taskId: f.taskId }],
+				[{ ...page, taskId: `${PRIVATE_ID_PREFIX}bad` }],
+				[{ ...page, extra: true }],
+				[{ ...page, cursor: { ...cursor, extra: true } }],
+				[{ ...page, cursor: { ...cursor, id: "bad" } }],
+				...[123.5, -210_866_803_200_001, 8_640_000_000_000_001, "123"].map(
+					(recordedAt) => [{ ...page, cursor: { ...cursor, recordedAt } }],
+				),
+			].map((args) => ({ name: "privateTaskCompletionEvents.page", args })),
+		];
+		const valid = [
+			...privateQueryCalls,
+			{ name: "privateTaskCompletionEvents.page", args: [page] },
+		];
+		const result = await callQueries(token, [...valid, ...invalid]);
+		for (const query of result.queries.slice(0, valid.length))
 			expect(query).toHaveProperty("ast");
-			expect(mutation).toEqual({});
-			expect(await title(f)).toBe("input-canary");
-			const alias = await callQuery(token, "privateTest|read");
-			expect(alias).toMatchObject({ error: "app" });
-			expect(alias.message).toBe("access denied [code:denied]");
-		} else {
-			expect(query).toMatchObject({ error: "app" });
-			expect(query.message).toBe("access denied [code:denied]");
-			expect(mutation).toMatchObject({
-				error: "app",
-				message: "access denied [code:denied]",
-			});
-			expect(JSON.stringify([query, mutation])).not.toContain("input-canary");
-			expect(JSON.stringify(mutation)).not.toContain("privateTest");
-			expect(await title(f)).toBe("Original");
-			expect(
-				(
-					await admin.query("select 1 from refused_edit where user_id=$1", [
-						f.userId,
-					])
-				).rowCount,
-			).toBe(0);
+		for (const [index, call] of invalid.entries()) {
+			const query = result.queries[valid.length + index];
+			const label = `${call.name} ${JSON.stringify(call.args)}`;
+			expect.soft(query, label).toMatchObject({ error: "app" });
+			expect.soft(query, label).not.toHaveProperty("ast");
 		}
 	} finally {
 		release.open = false;
 		vi.unstubAllEnvs();
 	}
 });
+
+async function assertMixedWrites(token: string, f: Fixture, allowed: boolean) {
+	const clientID = randomUUID();
+	const refused = { id: f.taskId, title: "Refusal text canary" };
+	const calls = [
+		{ name: "privateTest.write", value: refused },
+		{ name: "missing.write", value: refused },
+		{ name: "task.update", value: { id: f.taskId, notes: "Standard notes" } },
+	];
+	const response = await zeroRequest("mutate", token, {
+		clientGroupID: randomUUID(),
+		pushVersion: 1,
+		timestamp: Date.now(),
+		requestID: randomUUID(),
+		mutations: calls.map(({ name, value }, i) => ({
+			type: "custom",
+			name,
+			id: i + 1,
+			clientID,
+			args: [value],
+			timestamp: 1,
+		})),
+	});
+	expect(response.status).toBe(200);
+	const result = (await response.json()) as {
+		mutations: { result: unknown }[];
+	};
+	expect(result).toMatchObject({
+		kind: "MutateResponse",
+		userID: f.userId,
+		mutations: [
+			allowed ? {} : denied,
+			{ error: "app", message: "Mutator not found: missing.write" },
+			{},
+		].map((result, i) => ({ id: { clientID, id: i + 1 }, result })),
+	});
+	expect(result.mutations[2].result).toEqual({});
+	if (allowed) expect(result.mutations[0].result).toEqual({});
+	else {
+		const rejection = JSON.stringify(result.mutations[0]);
+		expect(rejection).not.toContain(refused.title);
+		expect(rejection).not.toContain("privateTest");
+	}
+	const persisted = await admin.query(
+		"select title, notes from task where id=$1",
+		[f.taskId],
+	);
+	expect(persisted.rows).toEqual([
+		{ title: allowed ? refused.title : "Original", notes: "Standard notes" },
+	]);
+	const cursor = await admin.query(
+		`select "lastMutationID" from "${upstream}".clients where "clientID"=$1`,
+		[clientID],
+	);
+	expect(cursor.rows).toEqual([{ lastMutationID: "3" }]);
+	const ledger = await admin.query(
+		"select mutator, args from refused_edit where user_id=$1",
+		[f.userId],
+	);
+	expect(ledger.rows).toEqual([
+		{ mutator: "missing.write", args: { title: refused.title } },
+	]);
+}
 
 test.each([
 	"browser",

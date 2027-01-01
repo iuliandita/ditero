@@ -8,8 +8,13 @@ import {
 	type Query,
 } from "@rocicorp/zero";
 import { z } from "zod";
-import { COMPLETION_HISTORY_PAGE_SIZE } from "../domain/completion-history.ts";
 import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
+import {
+	completionRecordedAt,
+	latestCompletionEvent,
+	pageCompletionEvents,
+} from "./completion-event-queries.ts";
+import { privateQueries } from "./private-queries.ts";
 import { type Schema, zql } from "./schema.gen.ts";
 
 export type AuthCtx = { id: string };
@@ -66,6 +71,7 @@ function visibleTask(query: Query<"task", Schema>, ctx: AuthCtx) {
 }
 
 export const queries = defineQueries({
+	...privateQueries,
 	workspaces: {
 		// A workspace is visible when the user has a membership in it.
 		mine: defineQuery(({ ctx }) =>
@@ -130,20 +136,13 @@ export const queries = defineQueries({
 						.nullable(),
 				})
 				.strict(),
-			({ args, ctx }) => {
-				let latest = zql.taskCompletionEvent
-					.where("taskId", args.taskId)
-					.whereExists("task", (task) => visibleTask(task, ctx));
-				latest =
-					args.habitDate === null
-						? latest.where("habitDate", "IS", null)
-						: latest.where("habitDate", args.habitDate);
-				return latest
-					.orderBy("recordedAt", "desc")
-					.orderBy("id", "desc")
-					.limit(1)
-					.related("actor");
-			},
+			({ args, ctx }) =>
+				latestCompletionEvent(
+					zql.taskCompletionEvent
+						.where("taskId", args.taskId)
+						.whereExists("task", (task) => visibleTask(task, ctx)),
+					args.habitDate,
+				),
 		),
 		page: defineQuery(
 			z
@@ -151,39 +150,20 @@ export const queries = defineQueries({
 					taskId: z.string(),
 					cursor: z
 						.object({
-							recordedAt: z
-								.number()
-								.int()
-								.min(-210_866_803_200_000)
-								.max(8_640_000_000_000_000),
+							recordedAt: completionRecordedAt,
 							id: z.string(),
 						})
 						.strict()
 						.nullable(),
 				})
 				.strict(),
-			({ args, ctx }) => {
-				let page = zql.taskCompletionEvent
-					.where("taskId", args.taskId)
-					.whereExists("task", (task) => visibleTask(task, ctx));
-				const cursor = args.cursor;
-				if (cursor) {
-					page = page.where(({ or, and, cmp }) =>
-						or(
-							cmp("recordedAt", "<", cursor.recordedAt),
-							and(
-								cmp("recordedAt", "=", cursor.recordedAt),
-								cmp("id", "<", cursor.id),
-							),
-						),
-					);
-				}
-				return page
-					.orderBy("recordedAt", "desc")
-					.orderBy("id", "desc")
-					.limit(COMPLETION_HISTORY_PAGE_SIZE)
-					.related("actor");
-			},
+			({ args, ctx }) =>
+				pageCompletionEvents(
+					zql.taskCompletionEvent
+						.where("taskId", args.taskId)
+						.whereExists("task", (task) => visibleTask(task, ctx)),
+					args.cursor,
+				),
 		),
 	},
 	taskLabels: {

@@ -45,17 +45,26 @@ function replicasOf(userID: string): Promise<AccountDatabase[]> {
 }
 
 // Whether signing out now could strand edits: in a running client, or saved by
-// a client that is gone, such as a closed tab or an earlier app version.
-export async function hasUnsyncedReplicas(userID: string): Promise<boolean> {
-	if (await hasUnsyncedEdits()) return true;
-	const running = liveClientIDs();
+// a client that is gone, such as a closed tab or an earlier app version. A
+// reload leaves the previous page's edits behind until this one confirms them.
+export async function hasUnsyncedReplicas(
+	userID: string,
+	graceMs = 2_000,
+): Promise<boolean> {
+	const deadline = Date.now() + graceMs;
+	if (await hasUnsyncedEdits(graceMs)) return true;
 	try {
-		const databases = await replicasOf(userID);
-		return (
-			await Promise.all(
+		for (;;) {
+			const running = liveClientIDs();
+			const databases = await replicasOf(userID);
+			const unsynced = await Promise.all(
 				databases.map((database) => mayHoldUnsyncedEdits(database, running)),
-			)
-		).includes(true);
+			);
+			if (!unsynced.includes(true)) return false;
+			if (Date.now() >= deadline || globalThis.navigator?.onLine === false)
+				return true;
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
 	} catch (error) {
 		// Never a reason to stay signed in: the removal keeps what it cannot read.
 		console.error("Looking for unsynced edits failed", error);
