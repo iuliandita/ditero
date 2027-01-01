@@ -102,18 +102,33 @@ test("a signed-in user links single sign-on explicitly", async ({ page }) => {
 	await expect(panel).toBeVisible();
 	await expect(panel).toContainText("Corp SSO");
 	let request: { query: string; body: Record<string, unknown> } | null = null;
+	let attempts = 0;
 	await page.route("**/api/auth/sign-in/sso**", async (route) => {
 		request = {
 			query: new URL(route.request().url()).search,
 			body: route.request().postDataJSON(),
 		};
+		if (++attempts === 1) {
+			await route.fulfill({
+				status: 403,
+				json: { code: "PASSWORD_CONFIRMATION_REQUIRED" },
+			});
+			return;
+		}
 		await route.fulfill({
 			status: 400,
 			json: { code: "INVALID_RETURN_URL", message: "stop here" },
 		});
 	});
 	await panel.getByTestId("sso-link").click();
+	const confirmation = page.getByRole("dialog", {
+		name: en.security_confirm_factor_title,
+	});
+	const password = confirmation.getByLabel(en.security_password_placeholder);
+	await password.fill("pw-123456");
+	await password.press("Enter");
 	await expect(panel.getByRole("alert")).toBeVisible();
+	expect(attempts).toBe(2);
 	expect(request).toEqual({
 		query: "?link=1",
 		body: {

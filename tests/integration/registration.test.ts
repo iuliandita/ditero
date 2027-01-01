@@ -58,6 +58,38 @@ function signup(email: string, token?: string) {
 	);
 }
 
+async function expectPasskeyEnrollmentAvailable(signedIn: Response) {
+	const origin = "http://localhost:5173";
+	const headers = {
+		"content-type": "application/json",
+		origin,
+		cookie: signedIn.headers
+			.getSetCookie()
+			.map((line) => line.split(";", 1)[0])
+			.join("; "),
+	};
+	const confirmed = await handleAuthRequest(
+		new Request("http://localhost:3000/api/auth/confirm-sign-in-factor", {
+			method: "POST",
+			headers,
+			body: JSON.stringify({ action: "add-passkey", password: "pw-123456" }),
+		}),
+	);
+	expect(confirmed.status).toBe(200);
+	headers.cookie += `; ${confirmed.headers
+		.getSetCookie()
+		.map((line) => line.split(";", 1)[0])
+		.join("; ")}`;
+	const options = await handleAuthRequest(
+		new Request(
+			"http://localhost:3000/api/auth/passkey/generate-register-options",
+			{ headers },
+		),
+	);
+	expect(options.status).toBe(200);
+	expect(await options.json()).toMatchObject({ challenge: expect.any(String) });
+}
+
 // Seed a workspace + its owner directly so we can attach real invites. Returns
 // nothing; callers seed invites referencing "seed-ws"/"seed-owner".
 async function seedWorkspaceOwner() {
@@ -106,6 +138,7 @@ describe("bootstrap registration", () => {
 		const [created] = await db.select().from(tables.user);
 		const session = await signInForTest(created.email);
 		expect(session.headers.getSetCookie().length).toBeGreaterThan(0);
+		await expectPasskeyEnrollmentAvailable(session);
 		expect(await db.select().from(tables.membership)).toMatchObject([
 			{ userId: created.id, role: "owner" },
 		]);
@@ -163,6 +196,7 @@ describe("invite-gated registration (post-first-user)", () => {
 					),
 				),
 		).toMatchObject([{ userId: created[0].id, role: "member" }]);
+		await expectPasskeyEnrollmentAvailable(signedIn);
 	});
 
 	test("an invited address without its token has the same refusal as an uninvited address", async () => {

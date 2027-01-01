@@ -92,7 +92,10 @@ for their own address.
   (next point). This also applies to Google: earlier releases linked a Google sign-in to a password account with the same verified email;
   now you link it once under Settings.
 - **Linking.** While signed in, Settings > Account lists the configured providers with
-  *Link* and *Unlink* buttons. Unlink removes the selected local account row while
+  *Link* and *Unlink* buttons. Confirm your password before linking or unlinking. If
+  you have no password, sign in with an existing method and make the change
+  within five minutes.
+  Unlink removes the selected local account row while
   retaining other sign-in methods. Linking may use a different or unverified email
   (an Apple relay address, a work account). The provider account must not already
   belong to someone else. You cannot unlink your last way to sign in. Linking happens in the browser;

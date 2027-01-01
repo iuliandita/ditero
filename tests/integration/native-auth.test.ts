@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { auth } from "../../src/auth/auth.ts";
+import { auth, createNativeExchangeSession } from "../../src/auth/auth.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import {
 	type SessionHandle,
@@ -64,7 +64,7 @@ beforeAll(async () => {
 	});
 	const adapter = (await auth.$context).internalAdapter;
 	sessions = {
-		createSession: (userId) => adapter.createSession(userId, false),
+		createSession: createNativeExchangeSession,
 		deleteSession: (token) => adapter.deleteSession(token),
 	};
 	store = new NativeGrantStore(restricted, sessions);

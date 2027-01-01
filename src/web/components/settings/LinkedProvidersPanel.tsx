@@ -4,9 +4,11 @@ import type { SignInProviderOption } from "../../../auth/provider-names.ts";
 import { m } from "../../../paraglide/messages.js";
 import { authClient } from "../../lib/auth-client.ts";
 import { authErrorMessage } from "../../lib/auth-messages.ts";
+import { withRecentSignIn } from "../../lib/factor-confirmation.ts";
 import { fetchPublicConfig } from "../../lib/public-config.ts";
 import { signInProviderOptions } from "../../lib/sign-in-providers.ts";
 import { ProviderMark } from "../auth/ProviderMark.tsx";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
 type LinkedAccount = { id: string; providerId: string; accountId: string };
 
@@ -16,6 +18,11 @@ export function LinkedProvidersPanel() {
 	const [providers, setProviders] = useState<SignInProviderOption[]>([]);
 	const [linked, setLinked] = useState<LinkedAccount[]>([]);
 	const [confirming, setConfirming] = useState<string | null>(null);
+	const [confirmation, setConfirmation] = useState<
+		| { action: "link-social"; provider: string }
+		| { action: "unlink-provider"; account: LinkedAccount }
+		| null
+	>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(() => {
 		const code = new URLSearchParams(window.location.search).get("error");
@@ -58,12 +65,16 @@ export function LinkedProvidersPanel() {
 			const here = new URL(window.location.href);
 			here.searchParams.delete("error");
 			here.searchParams.delete("error_description");
-			const result = await authClient.linkSocial({
-				provider,
-				callbackURL: here.href,
-				errorCallbackURL: here.href,
-			});
-			if (result.error)
+			const result = await withRecentSignIn("link-social", () =>
+				authClient.linkSocial({
+					provider,
+					callbackURL: here.href,
+					errorCallbackURL: here.href,
+				}),
+			);
+			if (result.error?.code === "PASSWORD_CONFIRMATION_REQUIRED")
+				setConfirmation({ action: "link-social", provider });
+			else if (result.error)
 				setError(
 					authErrorMessage(result.error, m.account_providers_error_link),
 				);
@@ -79,10 +90,19 @@ export function LinkedProvidersPanel() {
 		setBusy(true);
 		setError(null);
 		try {
-			const result = await authClient.unlinkAccount({
-				accountId: account.id,
-			});
-			if (result.error) throw new Error("unlink refused");
+			const result = await withRecentSignIn("unlink-provider", () =>
+				authClient.unlinkAccount({ accountId: account.id }),
+			);
+			if (result.error?.code === "PASSWORD_CONFIRMATION_REQUIRED") {
+				setConfirmation({ action: "unlink-provider", account });
+				return;
+			}
+			if (result.error) {
+				setError(
+					authErrorMessage(result.error, m.account_providers_error_unlink),
+				);
+				return;
+			}
 			setConfirming(null);
 			await refresh();
 		} catch {
@@ -166,6 +186,18 @@ export function LinkedProvidersPanel() {
 					);
 				})}
 			</ul>
+			{confirmation && (
+				<ConfirmSignInFactor
+					action={confirmation.action}
+					onClose={() => setConfirmation(null)}
+					onConfirmed={() => {
+						setConfirmation(null);
+						void (confirmation.action === "link-social"
+							? link(confirmation.provider)
+							: unlink(confirmation.account));
+					}}
+				/>
+			)}
 			{error && (
 				<p role="alert" className="text-sm text-destructive">
 					{error}

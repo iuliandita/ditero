@@ -2,8 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "524ad46aba57d03014aacfeabbd791fdca544f8c83012a753e4647ea0657dd3e",
-			"noImpact": "Both export buttons wait for another import or export read of the same account, as import metadata reads already do. The export formats, limits and texts are unchanged."
+			"sourceDigest": "8555f1228a5542dfb6276a1edd0404ae13dab40ed5faddf46d296a0b510d13fe",
+			"docs": ["docs/security.md", "docs/runbooks/sign-in-providers.md"],
+			"note": "Security settings ask for confirmation before passkey and provider changes, explain rate limits and offer to sign out other sessions. Tabs open during the upgrade need a reload, and accounts without a password need a fresh sign-in first. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -37,8 +38,9 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "674d14631b57db7df5830e1867f3869ff66a324a06c9445b562854840f43b8b3",
-			"noImpact": "Invite creation checks addresses with the rule the client uses, which also refuses a domain label ending in a hyphen. Sign-in, sessions, invitation acceptance and stored credentials are unchanged."
+			"sourceDigest": "5fb6848f8eec2c61de057be76c73ff8745a7398c60d731fcaa3c9f5685fd01b9",
+			"docs": ["docs/runbooks/native-authentication.md"],
+			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
 		},
 		"compatibility": {
 			"sourceDigest": "5c27d5fe4d79b668405de7d23cfba693c271321cb01574a4d0e14e2cd6fc7348",

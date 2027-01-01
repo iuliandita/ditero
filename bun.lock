@@ -5,6 +5,7 @@
     "": {
       "name": "ditero",
       "dependencies": {
+        "@better-auth/core": "1.7.16",
         "@better-auth/passkey": "1.7.16",
         "@better-auth/sso": "1.7.16",
         "@dnd-kit/core": "^6.3.1",

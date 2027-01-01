@@ -10,7 +10,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeSignature } from "better-auth/crypto";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { SignJWT } from "jose";
@@ -188,9 +187,11 @@ async function raceLink(subject: string) {
 	await seedUser(userId);
 	const context = await auth.$context;
 	const { internalAdapter } = context;
-	const session = await internalAdapter.createSession(userId, false);
-	const signed = `${session.token}.${await makeSignature(session.token, context.secret)}`;
-	const sessionCookie = `${context.authCookies.sessionToken.name}=${encodeURIComponent(signed)}`;
+	const password = "account-link-fixture-password";
+	await owner.query(
+		"insert into account (id,account_id,provider_id,user_id,password,updated_at) values ($1,$2,'credential',$2,$3,now())",
+		[randomUUID(), userId, await context.password.hash(password)],
+	);
 	vi.spyOn(context.socialProviders[0], "validateAuthorizationCode")
 		.mockReset()
 		.mockResolvedValue({
@@ -204,15 +205,36 @@ async function raceLink(subject: string) {
 				.setProtectedHeader({ alg: "HS256" })
 				.sign(new TextEncoder().encode("test-only-token-secret")),
 		});
+	const sessions: string[] = [];
+	for (let index = 0; index < 2; index++) {
+		const signIn = await handleAuthRequest(
+			new Request("http://localhost:3000/api/auth/sign-in/email", {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					origin: "http://localhost:3000",
+				},
+				body: JSON.stringify({ email: `${userId}@example.test`, password }),
+			}),
+		);
+		expect(signIn.status, await signIn.clone().text()).toBe(200);
+		sessions.push(cookies(signIn));
+	}
 	const flows = await Promise.all(
-		[1, 2].map(async () => {
+		sessions.map(async (sessionCookie) => {
+			const confirmation = await auth.api.confirmSignInFactor({
+				body: { action: "link-social", password },
+				headers: new Headers({ cookie: sessionCookie }),
+				asResponse: true,
+			});
+			expect(confirmation.status).toBe(200);
 			const start = await handleAuthRequest(
 				new Request("http://localhost:3000/api/auth/link-social", {
 					method: "POST",
 					headers: {
 						"content-type": "application/json",
 						origin: "http://localhost:3000",
-						cookie: sessionCookie,
+						cookie: `${sessionCookie}; ${cookies(confirmation)}`,
 					},
 					body: JSON.stringify({ provider: "google", callbackURL: "/" }),
 				}),
