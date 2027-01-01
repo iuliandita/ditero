@@ -5,6 +5,7 @@ import { COMPLETION_HISTORY_PAGE_SIZE } from "../../src/domain/completion-histor
 import { deriveTextKey, sealText } from "../../src/domain/e2e/text.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { newPrivateId } from "../../src/domain/private-workspace.ts";
+import { PRIVATE_QUERIES } from "../../src/server/private-calls.ts";
 import { type AuthCtx, queries } from "../../src/zero/queries.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 
@@ -320,13 +321,13 @@ test("PostgreSQL sync keeps standard and owner-only private rows separate", asyn
 			"taskCompletionEvents.page",
 			"taskImportActivations.mine",
 		];
-		const noContentReference = [
-			"accountSetup",
-			"focusIntervalStarts",
-			"karma",
-			"notificationChannels",
-			"userPrefs",
-		];
+		const noContentReference = {
+			"accountSetup.mine": "Own account setup receipt",
+			"focusIntervalStarts.mine": "Own interval start markers",
+			"karma.mine": "Own aggregate score, shared across content scopes",
+			"notificationChannels.mine": "Own notification settings",
+			"userPrefs.mine": "Own preferences, shared across content scopes",
+		};
 		expect(
 			// The registry also holds "~" type markers.
 			Object.entries(queries)
@@ -334,15 +335,14 @@ test("PostgreSQL sync keeps standard and owner-only private rows separate", asyn
 				.flatMap(([group, entries]) =>
 					Object.keys(entries).map((name) => `${group}.${name}`),
 				)
-				.filter(
-					(name) =>
-						!name.includes("~") &&
-						!name.startsWith("private") &&
-						!noContentReference.includes(name.split(".")[0]),
-				)
+				.filter((name) => !name.includes("~") && !PRIVATE_QUERIES.has(name))
 				.sort(),
 		).toEqual(
-			[...Object.keys(screens), ...checkedBelow]
+			[
+				...Object.keys(screens),
+				...checkedBelow,
+				...Object.keys(noContentReference),
+			]
 				.filter((name) => name !== "dashboardsSubset")
 				.sort(),
 		);
@@ -432,6 +432,10 @@ test("PostgreSQL sync keeps standard and owner-only private rows separate", asyn
 				pageIds,
 			],
 		} as const;
+		// Karma events are checked separately because they survive seat removal.
+		expect(
+			[...Object.keys(privateReads), "privateKarmaEvents.mine"].sort(),
+		).toEqual([...PRIVATE_QUERIES].sort());
 		async function assertPrivateRows(
 			id: string,
 			visible: boolean,

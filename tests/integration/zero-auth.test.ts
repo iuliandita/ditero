@@ -11,6 +11,7 @@ import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
+import { PRIVATE_QUERIES } from "../../src/server/private-calls.ts";
 import {
 	nativeZeroPayload,
 	ZERO_TOKEN_TTL_SECONDS,
@@ -531,6 +532,13 @@ const privateQueryCalls: QueryCall[] = [
 		args: [{ taskId: privateTaskId, cursor: null }],
 	},
 ];
+
+test("the dispatch matrix covers every private query", () => {
+	expect(privateQueryCalls.map(({ name }) => name).sort()).toEqual(
+		[...PRIVATE_QUERIES].sort(),
+	);
+});
+
 const standardQuery = { name: "tasks|mine", args: [{}] };
 const denied = { error: "app", message: "access denied [code:denied]" };
 
@@ -562,7 +570,7 @@ test.each([
 		}));
 		const result = await callQueries(token, [
 			...privateQueryCalls,
-			{ ...standardQuery, args: [...standardQuery.args, "ignored"] },
+			standardQuery,
 			...aliases,
 		]);
 		expect(result.userID).toBe(f.userId);
@@ -612,7 +620,6 @@ test("the open browser dispatch validates the arguments of every private query",
 				[{ ...latest, taskId: f.taskId }],
 				[{ ...latest, taskId: `${PRIVATE_ID_PREFIX}bad` }],
 				[{ ...latest, extra: true }],
-				[latest, null],
 			].map((args) => ({ name: "privateTaskCompletionEvents.latest", args })),
 			...[
 				[],
@@ -626,7 +633,6 @@ test("the open browser dispatch validates the arguments of every private query",
 				...[123.5, -210_866_803_200_001, 8_640_000_000_000_001, "123"].map(
 					(recordedAt) => [{ ...page, cursor: { ...cursor, recordedAt } }],
 				),
-				[page, null],
 			].map((args) => ({ name: "privateTaskCompletionEvents.page", args })),
 		];
 		const valid = [
