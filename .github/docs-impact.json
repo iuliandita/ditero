@@ -7,18 +7,19 @@
 			"note": "Habit cards show localized save errors. Habit logs older than 30 days by the server's UTC calendar earn no Karma. Undoing a scored occurrence reverses the original recipient's points when known. Reopening a task removes its award from the recipient's Karma points and completion goals once the server confirms the change. This also applies to the completion snackbar's Undo. The sync indicator counts refused edits and opens a list where their author can read, copy and dismiss the text. It says so when that list cannot be loaded. A damaged list of local databases has its own message, which says how to repair it. The unsynced-edits notice opens a read-only list with copy, refresh and a private plaintext JSON download. The list keeps verified edits when local recovery is incomplete. Pending groups share each database's recovery limits. The list and the JSON download contain up to 2,000 edits."
 		},
 		"release": {
-			"sourceDigest": "c7065453b4999410a94d95efdd7ab3aa618f198b3be144824fb807227b3c590d",
-			"noImpact": "Release builds use Bun 1.4.5 as the runtime image and build tool. Release steps, published variants and the minimum Bun for the terminal clients are unchanged."
+			"sourceDigest": "8e8d9de7654ee86dc23da825a6138d4cfdc01afdfa95413db6ee4ef07383485b",
+			"docs": ["RELEASING.md"],
+			"note": "Release builds use Bun 1.4.5 as the runtime image and build tool. Prepare beta.6 with Android code 18 and upgrade notes in the changelog. Release steps, published variants and the minimum Bun for the terminal clients are unchanged."
 		},
 		"configuration": {
-			"sourceDigest": "dc1d1f3c3660762ad91cef1ea5f183869cfde4716afbd6cd0469b1fb8b78dca8",
-			"docs": ["docs/runbooks/database-roles.md"],
-			"note": "The app, relay and all-in-one images run Bun 1.4.5 on Alpine 3.24. Two pinned packages inside the Zero image move to current versions (gaxios 7.3.1, tinypool 2.2.0) and the image check expects them. No setting, default or port changes. The Zero 1.11.6 security upgrade now requires the app to confirm user IDs. The single-node server generates its change-streamer secret in memory."
+			"sourceDigest": "77dfc1547d1f4229e3ecfee20826f02302c361183c49383063150f9ab33f1957",
+			"docs": ["docs/runbooks/deployment-settings.md"],
+			"note": "The app, relay and all-in-one images run Bun 1.4.5 on Alpine 3.24. Two pinned packages inside the Zero image move to current versions (gaxios 7.3.1, tinypool 2.2.0) and the image check expects them. The Compose image default moves to beta.6. No other setting, default or port changes. The Zero 1.11.6 security upgrade now requires the app to confirm user IDs. The single-node server generates its change-streamer secret in memory."
 		},
 		"deployment": {
-			"sourceDigest": "2eeb464e735f273cf7dfe3540856115d00ad2382597e5c0ad4edecef0228bac3",
-			"docs": ["docs/runbooks/database-roles.md"],
-			"note": "The images carry a newer Bun and newer pinned Alpine packages. The Zero image carries newer pinned copies of two packages. Images, services, roles, volumes and upgrade steps stay as documented. For security, upgrade the app and Zero images to the release with Zero 1.11.6 and the WebSocket handoff fix. Keep the change streamer internal and the existing database roles."
+			"sourceDigest": "5917775393749cb1f84fd3e2fb0efc57e1b30067bff807ba401b814920ef7a75",
+			"docs": ["deploy/helm/ditero/README.md", "deploy/kustomize/README.md"],
+			"note": "The images carry a newer Bun and newer pinned Alpine packages. The Zero image carries newer pinned copies of two packages. Images, services, roles, volumes and upgrade steps stay as documented. For security, upgrade the app and Zero images to the release with Zero 1.11.6 and the WebSocket handoff fix. Keep the change streamer internal and the existing database roles. Compose, Helm and Kustomize name the beta.6 images."
 		},
 		"native": {
 			"sourceDigest": "9eff1a46ba2960807398c6559c49d99fa70304be3c17481bc63c68a81c5f2146",

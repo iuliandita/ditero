@@ -200,7 +200,7 @@ Bundled raw password variables support URL delimiters such as `@:/%#?`; the app
 and Zero entrypoints percent-encode them when building DSNs. Explicit DSNs must
 already percent-encode credentials. Do not print DSNs in diagnostic reports.
 
-Without `--build`, Compose pulls the published `0.1.0-beta.5` app and Zero images.
+Without `--build`, Compose pulls the app and Zero images of the release it names.
 Between releases those can be older than the checkout's Compose file; the stack
 then stops with a message before it changes anything. Set
 `DITERO_IMAGE_TAG=nightly` to use development images. Commit-specific nightly tags use different suffix ordering for app and

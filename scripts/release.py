@@ -481,7 +481,7 @@ def publish(output: Path) -> None:
     prerelease = version.startswith("0.") or "-" in version
     notes = f"""Ditero {version} is an experimental prerelease for self-hosted testing. Back up your database and attachments before upgrading.
 
-This release improves invitation and workspace membership rules, attachment lifecycle and recovery, notification delivery, authentication boundaries, and container packaging.
+This release fixes security issues in Zero, Elysia and Bun, so upgrade the app and Zero images together. It also keeps unsent offline edits across updates and damaged local data. Existing installs need a few steps first, including a new `DITERO_ZERO_DB_PASSWORD` for the bundled Compose database: https://github.com/{repo}/blob/v{version}/CHANGELOG.md
 
 Server: multi-architecture amd64/arm64 Alpine app and Zero images at `ghcr.io/{repo}:{version}` and `:{version}-zero`. See the image digest files and SPDX SBOMs. Images are signed with keyless cosign; verify the release workflow identity before deployment.
 

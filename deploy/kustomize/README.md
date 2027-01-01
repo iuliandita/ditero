@@ -69,12 +69,12 @@ resources:
 namespace: household
 namePrefix: home-
 images:
-- name: ghcr.io/iuliandita/ditero:0.1.0-beta.5
+- name: ghcr.io/iuliandita/ditero:0.1.0-beta.6
   newName: docker.io/iuliandita/ditero
-  newTag: 0.1.0-beta.5
-- name: ghcr.io/iuliandita/ditero:0.1.0-beta.5-zero
+  newTag: 0.1.0-beta.6
+- name: ghcr.io/iuliandita/ditero:0.1.0-beta.6-zero
   newName: docker.io/iuliandita/ditero
-  newTag: 0.1.0-beta.5-zero
+  newTag: 0.1.0-beta.6-zero
 configMapGenerator:
 - name: ditero-app-config
   behavior: merge
