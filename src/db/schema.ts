@@ -532,6 +532,9 @@ export const list = pgTable(
 			.default("sink"),
 	},
 	(t) => [
+		// Zero copies indexes into its replica. Without this one and
+		// task_list_id_idx, each task sync query reads every task on the server.
+		index("list_workspace_id_idx").on(t.workspaceId),
 		scopeIds(
 			"list",
 			[t.id, t.workspaceId, t.folderId],
@@ -635,6 +638,7 @@ export const task = pgTable(
 		urgent: boolean("urgent").notNull().default(false),
 	},
 	(t) => [
+		index("task_list_id_idx").on(t.listId),
 		scopeIds(
 			"task",
 			[t.id, t.listId, t.parentId],
