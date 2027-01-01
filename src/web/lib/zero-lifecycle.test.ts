@@ -139,6 +139,24 @@ describe("Zero retirement", () => {
 		});
 	});
 
+	it.each([
+		"ChunkNotFoundError",
+		"IDBNotFoundError",
+	])("asks about a queue that is gone, but does not wait for it: %s", async (name) => {
+		const zero = client();
+		let storageFailed = false;
+		lifecycle.registerZeroClient("a", zero, vi.fn(), () => false, {
+			storageFailed: () => storageFailed,
+			pendingMutations: async () => {
+				throw Object.assign(new Error("gone"), { name });
+			},
+		});
+		expect(await lifecycle.hasUnsyncedEdits(0)).toBe(true);
+		storageFailed = true;
+		await lifecycle.retireZeroClients();
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
 	it("is a no-op before any authenticated client exists", async () => {
 		await lifecycle.retireZeroClients();
 		await lifecycle.waitForZeroRetirements();

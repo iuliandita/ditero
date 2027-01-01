@@ -381,10 +381,64 @@ it("knows whether another page runs a client of the account", async () => {
 	expect(await onlyPageWithReplica(userID)).toBe(false);
 	leave();
 	await otherPage;
+	// Nobody else is here now, but a browser that cannot tell never says so.
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	for (const query of [undefined, () => Promise.reject(new Error("denied"))]) {
+		vi.stubGlobal("navigator", { locks: { ...locks, query } });
+		expect(await onlyPageWithReplica(userID)).toBe(false);
+	}
 	vi.stubGlobal("navigator", {});
 	expect(await onlyPageWithReplica(userID)).toBe(false);
 	vi.stubGlobal("navigator", { locks });
 	await retireZeroClients();
+});
+
+it.each([
+	["does not answer", true],
+	["cannot be noticed without Web Locks", false],
+])(
+	"empties a damaged copy but does not delete it under a tab that %s",
+	async (_, withLocks) => {
+		const userID = randomUUID();
+		const damaged = await leaveDamagedCopy(userID);
+		let close!: () => void;
+		const silentTab = locks.request(
+			replicaLockName(userID),
+			{ mode: "shared" },
+			() =>
+				new Promise<void>((resolve) => {
+					close = resolve;
+				}),
+		);
+		if (!withLocks) vi.stubGlobal("navigator", {});
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: withLocks,
+		});
+		expect(await holdsData(damaged)).toBe(false);
+		expect(await databases()).toContain(damaged);
+		close();
+		await silentTab;
+		vi.stubGlobal("navigator", { locks });
+		expect(await removeLocalReplicas(userID, true)).toEqual({
+			dataKept: false,
+		});
+		expect(await databases()).not.toContain(damaged);
+	},
+	30_000,
+);
+
+it("signs out after another tab deleted the database", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await client.edit("a");
+	await client.ack(1);
+	await new Promise((resolve) => {
+		indexedDB.deleteDatabase(client.name).onsuccess = resolve;
+	});
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: false,
+	});
 });
 
 it("leaves another account's damaged copy alone", async () => {

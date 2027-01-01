@@ -142,12 +142,14 @@ export function AppZeroProvider({
 				userID,
 				() => {
 					const tracker = createSyncTracker();
+					let storageFailure: { inMemory: boolean } | undefined;
 					const instance = createZeroClient({
 						userID,
 						token,
 						cacheURL: config.zeroURL,
 						storageKey: storageScope,
-						onStorageFailure: (failure) => {
+						onStorageFailure: (failure, inMemory) => {
+							storageFailure = { inMemory };
 							console.error("Zero local storage failed", failure);
 							tracker.setStorageFailed();
 						},
@@ -229,6 +231,7 @@ export function AppZeroProvider({
 					);
 					return {
 						zero: instance,
+						storageFailure: () => storageFailure,
 						tracker,
 						exportBoundary: boundary,
 						endpoint: config.zeroURL,
@@ -244,7 +247,7 @@ export function AppZeroProvider({
 					.then((alone) =>
 						scanOnceOpen(
 							created.zero,
-							() => created.tracker.getSnapshot().storageFailed,
+							created.storageFailure,
 							(scan) => {
 								if (!cancelled) setEarlierEdits({ zero: created.zero, scan });
 							},

@@ -61,9 +61,13 @@ export async function removeLocalReplicas(
 					(await replicasOf(userID)).map(async (database) => {
 						try {
 							const erased = await eraseDatabase(database, discardEdits);
-							// Zero leaves these alone, and no client opens one again.
+							// Zero leaves these alone, and no client opens one again. Only
+							// holding the lock proves that no tab still has it open.
 							if (erased && database.damaged)
-								await forgetDamagedCopy(database.name, true);
+								await forgetDamagedCopy(
+									database.name,
+									closed && Boolean(globalThis.navigator?.locks),
+								);
 							return erased;
 						} catch (error) {
 							console.error("Removing local synced data failed", error);

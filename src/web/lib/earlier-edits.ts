@@ -4,14 +4,15 @@
 // without mutation recovery. Ditero's Zero patch keeps its collector from
 // dropping them. The running database can hold such edits too: when the server
 // lost or reset its sync state, Zero disables the client group and starts
-// another. It opens only databases the browser already lists, so it never
-// creates one, and only reads them.
+// another. The scan opens only databases the browser already lists, so it never
+// creates one, and changes none but damaged copies.
 // Ditero's Zero patch also sets a corrupt database aside: its registry entry
 // gets `corruptAt`, and Zero goes on in a fresh one named `<name>~<number>`. The
-// damaged copy stays while it holds unsent edits or cannot tell. One that holds
-// none, or that the user gives up, is emptied and deleted here. Its entry stays
-// so that the name is not used again, with `corruptAt` 0: Zero stops creating
-// databases after several recent corruptions, and this one no longer counts.
+// damaged copy stays while it holds unsent edits or cannot tell. The scan empties
+// and deletes one that holds none; others only go when the user gives them up, in
+// the notice or by signing out. The entry stays so that the name is not used
+// again, with `corruptAt` 0: Zero stops creating databases after several recent
+// corruptions, and this one no longer counts.
 // The layout matches Zero's replicache format 7 (1.9 through 1.11): a
 // databases registry, then per database a "client-groups" head whose chunk
 // maps each client group to its local and server-acknowledged mutation IDs.
@@ -597,10 +598,11 @@ export function withoutCopies(
 }
 
 // Scans once the client has opened: only then is it known which database it
-// uses, or that it went on in memory because of a storage failure.
+// uses, or that it went on in memory. Storage that fails later leaves the client
+// on its database.
 export async function scanOnceOpen(
 	client: { idbName: string; pendingMutations(): Promise<number> },
-	storageFailed: () => boolean,
+	storageFailure: () => { inMemory: boolean } | undefined,
 	onSnapshot: (scan: EarlierEditsScan) => void,
 	options: EarlierEditsScanOptions = {},
 ): Promise<EarlierEditsScan> {
@@ -609,7 +611,7 @@ export async function scanOnceOpen(
 	}, options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS).catch(() => false);
 	return scanEarlierUnsyncedEdits(client.idbName, onSnapshot, {
 		...options,
-		inMemory: !opened || storageFailed(),
+		inMemory: storageFailure()?.inMemory ?? !opened,
 	});
 }
 
