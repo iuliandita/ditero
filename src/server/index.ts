@@ -13,6 +13,7 @@ import {
 	auth,
 	createNativeExchangeSession,
 	handleAuthRequest,
+	requireActionProof,
 	ssoProviders,
 } from "../auth/auth.ts";
 import { ensurePersonalWorkspace } from "../auth/bootstrap.ts";
@@ -211,6 +212,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 			pool,
 			{ guardedPost, guardedGet, foreignOrigin },
 			nativeRateLimit,
+			requireActionProof,
 		),
 	)
 	.use(
@@ -218,6 +220,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 			pool,
 			{ guardedPost, guardedGet, foreignOrigin },
 			nativeRateLimit,
+			requireActionProof,
 		),
 	)
 	.use(
@@ -241,6 +244,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		nativeAuthRoutes({
 			pool,
 			guards: { guardedPost, guardedGet },
+			requireProof: requireActionProof,
 			async signZeroToken(session) {
 				const result = await auth.api.signJWT({
 					body: { payload: nativeZeroPayload(session) },
@@ -318,11 +322,11 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		}),
 	)
 	.use(
-		accountDeletionRoutes(pool, {
-			guardedPost,
-			guardedGet,
-			foreignOrigin,
-		}),
+		accountDeletionRoutes(
+			pool,
+			{ guardedPost, guardedGet, foreignOrigin },
+			requireActionProof,
+		),
 	)
 	.use(cors(corsPolicy(process.env)))
 	.onRequest(({ set }) => {

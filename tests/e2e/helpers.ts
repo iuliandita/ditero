@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { expect, type Locator, type Page, test } from "@playwright/test";
+import {
+	type APIRequestContext,
+	expect,
+	type Locator,
+	type Page,
+	test,
+} from "@playwright/test";
+import type { FactorAction } from "../../src/domain/factor-action.ts";
 
 export function validateOrigin(value: unknown, label: string): string {
 	if (typeof value !== "string" || !value)
@@ -223,6 +230,33 @@ export async function signUp(page: Page, email: string): Promise<string> {
 	});
 	await waitWorkspaceReady(page);
 	return userId;
+}
+
+export function passwordConfirmation(page: Page): Locator {
+	return page.getByRole("dialog", { name: "Confirm your password" });
+}
+
+export async function confirmPassword(page: Page): Promise<void> {
+	const dialog = passwordConfirmation(page);
+	await dialog.getByLabel("Current password").fill(PASSWORD);
+	await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+}
+
+// The proof cookie lands in the jar the page shares with this request.
+export async function confirmByRequest(
+	request: APIRequestContext,
+	action: FactorAction,
+	options: { password?: string; grantId?: string } = {},
+): Promise<void> {
+	const origin = webOrigin();
+	const response = await request.post(
+		`${origin}/api/auth/confirm-sign-in-factor`,
+		{
+			headers: { Origin: origin },
+			data: { action, password: PASSWORD, ...options },
+		},
+	);
+	expect(response.status(), await response.text()).toBe(200);
 }
 
 // The workspace switcher names the active workspace only once the workspace

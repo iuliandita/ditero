@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "vitest";
 import { accountDeletionRoutes } from "../../src/server/account-deletion.ts";
 import type { Guards, Session } from "../../src/server/guards.ts";
 import { withProducerTaskActivation } from "../../src/server/notifications/task-activation.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -28,7 +29,9 @@ const guards: Guards = {
 		async ({ request }) =>
 			handler(request, { user: { id: deletedUser } } as Session),
 };
-const app = new Elysia().use(accountDeletionRoutes(runtime, guards));
+const app = new Elysia().use(
+	accountDeletionRoutes(runtime, guards, acceptProof),
+);
 
 async function removeAccount() {
 	return app.handle(

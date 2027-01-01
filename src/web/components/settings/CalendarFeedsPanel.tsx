@@ -13,6 +13,12 @@ import { getLocale } from "../../../paraglide/runtime.js";
 import { queries } from "../../../zero/queries.ts";
 import { authClient } from "../../lib/auth-client.ts";
 import { copyText } from "../../lib/clipboard.ts";
+import {
+	confirmationMessage,
+	passwordRequired,
+	settle,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
 import { Button } from "../ui/button.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
 import {
@@ -24,6 +30,7 @@ import {
 	DialogTitle,
 } from "../ui/dialog.tsx";
 import { Input } from "../ui/input.tsx";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
 export type CalendarFeedMetadata = z.infer<typeof calendarFeedMetadataSchema>;
 export type FeedList = { id: string; workspaceId: string; title: string };
@@ -108,7 +115,7 @@ export function feedErrorMessage(failure: unknown): string {
 				return m.calendar_feed_error_missing();
 		}
 	}
-	return m.calendar_feed_error_failed();
+	return confirmationMessage(failure) ?? m.calendar_feed_error_failed();
 }
 
 export function CalendarFeedsPanel() {
@@ -141,7 +148,9 @@ function FeedAccountPanel() {
 	const [secret, setSecret] = useState<string | null>(null);
 	const [copyStatus, setCopyStatus] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [revision, setRevision] = useState(0);
+	const submit = useRef<HTMLButtonElement>(null);
 	const owner = useRef(0);
 	const dialogOwner = useRef(0);
 	const action = useRef<AbortController | null>(null);
@@ -211,6 +220,7 @@ function FeedAccountPanel() {
 		action.current = null;
 		locked.current = false;
 		setBusy(false);
+		setConfirming(false);
 		setSecret(null);
 		setCopyStatus(null);
 		setError(abandoned ? m.calendar_feed_error_uncertain() : null);
@@ -243,19 +253,29 @@ function FeedAccountPanel() {
 		const captured = { id: selected.id, workspaceId: selected.workspaceId };
 		const origin = window.location.origin;
 		try {
-			const result = await requestCalendarFeeds("", calendarFeedCreatedSchema, {
-				method: "POST",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify(parsed.data),
-				signal: controller.signal,
-			});
+			const result = await withRecentSignIn("create-calendar-feed", () =>
+				settle(
+					requestCalendarFeeds("", calendarFeedCreatedSchema, {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(parsed.data),
+						signal: controller.signal,
+					}),
+				),
+			);
 			if (controller.signal.aborted || epoch !== dialogOwner.current) return;
-			setSecret(calendarFeedUrl(result, captured, origin));
+			if (passwordRequired(result.error)) {
+				setConfirming(true);
+				return;
+			}
+			if (!result.data) throw result.error;
+			setSecret(calendarFeedUrl(result.data, captured, origin));
 			setRevision((value) => value + 1);
 		} catch (failure) {
 			if (!controller.signal.aborted && epoch === dialogOwner.current) {
 				const unknown =
-					!(failure instanceof FeedRequestError) || failure.status >= 500;
+					confirmationMessage(failure) === null &&
+					(!(failure instanceof FeedRequestError) || failure.status >= 500);
 				setUncertain(unknown);
 				setError(
 					unknown
@@ -524,6 +544,7 @@ function FeedAccountPanel() {
 							)}
 							<DialogFooter>
 								<Button
+									ref={submit}
 									type="submit"
 									className="pointer-coarse:h-11"
 									disabled={
@@ -546,6 +567,17 @@ function FeedAccountPanel() {
 					)}
 				</DialogContent>
 			</Dialog>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="create-calendar-feed"
+					returnFocus={submit}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void create();
+					}}
+				/>
+			)}
 		</div>
 	);
 }

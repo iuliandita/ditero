@@ -2,9 +2,9 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "8555f1228a5542dfb6276a1edd0404ae13dab40ed5faddf46d296a0b510d13fe",
-			"docs": ["docs/security.md", "docs/runbooks/sign-in-providers.md"],
-			"note": "Security settings ask for confirmation before passkey and provider changes, explain rate limits and offer to sign out other sessions. Tabs open during the upgrade need a reload, and accounts without a password need a fresh sign-in first. All six locales are updated."
+			"sourceDigest": "60cdc01183ac5a1729732f16ac66fb40a3c242e892709a953b11655fa32b7a4a",
+			"docs": ["docs/security.md", "docs/runbooks/native-authentication.md"],
+			"note": "Deleting the account, creating an access token or calendar subscription, and allowing a device ask for the password in the same dialog as passkey and provider changes. Signing in for a device request adds no step. Accounts without a password need a fresh sign-in. Tabs open during the upgrade need a reload. All six locales are updated."
 		},
 		"release": {
 			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
@@ -38,9 +38,9 @@
 			"noImpact": "The Android shell only gains the shared unsaved-draft provider. Bridge operations, sign-in, storage and build steps are unchanged, so native setup and authentication guides stay correct."
 		},
 		"authentication": {
-			"sourceDigest": "5fb6848f8eec2c61de057be76c73ff8745a7398c60d731fcaa3c9f5685fd01b9",
+			"sourceDigest": "eb6995fb6781eb866eb0865c9b4688daf9fbfe540f36585053a86fdd7855726c",
 			"docs": ["docs/runbooks/native-authentication.md"],
-			"note": "Adding or removing a passkey or linked provider needs a one-use confirmation in the same browser and session. A password change ends every other browser and native session, revokes access tokens and calendar feeds, and clears pending proofs and reset links. Native sessions keep working after the upgrade; device sign-ins pending at a password change must be started again."
+			"note": "Approving a device needs a one-use confirmation for that request: the password, or a sign-in completed in the same browser after the request was made. Accounts without a password may use any sign-in from the last five minutes. Cancel needs none, and approved devices keep working. The same confirmation now covers account deletion, access tokens and calendar feeds."
 		},
 		"compatibility": {
 			"sourceDigest": "5c27d5fe4d79b668405de7d23cfba693c271321cb01574a4d0e14e2cd6fc7348",
@@ -60,9 +60,9 @@
 			"note": "Comment editing now shares the 10,000-character limit of comment creation in the CLI and MCP server. Commands, tool names and output formats are unchanged."
 		},
 		"public-api": {
-			"sourceDigest": "8fbc34a11b118f236e563b785d8110fed91de9ce00183cc139b92aa0d23c2fd4",
+			"sourceDigest": "0cb33bf134bdc9807466663d60972a519d373d2ccd8c1353ce30a8304436dfaa",
 			"docs": ["docs/runbooks/public-api.md"],
-			"note": "Titles, notes and other text fields use the same length limits as the app, and comment editing gains the 10,000-character limit. Restored longer text stays readable, and existing receipts still replay earlier edits."
+			"note": "Creating an access token or calendar feed from a browser session returns 403 with a confirmation code until the owner confirms it. Listing, revoking and every request made with a token or feed link are unchanged."
 		}
 	}
 }

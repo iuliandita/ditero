@@ -600,6 +600,7 @@ test("native grant stays pending until federated TOTP succeeds", async () => {
 		guards: makeGuards([ORIGIN], (headers) =>
 			app.auth.api.getSession({ headers }),
 		),
+		requireProof: app.requireActionProof,
 		rateLimit: async () => true,
 		signZeroToken: async () => {
 			throw new Error("Unexpected token request");
@@ -631,7 +632,16 @@ test("native grant stays pending until federated TOTP succeeds", async () => {
 		pending,
 	);
 	expect(valid.status).toBe(200);
-	expect((await approve(cookies(valid))).status).toBe(200);
+	const confirmed = await post(
+		app,
+		"/confirm-sign-in-factor",
+		{ action: "approve-device", grantId: grant.grantId },
+		cookies(valid),
+	);
+	expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+	expect(
+		(await approve(`${cookies(valid)}; ${cookies(confirmed)}`)).status,
+	).toBe(200);
 	const exchanged = await store.exchange(grant.grantId, verifier);
 	expect(exchanged.kind).toBe("ok");
 	if (exchanged.kind !== "ok") throw new Error("No native session");

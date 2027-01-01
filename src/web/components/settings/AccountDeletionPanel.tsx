@@ -2,6 +2,12 @@ import { useId, useRef, useState } from "react";
 import { z } from "zod";
 import { m } from "../../../paraglide/messages.js";
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
+import {
+	confirmationMessage,
+	confirmationRefusal,
+	passwordRequired,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
 import { formatList } from "../../lib/intl-format.ts";
 import {
 	AlertDialog,
@@ -14,6 +20,7 @@ import {
 } from "../ui/alert-dialog.tsx";
 import { Button } from "../ui/button.tsx";
 import { Checkbox } from "../ui/checkbox.tsx";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
 const previewSchema = z.object({
 	lastHolderWorkspaces: z.array(z.object({ id: z.string(), name: z.string() })),
@@ -29,7 +36,9 @@ export function AccountDeletionPanel() {
 	const [acknowledged, setAcknowledged] = useState(false);
 	const [loading, setLoading] = useState(false);
 	const [deleting, setDeleting] = useState(false);
+	const [confirming, setConfirming] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const confirmButton = useRef<HTMLButtonElement>(null);
 	const previewAbort = useRef<AbortController | null>(null);
 	const ackId = useId();
 
@@ -71,12 +80,27 @@ export function AccountDeletionPanel() {
 		setDeleting(true);
 		setError(null);
 		try {
-			const response = await fetch("/api/account/delete", {
-				method: "POST",
-				credentials: "include",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ acknowledgeKeyLoss: acknowledged }),
-			});
+			const { response, error: refused } = await withRecentSignIn(
+				"delete-account",
+				async () => {
+					const response = await fetch("/api/account/delete", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ acknowledgeKeyLoss: acknowledged }),
+					});
+					return { response, error: await confirmationRefusal(response) };
+				},
+			);
+			if (passwordRequired(refused)) {
+				setConfirming(true);
+				return;
+			}
+			const message = confirmationMessage(refused);
+			if (message) {
+				setError(message);
+				return;
+			}
 			if (response.status === 409) {
 				await loadPreview();
 				return;
@@ -183,6 +207,7 @@ export function AccountDeletionPanel() {
 						<Button
 							variant="destructive"
 							type="button"
+							ref={confirmButton}
 							data-testid="delete-account-confirm"
 							disabled={
 								loading ||
@@ -198,6 +223,18 @@ export function AccountDeletionPanel() {
 					</AlertDialogFooter>
 				</AlertDialogContent>
 			</AlertDialog>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="delete-account"
+					description={m.account_delete_confirm_password()}
+					returnFocus={confirmButton}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void deleteAccount();
+					}}
+				/>
+			)}
 		</section>
 	);
 }

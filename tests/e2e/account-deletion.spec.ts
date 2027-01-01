@@ -2,7 +2,9 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { m } from "../../src/paraglide/messages.js";
 import {
+	confirmPassword,
 	goToSettings,
+	passwordConfirmation,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -27,9 +29,34 @@ test("account deletion clears the session and releases the email address", async
 		),
 	).toEqual([]);
 
+	const remove = page.getByTestId("delete-account-confirm");
+	await remove.click();
+	const confirmation = passwordConfirmation(page);
+	await expect(confirmation).toContainText("delete your account permanently");
+	const password = confirmation.getByLabel("Current password");
+	await expect(password).toBeFocused();
+	const nested = await new AxeBuilder({ page }).analyze();
+	expect(
+		nested.violations.filter(
+			({ impact }) => impact === "serious" || impact === "critical",
+		),
+	).toEqual([]);
+	await password.fill("wrong-password");
+	await password.press("Enter");
+	await expect(confirmation.getByRole("alert")).toHaveText(
+		"Incorrect password.",
+	);
+	await confirmation
+		.getByRole("button", { name: "Close", exact: true })
+		.click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(dialog).toBeVisible();
+	await expect(remove).toBeFocused();
+
+	await remove.click();
 	await Promise.all([
 		page.waitForEvent("domcontentloaded"),
-		page.getByTestId("delete-account-confirm").click(),
+		confirmPassword(page),
 	]);
 	await expect(page.getByTestId("signup-mode")).toBeVisible();
 

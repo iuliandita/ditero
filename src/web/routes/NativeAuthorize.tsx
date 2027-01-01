@@ -9,8 +9,16 @@ import { nativeSignInCode } from "../../domain/native-sign-in-code.ts";
 import { m } from "../../paraglide/messages.js";
 import { getLocale } from "../../paraglide/runtime.js";
 import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
+import { ConfirmSignInFactor } from "../components/settings/ConfirmSignInFactor.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { authClient } from "../lib/auth-client.ts";
+import {
+	confirmationMessage,
+	confirmationRefusal,
+	passwordRequired,
+	signInRequired,
+	withRecentSignIn,
+} from "../lib/factor-confirmation.ts";
 import {
 	retirementErrorMessage,
 	runAfterZeroRetirement,
@@ -241,7 +249,9 @@ function Consent({
 	const [view, setView] = useState<View>({ kind: "loading" });
 	const [attempt, setAttempt] = useState(0);
 	const [submitting, setSubmitting] = useState(false);
-	const [approveFailed, setApproveFailed] = useState(false);
+	const [approveFailure, setApproveFailure] = useState<string | null>(null);
+	const [confirming, setConfirming] = useState(false);
+	const allowButton = useRef<HTMLButtonElement>(null);
 	const [switching, setSwitching] = useState(false);
 	const [switchFailure, setSwitchFailure] = useState<string | null>(null);
 	const submittingRef = useRef(false);
@@ -315,7 +325,7 @@ function Consent({
 		submittingRef.current = true;
 		setSwitching(true);
 		setSwitchFailure(null);
-		setApproveFailed(false);
+		setApproveFailure(null);
 		const controller = new AbortController();
 		approveAbort.current = controller;
 		try {
@@ -343,30 +353,50 @@ function Consent({
 		if (view.kind !== "pending" || !stillCurrent(view)) return;
 		submittingRef.current = true;
 		setSubmitting(true);
-		setApproveFailed(false);
+		setApproveFailure(null);
 		setSwitchFailure(null);
 		const controller = new AbortController();
 		approveAbort.current = controller;
 		try {
-			const res = await fetch("/api/native/grants/approve", {
-				method: "POST",
-				credentials: "include",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({ grantId }),
-				signal: controller.signal,
-			});
+			const { res, error: refused } = await withRecentSignIn(
+				"approve-device",
+				async () => {
+					const res = await fetch("/api/native/grants/approve", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ grantId }),
+						signal: controller.signal,
+					});
+					return { res, error: await confirmationRefusal(res) };
+				},
+				grantId,
+			);
 			if (controller.signal.aborted) return;
+			if (passwordRequired(refused)) {
+				setConfirming(true);
+				return;
+			}
 			if (res.status === 200) {
 				const data = (await res.json().catch(() => null)) as {
 					approved?: unknown;
 				} | null;
 				if (data?.approved === true) setView({ kind: "approved" });
-				else setApproveFailed(true);
+				else setApproveFailure(m.native_authorize_approve_failed());
 			} else if (res.status === 400) setView({ kind: "invalid" });
 			else if (res.status === 401) setView({ kind: "signin" });
-			else setApproveFailed(true);
+			else
+				setApproveFailure(
+					signInRequired(refused)
+						? m.native_authorize_sign_in_again({
+								action: m.native_authorize_switch_account(),
+							})
+						: (confirmationMessage(refused) ??
+								m.native_authorize_approve_failed()),
+				);
 		} catch {
-			if (!controller.signal.aborted) setApproveFailed(true);
+			if (!controller.signal.aborted)
+				setApproveFailure(m.native_authorize_approve_failed());
 		} finally {
 			submittingRef.current = false;
 			if (!controller.signal.aborted) setSubmitting(false);
@@ -438,12 +468,12 @@ function Consent({
 				email={email}
 				server={window.location.origin}
 			/>
-			{approveFailed ? (
+			{approveFailure !== null ? (
 				<p
 					role="alert"
 					className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm text-foreground"
 				>
-					{m.native_authorize_approve_failed()}
+					{approveFailure}
 				</p>
 			) : null}
 			{switchFailure !== null && (
@@ -453,6 +483,7 @@ function Consent({
 			)}
 			<div className="space-y-2" aria-busy={submitting || switching}>
 				<Button
+					ref={allowButton}
 					data-testid="native-authorize-allow"
 					type="button"
 					className="h-auto min-h-12 w-full whitespace-normal py-2"
@@ -486,6 +517,19 @@ function Consent({
 					{m.native_authorize_cancel()}
 				</Button>
 			</div>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="approve-device"
+					grantId={grantId}
+					description={m.native_authorize_confirm_password()}
+					returnFocus={allowButton}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void approve();
+					}}
+				/>
+			)}
 		</Panel>
 	);
 }

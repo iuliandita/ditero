@@ -8,6 +8,7 @@ import { accountDeletionRoutes } from "../../src/server/account-deletion.ts";
 import type { Guards } from "../../src/server/guards.ts";
 import { publicApiRoutes } from "../../src/server/public-api/routes.ts";
 import { createPersonalAccessToken } from "../../src/server/public-api/tokens.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 const expectedDatabase =
@@ -838,7 +839,7 @@ test("account deletion removes the account's webhooks and nothing else", async (
 				handler(request, { user: { id: deleter } } as never),
 	};
 	const response = await new Elysia()
-		.use(accountDeletionRoutes(runtime, guards))
+		.use(accountDeletionRoutes(runtime, guards, acceptProof))
 		.handle(
 			new Request("http://localhost/api/account/delete", {
 				method: "POST",

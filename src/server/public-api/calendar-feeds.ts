@@ -59,6 +59,8 @@ export async function createCalendarFeed(
 	pool: Pool,
 	userId: string,
 	input: unknown,
+	// The HTTP route always passes this; it returns the step that spends the proof.
+	authorize?: (client: PoolClient) => Promise<() => Promise<void>>,
 ) {
 	const parsed = parseCalendarFeedCreate(input);
 	return withUserContext(pool, userId, async (client) => {
@@ -70,6 +72,7 @@ export async function createCalendarFeed(
 			[userId],
 		);
 		if (live.rowCount !== 1) throw new UserContextError();
+		const spendProof = await authorize?.(client);
 		const list = await client.query<{ workspaceId: string }>(
 			`select l.workspace_id as "workspaceId" from list l join membership m on m.workspace_id=l.workspace_id where l.id=$1 and m.user_id=$2`,
 			[parsed.listId, userId],
@@ -87,6 +90,7 @@ export async function createCalendarFeed(
 				"feed-limit",
 				"Revoke an active calendar feed before creating another",
 			);
+		await spendProof?.();
 		const secret = `${CALENDAR_FEED_PREFIX}${randomBytes(32).toString("base64url")}`;
 		const result = await client.query<FeedMetadata>(
 			`insert into calendar_feed(id,user_id,list_id,workspace_id,name,secret_hash,hint,created_at,expires_at) values($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),statement_timestamp()+make_interval(days=>$8)) returning ${fields}`,

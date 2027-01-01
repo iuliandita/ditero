@@ -15,6 +15,7 @@ import {
 	nativeZeroPayload,
 	zeroAuthConfig,
 } from "../../src/server/zero-auth.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -62,6 +63,7 @@ beforeAll(async () => {
 		pool: restricted,
 		sessions,
 		guards: makeGuards([origin], (headers) => auth.api.getSession({ headers })),
+		requireProof: acceptProof,
 		rateLimit: async () => true,
 		signZeroToken: async (session) =>
 			(

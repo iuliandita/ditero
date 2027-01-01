@@ -22,6 +22,7 @@ import {
 	type ImportPlanStatus,
 	saveImportPlan,
 } from "../../src/server/portability/import-plan-store.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { cleanupHistoryImportFixture } from "./history-import-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -755,7 +756,9 @@ test("account deletion keeps shared history and replay identity accessible to th
 			async ({ request }) =>
 				handler(request, { user: { id: "hia-owner" } } as Session),
 	};
-	const app = new Elysia().use(accountDeletionRoutes(runtime, guards));
+	const app = new Elysia().use(
+		accountDeletionRoutes(runtime, guards, acceptProof),
+	);
 	const response = await app.handle(
 		new Request("http://localhost/api/account/delete", {
 			method: "POST",

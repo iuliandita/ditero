@@ -20,6 +20,7 @@ import {
 	BlobNotFoundError,
 	type BlobStore,
 } from "../../src/server/storage/blob-store.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -96,7 +97,7 @@ const guards: Guards = {
 
 const app = new Elysia()
 	.use(
-		accountDeletionRoutes(pool, guards, {
+		accountDeletionRoutes(pool, guards, acceptProof, {
 			now: () => new Date(NOW),
 			deletedEmail: () => "deleted-account@example.invalid",
 		}),
@@ -430,7 +431,7 @@ describe("account deletion", () => {
 			if (!blockerPid) throw new Error("Missing blocker PID");
 
 			const deletionApp = new Elysia().use(
-				accountDeletionRoutes(deletionPool, guards, {
+				accountDeletionRoutes(deletionPool, guards, acceptProof, {
 					now: () => new Date(NOW),
 					deletedEmail: () => "deleted-account@example.invalid",
 				}),
@@ -549,7 +550,7 @@ describe("account deletion", () => {
 			).rows[0]?.pid;
 			if (!blockerPid) throw new Error("Missing blocker PID");
 			const deletionApp = new Elysia().use(
-				accountDeletionRoutes(deletionPool, guards, {
+				accountDeletionRoutes(deletionPool, guards, acceptProof, {
 					now: () => new Date(NOW),
 					deletedEmail: () => "deleted-account@example.invalid",
 				}),

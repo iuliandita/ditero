@@ -930,7 +930,7 @@ export function publicApiOpenApi() {
 			operationId: "create_calendar_feed",
 			security: [{ accountSession: [] }],
 			description:
-				"Cookie-authenticated, origin-guarded creation. Secret and relative path are returned once; metadata lists never return the capability.",
+				"Cookie-authenticated, origin-guarded creation. Returns 403 with PASSWORD_CONFIRMATION_REQUIRED or SIGN_IN_CONFIRMATION_REQUIRED unless the account owner has just confirmed it in this browser. Secret and relative path are returned once; metadata lists never return the capability.",
 			requestBody: {
 				required: true,
 				content: {

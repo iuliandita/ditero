@@ -10,19 +10,29 @@ import {
 	isAPIError,
 	sensitiveSessionMiddleware,
 } from "better-auth/api";
-import { parseSetCookieHeader } from "better-auth/cookies";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { parseCookies, parseSetCookieHeader } from "better-auth/cookies";
+import { and, eq, gt, isNull, lte, ne, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { PoolClient } from "pg";
 import { z } from "zod";
 import { db } from "../db/client.ts";
-import { session as sessions, verification } from "../db/schema.ts";
+import * as schema from "../db/schema.ts";
+import {
+	nativeAuthGrant,
+	session as sessions,
+	verification,
+} from "../db/schema.ts";
+import { UserContextError } from "../db/user-context.ts";
 import { type FactorAction, factorActions } from "../domain/factor-action.ts";
 import { rateLimitKey, UNKNOWN_CLIENT_IP } from "../server/client-ip.ts";
+import { isCanonicalId } from "../server/native-auth/contracts.ts";
 import { takeRateToken } from "../server/notifications/capability.ts";
 import {
 	type AuthSession,
 	bindCredentialWrite,
 	bindTwoFactorChange,
 	credentialWritePaths,
+	liveSessionLocked,
 	lockLiveSession,
 	secondFactorGrantIdentifier,
 	secondFactorPaths,
@@ -32,11 +42,15 @@ import { samlLinkIntent } from "./saml.ts";
 
 const PROOF_TTL_MS = 5 * 60_000;
 const actionPaths = {
-	"add-passkey": "/passkey",
-	"remove-passkey": "/passkey/delete-passkey",
-	"link-social": "/link-social",
-	"link-sso": "/sign-in/sso",
-	"unlink-provider": "/unlink-account",
+	"add-passkey": "/api/auth/passkey",
+	"remove-passkey": "/api/auth/passkey/delete-passkey",
+	"link-social": "/api/auth/link-social",
+	"link-sso": "/api/auth/sign-in/sso",
+	"unlink-provider": "/api/auth/unlink-account",
+	"delete-account": "/api/account/delete",
+	"create-access-token": "/api/personal-access-tokens",
+	"create-calendar-feed": "/api/calendar-feeds",
+	"approve-device": "/api/native/grants/approve",
 } satisfies Record<FactorAction, string>;
 const guardedActions = new Map<string, FactorAction>([
 	["/passkey/generate-register-options", "add-passkey"],
@@ -66,6 +80,9 @@ const REVOKE_PATHS = new Set([
 ]);
 
 type HookContext = Parameters<Parameters<typeof createAuthMiddleware>[0]>[0];
+type CookieContext = {
+	context: Pick<HookContext["context"], "createAuthCookie">;
+};
 type Proof = { identifier: string; value: string; expiresAt: Date };
 const reservedProofs = new WeakMap<
 	object,
@@ -157,23 +174,21 @@ function proofIdentifier(
 	sessionId: string,
 	action: FactorAction | "sign-in",
 	password?: string | null,
+	grantId?: string,
 ) {
 	// Every stored password has its own random salt, so the salt names this
 	// version of it and a later password change ends the proof.
 	const salt = password?.split(":", 1)[0];
 	if (password && !/^[0-9a-f]{32}$/.test(salt ?? ""))
 		throw new Error("Unexpected password hash format");
-	return `ditero-factor-confirmation:${sessionId}:${action}:${salt ?? "sign-in"}`;
+	return `ditero-factor-confirmation:${sessionId}:${action}:${grantId ? `${grantId}:` : ""}${salt ?? "sign-in"}`;
 }
 
-function factorCookie(
-	ctx: Pick<HookContext, "context">,
-	action: FactorAction | "sign-in",
-) {
+function factorCookie(ctx: CookieContext, action: FactorAction | "sign-in") {
 	return ctx.context.createAuthCookie(`ditero_factor_${action}`, {
 		sameSite: "strict",
 		httpOnly: true,
-		path: `/api/auth${action === "sign-in" ? "" : actionPaths[action]}`,
+		path: action === "sign-in" ? "/api/auth" : actionPaths[action],
 		maxAge: PROOF_TTL_MS / 1000,
 	});
 }
@@ -184,9 +199,12 @@ async function writeProof(
 	action: FactorAction | "sign-in",
 	password: string | null | undefined,
 	expiresAt: Date,
-	passwordSignIn = false,
+	{
+		passwordSignIn = false,
+		grantId,
+	}: { passwordSignIn?: boolean; grantId?: string } = {},
 ) {
-	const identifier = proofIdentifier(session.id, action, password);
+	const identifier = proofIdentifier(session.id, action, password, grantId);
 	const secret = randomBytes(32).toString("base64url");
 	const proof = {
 		value: `${session.userId}:${hash(secret)}${passwordSignIn ? ":password" : ""}`,
@@ -203,23 +221,28 @@ async function writeProof(
 	});
 }
 
-function readProof(identifier: string) {
-	return db.query.verification.findFirst({
+function readProof(
+	identifier: string,
+	database: Pick<typeof db, "query"> = db,
+) {
+	return database.query.verification.findFirst({
 		columns: { value: true, expiresAt: true },
 		where: eq(verification.id, identifier),
 	});
 }
 
 async function browserProof(
-	ctx: Pick<HookContext, "context" | "getCookie">,
+	ctx: CookieContext & Pick<HookContext, "getCookie">,
 	session: AuthSession,
 	action: FactorAction | "sign-in",
 	password?: string | null,
+	grantId?: string,
+	database?: Pick<typeof db, "query">,
 ): Promise<Proof | null> {
 	const cookie = ctx.getCookie(factorCookie(ctx, action).name);
 	if (!cookie || !/^[\w-]{43}$/.test(cookie)) return null;
-	const identifier = proofIdentifier(session.id, action, password);
-	const proof = await readProof(identifier);
+	const identifier = proofIdentifier(session.id, action, password, grantId);
+	const proof = await readProof(identifier, database);
 	if (!proof || proof.expiresAt.getTime() <= Date.now()) return null;
 	const expected = `${session.userId}:${hash(cookie)}`;
 	if (
@@ -272,7 +295,7 @@ async function recordSignIn(ctx: HookContext): Promise<void> {
 		"sign-in",
 		undefined,
 		new Date(signedIn.session.createdAt.getTime() + PROOF_TTL_MS),
-		passwordSignIn,
+		{ passwordSignIn },
 	);
 }
 
@@ -289,6 +312,13 @@ function confirmationRequired(hasPassword: boolean): APIError {
 					message: "Sign in again to confirm this change",
 				},
 	);
+}
+
+function signInConfirmationRequired(): APIError {
+	return new APIError("FORBIDDEN", {
+		code: "SIGN_IN_CONFIRMATION_REQUIRED",
+		message: "Confirm this action using your recent sign-in",
+	});
 }
 
 async function liveSession(ctx: HookContext) {
@@ -309,12 +339,7 @@ export async function requireFactorConfirmation(
 	if (!password && !(await browserProof(ctx, session, "sign-in")))
 		throw confirmationRequired(false);
 	const unavailable = () =>
-		password
-			? confirmationRequired(true)
-			: new APIError("FORBIDDEN", {
-					code: "SIGN_IN_CONFIRMATION_REQUIRED",
-					message: "Confirm this action using your recent sign-in",
-				});
+		password ? confirmationRequired(true) : signInConfirmationRequired();
 	const proof = await browserProof(ctx, session, action, password);
 	if (!proof) throw unavailable();
 	if (!spend) return session;
@@ -364,6 +389,98 @@ async function finishProof(ctx: HookContext): Promise<void> {
 	await db.delete(verification).where(eq(verification.id, proof.reservation));
 }
 
+/**
+ * Checks the confirmation for an action outside the auth routes, in that
+ * action's own transaction. The caller must already hold the user row lock: a
+ * password change or session revocation then either committed first and ended
+ * the proof, or waits until the action commits. Call the returned function just
+ * before the action's first write; a rollback keeps the proof.
+ */
+export type RequireActionProof = (
+	client: PoolClient,
+	request: Request,
+	caller: { session: { id: string }; user: { id: string } },
+	action: FactorAction,
+	grantId?: string,
+) => Promise<() => Promise<void>>;
+
+export function actionProof(
+	authContext: Promise<CookieContext["context"]>,
+): RequireActionProof {
+	return async (client, request, caller, action, grantId) => {
+		const session = { id: caller.session.id, userId: caller.user.id };
+		const database = drizzle(client, { schema });
+		if (!(await liveSessionLocked(database, session)))
+			throw new UserContextError();
+		const credential = await database.query.account.findFirst({
+			columns: { password: true },
+			where: and(
+				eq(schema.account.userId, session.userId),
+				eq(schema.account.providerId, "credential"),
+			),
+		});
+		const cookies = parseCookies(request.headers.get("cookie") ?? "");
+		const proof = await browserProof(
+			{
+				context: await authContext,
+				getCookie: (name) => cookies.get(name) ?? null,
+			},
+			session,
+			action,
+			credential?.password,
+			grantId,
+			database,
+		);
+		// The sign-in proof cookie stays on the auth routes. For a device, even an
+		// account with a password may confirm with it, so send both there first.
+		const unavailable = () =>
+			credential?.password && action !== "approve-device"
+				? confirmationRequired(true)
+				: signInConfirmationRequired();
+		if (!proof) throw unavailable();
+		return async () => {
+			const spent = await database
+				.delete(verification)
+				.where(
+					and(
+						eq(verification.id, proof.identifier),
+						eq(verification.value, proof.value),
+					),
+				)
+				.returning({ id: verification.id });
+			if (spent.length !== 1) throw unavailable();
+		};
+	};
+}
+
+/** The code of a refused confirmation, for routes with their own error format. */
+export function confirmationRefusal(
+	error: unknown,
+): { code: string; message: string } | null {
+	return error instanceof APIError &&
+		error.statusCode === 403 &&
+		error.body?.code
+		? { code: error.body.code, message: error.body.message ?? error.message }
+		: null;
+}
+
+// Only a sign-in completed after the device asked can have been made for it.
+async function signedInForGrant(createdAt: Date, grantId: string) {
+	const [grant] = await db
+		.select({ id: nativeAuthGrant.id })
+		.from(nativeAuthGrant)
+		.where(
+			and(
+				eq(nativeAuthGrant.id, grantId),
+				isNull(nativeAuthGrant.approvedUserId),
+				isNull(nativeAuthGrant.consumedAt),
+				gt(nativeAuthGrant.expiresAt, sql`statement_timestamp()`),
+				lte(nativeAuthGrant.createdAt, createdAt),
+			),
+		);
+	return grant !== undefined;
+}
+
 async function revokeSessions(ctx: HookContext) {
 	const { session, user } = await liveSession(ctx);
 	const proof = await browserProof(ctx, session, "sign-in");
@@ -408,16 +525,25 @@ export function factorConfirmation() {
 					body: z.object({
 						action: z.enum(factorActions),
 						password: z.string().max(PASSWORD_MAX_LENGTH).optional(),
+						grantId: z.string().refine(isCanonicalId).optional(),
 					}),
 					use: [sensitiveSessionMiddleware],
 				},
 				async (ctx) => {
 					const { session, user } = ctx.context.session;
-					const { action, password } = ctx.body;
+					const { action, password, grantId } = ctx.body;
+					if ((action === "approve-device") !== (grantId !== undefined))
+						throw new APIError("BAD_REQUEST", { code: "INVALID_BODY" });
 					const credential =
 						await ctx.context.internalAdapter.findCredentialAccount(user.id);
+					const signIn = await browserProof(ctx, session, "sign-in");
+					const signedInForDevice =
+						signIn !== null &&
+						password === undefined &&
+						grantId !== undefined &&
+						(await signedInForGrant(session.createdAt, grantId));
 					let expiresAt: Date;
-					if (credential?.password) {
+					if (credential?.password && !signedInForDevice) {
 						if (password === undefined) throw confirmationRequired(true);
 						const refund = await reservePasswordCheck(
 							session,
@@ -436,9 +562,8 @@ export function factorConfirmation() {
 						await refund();
 						expiresAt = new Date(Date.now() + PROOF_TTL_MS);
 					} else {
-						const proof = await browserProof(ctx, session, "sign-in");
-						if (!proof) throw confirmationRequired(false);
-						expiresAt = proof.expiresAt;
+						if (!signIn) throw confirmationRequired(false);
+						expiresAt = signIn.expiresAt;
 					}
 					await writeProof(
 						ctx,
@@ -446,6 +571,7 @@ export function factorConfirmation() {
 						action,
 						credential?.password,
 						expiresAt,
+						{ grantId },
 					);
 					ctx.setHeader("cache-control", "no-store");
 					return ctx.json({ status: true });

@@ -17,6 +17,7 @@ import {
 	listImportSources,
 	saveImportPlan,
 } from "../../src/server/portability/import-plan-store.ts";
+import { acceptProof } from "../support/action-proof.ts";
 import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -353,7 +354,9 @@ test("account soft deletion removes retained payloads and rejects later saves", 
 		["http://localhost"],
 		async () => ({ user: { id: "alice" } }) as Session,
 	);
-	const app = new Elysia().use(accountDeletionRoutes(runtime, guards));
+	const app = new Elysia().use(
+		accountDeletionRoutes(runtime, guards, acceptProof),
+	);
 	const response = await app.handle(
 		new Request("http://localhost/api/account/delete", {
 			method: "POST",

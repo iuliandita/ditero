@@ -169,7 +169,11 @@ export async function lockLiveSession(tx: Transaction, session: AuthSession) {
 	return liveSessionLocked(tx, session);
 }
 
-async function liveSessionLocked(tx: Transaction, session: AuthSession) {
+// The caller must already hold the user row lock.
+export async function liveSessionLocked(
+	tx: Pick<Transaction, "execute">,
+	session: AuthSession,
+) {
 	const live = await tx.execute(sql`
 		select id from session where id = ${session.id}
 			and user_id = ${session.userId}

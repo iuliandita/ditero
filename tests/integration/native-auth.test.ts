@@ -16,6 +16,7 @@ import {
 } from "../../src/server/native-auth/session.ts";
 import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
 import { nativeZeroPayload } from "../../src/server/zero-auth.ts";
+import { acceptProof } from "../support/action-proof.ts";
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -548,6 +549,7 @@ test("real browser cookie and origin guards authorize the route exchange", async
 		pool: restricted,
 		sessions,
 		guards: makeGuards([origin], (headers) => auth.api.getSession({ headers })),
+		requireProof: acceptProof,
 		rateLimit: async () => true,
 		signZeroToken: async (session) =>
 			(
@@ -766,6 +768,7 @@ test("grant preview GET uses real browser guards, validates the capability, and 
 		pool: restricted,
 		sessions,
 		guards: makeGuards([origin], (headers) => auth.api.getSession({ headers })),
+		requireProof: acceptProof,
 		rateLimit: async () => true,
 		signZeroToken: async (session) =>
 			(

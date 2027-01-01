@@ -4,7 +4,12 @@ import {
 	request as playwrightRequest,
 	test,
 } from "@playwright/test";
-import { configuredOrigin, uniqueEmail, webOrigin } from "./helpers.ts";
+import {
+	configuredOrigin,
+	confirmByRequest,
+	uniqueEmail,
+	webOrigin,
+} from "./helpers.ts";
 
 // #1172/#1173. The default app server has no SMTP, so the request form shows the
 // SMTP-less refusal; the mail itself comes from the API-only SMTP server, which
@@ -73,6 +78,9 @@ test("the mailed link sets a new password, reports what it removed and returns t
 	});
 	expect(signUp.ok()).toBe(true);
 	expect(await signInStatus(page, email, OLD_PASSWORD)).toBe(200);
+	await confirmByRequest(page.request, "create-access-token", {
+		password: OLD_PASSWORD,
+	});
 	const token = await page.request.post(
 		`${origin}/api/personal-access-tokens`,
 		{

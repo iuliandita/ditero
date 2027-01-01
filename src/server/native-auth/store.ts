@@ -191,6 +191,8 @@ export class NativeGrantStore {
 		grantId: string,
 		userId: string,
 		sessionId: string,
+		// The HTTP route always passes this; it returns the step that spends the proof.
+		authorize?: (client: PoolClient) => Promise<() => Promise<void>>,
 	): Promise<"approved" | "invalid" | "busy"> {
 		const client = await this.pool.connect();
 		let discard = false;
@@ -211,6 +213,8 @@ export class NativeGrantStore {
 				await client.query("rollback");
 				return "invalid";
 			}
+			const spendProof = await authorize?.(client);
+			await spendProof?.();
 			await client.query(
 				`update native_auth_grant
 				set approved_user_id = $2, approved_session_id = $3, approved_at = now()

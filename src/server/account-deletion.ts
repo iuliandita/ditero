@@ -2,6 +2,10 @@ import { randomUUID } from "node:crypto";
 import { Elysia } from "elysia";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import {
+	confirmationRefusal,
+	type RequireActionProof,
+} from "../auth/factor-confirmation.ts";
 import { withUserContext } from "../db/user-context.ts";
 import type { Guards } from "./guards.ts";
 import {
@@ -400,6 +404,7 @@ async function removeAccount(
 export function accountDeletionRoutes(
 	pool: Pool,
 	guards: Guards,
+	requireProof: RequireActionProof,
 	options: AccountDeletionOptions = {},
 ) {
 	const now = options.now ?? (() => new Date());
@@ -431,6 +436,12 @@ export function accountDeletionRoutes(
 						async (client) => {
 							const scope = await lockAccountScope(client, session.user.id);
 							if (scope.deletedAt) return { deleted: true };
+							const spendProof = await requireProof(
+								client,
+								request,
+								session,
+								"delete-account",
+							);
 							const preview = await deletionPreview(client, session.user.id);
 							if (preview.soleOwnerWorkspaces.length > 0) {
 								return Response.json(
@@ -453,6 +464,7 @@ export function accountDeletionRoutes(
 									{ status: 409 },
 								);
 							}
+							await spendProof();
 							await removeAccount(
 								client,
 								session.user.id,
@@ -470,6 +482,8 @@ export function accountDeletionRoutes(
 							{ code: "account-scope-changed" },
 							{ status: 409 },
 						);
+					const refusal = confirmationRefusal(error);
+					if (refusal) return Response.json(refusal, { status: 403 });
 					throw error;
 				}
 			}),
