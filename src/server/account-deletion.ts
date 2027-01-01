@@ -397,6 +397,9 @@ async function removeAccount(
 		 where kind = 'personal' and owner_id = $1
 		   and not exists (
 		     select 1 from attachment a where a.workspace_id = workspace.id
+		   )
+		   and not exists (
+		     select 1 from membership m where m.workspace_id = workspace.id
 		   )`,
 		[userId],
 	);
