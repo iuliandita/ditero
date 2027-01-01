@@ -2,6 +2,8 @@ import { m } from "../../paraglide/messages.js";
 
 type ManagedZero = {
 	userID?: string;
+	idbName?: string;
+	clientID?: string;
 	mutate: unknown;
 	close: () => Promise<void>;
 };
@@ -17,6 +19,7 @@ type Entry = {
 	onRetire: () => void;
 	isCancelled: () => boolean;
 	storage?: RetirementStorage;
+	unlock: () => void;
 	retiring: boolean;
 	stopped: boolean;
 	failed: boolean;
@@ -24,6 +27,9 @@ type Entry = {
 };
 
 const clients = new Set<Entry>();
+// The replica each account opened last on this page, even after it retired.
+const opened = new Map<string, string>();
+const removals = new Set<Promise<unknown>>();
 const owners = new WeakMap<ManagedZero, Entry>();
 
 export class ZeroRetirementError extends Error {
@@ -78,6 +84,7 @@ function retire(entry: Entry, retry = false): Promise<void> {
 	})().then(
 		() => {
 			clients.delete(entry);
+			entry.unlock();
 			resolve();
 		},
 		(error: unknown) => {
@@ -99,6 +106,36 @@ function retire(entry: Entry, retry = false): Promise<void> {
 	return completion;
 }
 
+export const replicaLockName = (userID: string) => `ditero:replica:${userID}`;
+
+type ReplicaLock = { granted: Promise<void>; unlock: () => void };
+
+// Shows other tabs that a client is running; the browser releases it if this
+// page dies. Unavailable on plain HTTP.
+function lockReplica(userID: string): ReplicaLock {
+	const locks = globalThis.navigator?.locks;
+	if (!locks) return { granted: Promise.resolve(), unlock: () => {} };
+	let unlock!: () => void;
+	const held = new Promise<void>((resolve) => {
+		unlock = resolve;
+	});
+	const granted = new Promise<void>((resolve) => {
+		locks
+			.request(replicaLockName(userID), { mode: "shared" }, () => {
+				resolve();
+				return held;
+			})
+			.catch((error: unknown) => {
+				console.error("Locking the local replica failed", error);
+				resolve();
+			});
+	});
+	return { granted, unlock };
+}
+
+// The lock taken for the client being created right now.
+let startingLock: ReplicaLock | undefined;
+
 export function registerZeroClient(
 	accountId: string,
 	zero: ManagedZero,
@@ -108,17 +145,21 @@ export function registerZeroClient(
 ): { retire: () => Promise<void> } {
 	if (zero.userID !== accountId)
 		throw new Error("Zero client does not belong to this account");
+	const { unlock } = startingLock ?? lockReplica(accountId);
+	startingLock = undefined;
 	const entry: Entry = {
 		zero,
 		commits: new Set(),
 		onRetire,
 		isCancelled,
 		storage,
+		unlock,
 		retiring: false,
 		stopped: false,
 		failed: false,
 	};
 	clients.add(entry);
+	if (zero.idbName) opened.set(accountId, zero.idbName);
 	owners.set(zero, entry);
 	const mutate = zero.mutate as (...args: unknown[]) => LocalMutation;
 	const tracked = (...args: unknown[]) => {
@@ -169,13 +210,40 @@ export async function waitForZeroRetirements(): Promise<void> {
 	}
 }
 
+// Takes the account's lock first, so a removal in another tab never overlaps a
+// client that is starting. The client `create` registers keeps the lock.
 export async function createAfterZeroRetirement<T>(
+	userID: string,
 	create: () => T,
 	isCancelled: () => boolean,
 ): Promise<T | undefined> {
 	await waitForZeroRetirements();
-	if (isCancelled()) return undefined;
-	return create();
+	await Promise.allSettled(removals);
+	const lock = lockReplica(userID);
+	await lock.granted;
+	if (isCancelled()) {
+		lock.unlock();
+		return undefined;
+	}
+	startingLock = lock;
+	try {
+		return create();
+	} finally {
+		// Still here if no client took it over.
+		startingLock?.unlock();
+		startingLock = undefined;
+	}
+}
+
+// Holds new clients until `removal` settles, so signing straight back in never
+// opens a database that is being deleted.
+export async function duringReplicaRemoval<T>(removal: Promise<T>): Promise<T> {
+	removals.add(removal);
+	try {
+		return await removal;
+	} finally {
+		removals.delete(removal);
+	}
 }
 
 export async function retireZeroClients({
@@ -195,4 +263,29 @@ export async function runAfterZeroRetirement<T>(
 		throw new ZeroRetirementError(error);
 	}
 	return action();
+}
+
+// Whether the running clients still hold edits the server has not confirmed,
+// after giving ones just made a moment to sync. Clients whose storage failed are
+// left to retirement, which refuses to close them.
+export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
+	const deadline = Date.now() + graceMs;
+	for (;;) {
+		const counts = await Promise.all(
+			[...clients].map(({ storage }) =>
+				storage && !storage.storageFailed() ? storage.pendingMutations() : 0,
+			),
+		);
+		if (counts.every((count) => count === 0)) return false;
+		if (Date.now() >= deadline) return true;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+	}
+}
+
+export function liveClientIDs(): string[] {
+	return [...clients].flatMap(({ zero }) => zero.clientID ?? []);
+}
+
+export function currentReplica(accountId: string): string | undefined {
+	return opened.get(accountId);
 }

@@ -1,9 +1,7 @@
 import { createHash } from "node:crypto";
 import { ZQLDatabase } from "@rocicorp/zero/server";
 import { NodePgTransactionInternal } from "@rocicorp/zero/server/adapters/pg";
-import { drizzle } from "drizzle-orm/node-postgres";
 import type { Pool, PoolClient } from "pg";
-import * as tables from "../../db/schema.ts";
 import { apiResult, PublicApiError } from "../../domain/public-api.ts";
 import {
 	type ApiTaskRelationships,
@@ -19,7 +17,6 @@ import {
 } from "../../zero/task-activation.ts";
 import {
 	type CollectedEvent,
-	enqueueEventsSafely,
 	withEventCollector,
 } from "../notifications/events.ts";
 import {
@@ -27,7 +24,7 @@ import {
 	visibleTaskRelationships,
 } from "./task-relationship-observation.ts";
 import { withPersonalAccessToken } from "./tokens.ts";
-import type { FlushApiEvents } from "./write.ts";
+import { type QueueApiEvents, queueApiEvents } from "./write.ts";
 export const relationshipDatabase = (client: PoolClient) =>
 	new ZQLDatabase(
 		{
@@ -97,7 +94,7 @@ export async function writeApiTaskRelationships(
 	taskId: string,
 	input: ApiTaskRelationships,
 	requestId: string,
-	flush?: FlushApiEvents,
+	queue?: QueueApiEvents,
 ): Promise<Response> {
 	const hash = createHash("sha256")
 		.update(canonicalApiTaskRelationships(taskId, input))
@@ -105,7 +102,7 @@ export async function writeApiTaskRelationships(
 	const events: CollectedEvent[] = [];
 	let problem: PublicApiError | null = null,
 		held = false;
-	const response = await withPersonalAccessToken(
+	return withPersonalAccessToken(
 		pool,
 		token,
 		"write",
@@ -227,6 +224,7 @@ export async function writeApiTaskRelationships(
 					}),
 				),
 			);
+			await queueApiEvents(client, events, queue);
 			return apiResult(taskRelationshipsAck(taskId, input));
 		},
 		async (client, userId) => {
@@ -306,14 +304,4 @@ export async function writeApiTaskRelationships(
 			}
 		},
 	);
-	if (events.length) {
-		if (flush) {
-			try {
-				await flush(events);
-			} catch {
-				console.error("public API notification enqueue after commit failed");
-			}
-		} else await enqueueEventsSafely(drizzle(pool, { schema: tables }), events);
-	}
-	return response;
 }

@@ -8,6 +8,9 @@ export type ProviderResult =
 			// by policy before it ever reached the network -- blocked address,
 			// disallowed protocol, oversized response. Never worth retrying.
 			policyRejected?: boolean;
+			// The recipient may no longer see what the notice is about. That says
+			// nothing about the channel, so channel health stays as it is.
+			recipientRetired?: boolean;
 			// A body-aware channel-health category the adapter is more sure of than
 			// the status alone. The classifier maps every 403 to "auth", which is
 			// right for Discord's "Missing Access" but wrong for Slack's

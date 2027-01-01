@@ -718,8 +718,12 @@ describe("notification", () => {
 			membership_key, membership, user_key, user_pref, notification_channel,
 			native_push_registration, session, native_session_link, user_device
 			to ditero_grants_runtime_test`);
+		// Locking a recipient takes UPDATE on "user".
 		await pool.query(`grant select, insert on notification_outbox
 			to ditero_grants_runtime_test`);
+		await pool.query(
+			'grant select, update on "user" to ditero_grants_runtime_test',
+		);
 		const role = await runtimePool.query(
 			"select rolsuper, rolbypassrls from pg_roles where rolname = current_user",
 		);
@@ -745,9 +749,20 @@ describe("notification", () => {
 		);
 	});
 
+	// Accepting queues the notice itself. These tests drive the producer alone.
+	async function acceptUntold(token: string, userId: string, email: string) {
+		const accepted = await accept(token, userId, email);
+		await pool.query("delete from notification_outbox");
+		return accepted;
+	}
+
 	test("a pending request notifies grant-capable members and carries no key material", async () => {
 		await makeInvite("tok_n");
-		const accepted = await accept("tok_n", newcomer, "gr-new@test.invalid");
+		const accepted = await acceptUntold(
+			"tok_n",
+			newcomer,
+			"gr-new@test.invalid",
+		);
 		expect(accepted.grantRequestId).toBeTruthy();
 		expect(
 			await notifyGrantCapable(db, accepted.grantRequestId as string, newcomer),
@@ -793,7 +808,11 @@ describe("notification", () => {
 		await pool.query("delete from user_key where user_id = $1", [owner]);
 
 		await makeInvite("tok_n2");
-		const accepted = await accept("tok_n2", newcomer, "gr-new@test.invalid");
+		const accepted = await acceptUntold(
+			"tok_n2",
+			newcomer,
+			"gr-new@test.invalid",
+		);
 		expect(
 			await notifyGrantCapable(db, accepted.grantRequestId as string, newcomer),
 		).toBe(0);
@@ -806,7 +825,11 @@ describe("notification", () => {
 
 	test("is idempotent per request and member", async () => {
 		await makeInvite("tok_n3");
-		const accepted = await accept("tok_n3", newcomer, "gr-new@test.invalid");
+		const accepted = await acceptUntold(
+			"tok_n3",
+			newcomer,
+			"gr-new@test.invalid",
+		);
 		const id = accepted.grantRequestId as string;
 		expect(await notifyGrantCapable(db, id, newcomer)).toBe(1);
 		expect(await notifyGrantCapable(db, id, newcomer)).toBe(0);
@@ -838,7 +861,7 @@ describe("notification", () => {
 		const target = await nativeTarget(owner);
 		await nativeTarget(stranger);
 		await makeInvite("tok_native");
-		const accepted = await accept(
+		const accepted = await acceptUntold(
 			"tok_native",
 			newcomer,
 			"gr-new@test.invalid",
@@ -888,7 +911,7 @@ describe("notification", () => {
 			revoked,
 		]);
 		await makeInvite("tok_native_live");
-		const accepted = await accept(
+		const accepted = await acceptUntold(
 			"tok_native_live",
 			newcomer,
 			"gr-new@test.invalid",
@@ -932,7 +955,7 @@ describe("notification", () => {
 	test("a failed native enqueue rolls back the other channels and clears recipient context", async () => {
 		const target = await nativeTarget(owner);
 		await makeInvite("tok_native_rollback");
-		const accepted = await accept(
+		const accepted = await acceptUntold(
 			"tok_native_rollback",
 			newcomer,
 			"gr-new@test.invalid",
@@ -974,7 +997,7 @@ describe("notification", () => {
 
 	test("a pending request notifies once under runtime RLS and clears its user context", async () => {
 		await makeInvite("tok_runtime");
-		const accepted = await accept(
+		const accepted = await acceptUntold(
 			"tok_runtime",
 			newcomer,
 			"gr-new@test.invalid",
@@ -1003,7 +1026,7 @@ describe("notification", () => {
 
 	test("a stranger or misbound co-member cannot trigger another user's request", async () => {
 		await makeInvite("tok_misbound");
-		const accepted = await accept(
+		const accepted = await acceptUntold(
 			"tok_misbound",
 			newcomer,
 			"gr-new@test.invalid",

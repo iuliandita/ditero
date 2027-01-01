@@ -4,13 +4,10 @@
 // notification_outbox.next_attempt_at, which the worker's claim already filters
 // on.
 //
-// Enqueue is NOT atomic with the mutation that caused it: mutators only record
-// intent (zero/event-sink.ts) and the /api/zero/mutate handler enqueues after
-// handleMutateRequest resolves, outside the mutator transaction. A crash
-// between commit and enqueue therefore loses the notification. That is the
-// deliberate trade -- the alternative couples Zero's transaction to a table Zero
-// cannot see, and a missed assignment notice is recoverable in a way a phantom
-// one is not.
+// The rows are written in the transaction of the mutation that caused them:
+// mutators record intent (zero/event-sink.ts), and withQueuedEvents turns it
+// into outbox rows before the caller commits. A notification therefore exists
+// exactly when its change does, however the commit reply or the process ends.
 //
 // Deliberate extension beyond "one overdue notice per assignee": a task with no
 // assignee at all notifies the list owner, so an unassigned overdue task in a
@@ -19,7 +16,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { Cron } from "croner";
 import { and, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
-import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import {
+	drizzle,
+	type NodePgClient,
+	type NodePgDatabase,
+} from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 import { overdueSweepMs } from "../../config/scheduler.ts";
 import { maxQueuedPerUser } from "../../config/worker.ts";
@@ -31,7 +32,12 @@ import {
 	type PendingEvent,
 	setEventSink,
 } from "../../zero/event-sink.ts";
-import { type EnqueueOptions, enqueueOutbox } from "./outbox.ts";
+import { joinTransaction } from "./join-transaction.ts";
+import {
+	type EnqueueOptions,
+	enqueueOutboxBatch,
+	type OutboxInsert,
+} from "./outbox.ts";
 import {
 	retryProducerCandidate,
 	withProducerAuthority,
@@ -71,9 +77,7 @@ setEventSink((pending) => {
 	collector.getStore()?.push({ ...pending, stamp: randomUUID() });
 });
 
-// Runs `fn` with its own collection buffer. The caller enqueues the buffer only
-// if `fn` resolved: a mutator that throws server-side rolls back, and its
-// collected events must be discarded with it.
+// Runs `fn` with its own collection buffer.
 export async function withEventCollector<T>(
 	into: CollectedEvent[],
 	fn: () => Promise<T>,
@@ -127,47 +131,49 @@ type EnqueueEventOptions = {
 	onAfterAuthorityDiscovery?: () => void | Promise<void>;
 };
 
+type EventInsert = OutboxInsert & { payload: EventPayload };
+
 // One outbox row per (event, recipient, enabled channel). The channel is part of
 // the idempotency key or a user with two channels would be notified once.
-async function enqueueRows(
-	database: Database | Transaction,
+function eventRows(
 	recipientUserId: string,
 	channels: ChannelKind[],
 	payload: EventPayload,
 	key: (channelKind: ChannelKind) => string,
 	nextAttemptAt: Date,
+): EventInsert[] {
+	return channels.map((channelKind) => ({
+		// Event rows carry no reminder: nothing escalates them and dispatch
+		// mints no ack capability (ack_capability.reminder_state_id is NOT
+		// NULL). C13's terminate step is skipped for the same reason -- there
+		// is no reminder_state row to mark failed.
+		reminderStateId: null,
+		recipientUserId,
+		channelKind,
+		payload,
+		idempotencyKey: key(channelKind),
+		nextAttemptAt,
+	}));
+}
+
+async function enqueueRows(
+	database: Database | Transaction,
+	rows: EventInsert[],
 	cap: EnqueueOptions,
 ): Promise<number> {
-	let enqueued = 0;
-	for (const channelKind of channels) {
-		const outcome = await enqueueOutbox(
-			database,
-			{
-				// Event rows carry no reminder: nothing escalates them and dispatch
-				// mints no ack capability (ack_capability.reminder_state_id is NOT
-				// NULL). C13's terminate step is skipped for the same reason -- there
-				// is no reminder_state row to mark failed.
-				reminderStateId: null,
-				recipientUserId,
-				channelKind,
-				payload,
-				idempotencyKey: key(channelKind),
-				nextAttemptAt,
-			},
-			cap,
+	const outcomes = await enqueueOutboxBatch(database, rows, cap);
+	for (const [index, outcome] of outcomes.entries()) {
+		if (outcome !== "refused") continue;
+		const { payload, recipientUserId, channelKind } = rows[index];
+		console.warn(
+			`events: dropped ${payload.kind} notification for user ${recipientUserId} on ${channelKind}; the user is at the outbox cap`,
 		);
-		if (outcome === "inserted") enqueued++;
-		else if (outcome === "refused") {
-			console.warn(
-				`events: dropped ${payload.kind} notification for user ${recipientUserId} on ${channelKind}; the user is at the outbox cap`,
-			);
-		}
 	}
-	return enqueued;
+	return outcomes.filter((outcome) => outcome === "inserted").length;
 }
 
 export async function enqueueEvents(
-	database: Database,
+	database: Database | Transaction,
 	collected: CollectedEvent[],
 	options: EnqueueEventOptions = {},
 ): Promise<number> {
@@ -181,82 +187,42 @@ export async function enqueueEvents(
 		refusedLogged: new Set(),
 	};
 
-	let enqueued = 0;
-	for (const item of collected) {
+	const rows = collected.flatMap((item) => {
 		const userChannels = channels.get(item.recipientUserId) ?? [];
-		if (userChannels.length === 0) continue;
+		if (userChannels.length === 0) return [];
 		const pref = prefs.get(item.recipientUserId) ?? DEFAULT_PREF;
 		const decision = decideQuietHours(pref, false, now, item.recipientUserId);
-		enqueued += await enqueueRows(
-			database,
+		return eventRows(
 			item.recipientUserId,
 			userChannels,
 			payloadFor(item.event, pref.locale),
 			(channelKind) => keyFor(item, channelKind),
 			decision.kind === "defer" ? decision.until : now,
-			cap,
 		);
-	}
-	return enqueued;
+	});
+	return await enqueueRows(database, rows, cap);
 }
 
-// Enqueue that never propagates: it runs after the mutation has committed, so
-// throwing here would report a failed mutation the client has already applied.
-export async function enqueueEventsSafely(
-	database: Database,
+// A failure propagates and must abort the caller's transaction. Swallowing it
+// would commit a change nobody is told about, and nothing would ever retry it.
+export async function queueEvents(
+	client: NodePgClient,
 	collected: CollectedEvent[],
 ): Promise<void> {
 	if (collected.length === 0) return;
-	try {
-		await enqueueEvents(database, collected);
-	} catch (error) {
-		console.error("events: enqueue after commit failed:", error);
-	}
+	await enqueueEvents(joinTransaction(client), collected);
 }
 
-// Zero's MutationResponse: an `error` in the result means the mutation did not
-// apply. Structurally typed so this module does not depend on zero/server.
-type MutationOutcome = { result: object };
-
-export type MutationTransact<R extends MutationOutcome> = (
-	callback: (tx: unknown, name: string, args: unknown) => Promise<void>,
-) => Promise<R>;
-
-// The notification half of the /api/zero/mutate handler, extracted so it is
-// testable: driving the real route needs Zero's own upstream `clients` table,
-// which this app's migrations do not create, so a test there would need
-// zero-cache standing up. index.ts holds nothing but the two calls below.
-export type EventMutateSession = {
-	// Wraps ONE mutation. Events are kept only if `transact` resolved with a
-	// non-error result -- that, not "the mutator body returned", is the commit
-	// boundary. Zero catches an error raised at COMMIT and retries the
-	// transaction with the mutator skipped, so a body that ran to completion can
-	// still have been rolled back; announcing its events would be a phantom
-	// notification for a mutation that never applied.
-	run<R extends MutationOutcome>(
-		transact: MutationTransact<R>,
-		call: (tx: unknown, name: string, args: unknown) => Promise<void>,
-	): Promise<R>;
-	// Drains everything kept, after the whole request. Never throws.
-	flush(): Promise<void>;
-};
-
-export function eventMutateSession(database: Database): EventMutateSession {
-	const committed: CollectedEvent[] = [];
-	return {
-		async run(transact, call) {
-			const collected: CollectedEvent[] = [];
-			const response = await transact(async (tx, name, args) => {
-				// A retried transaction re-enters this callback; replace rather than
-				// append so a retry cannot double-notify.
-				collected.length = 0;
-				await withEventCollector(collected, () => call(tx, name, args));
-			});
-			if (!("error" in response.result)) committed.push(...collected);
-			return response;
-		},
-		flush: () => enqueueEventsSafely(database, committed),
-	};
+// Runs one mutation and queues what it announced on the same open transaction.
+// The buffer is per call, so a rerun after a rollback starts empty.
+export async function withQueuedEvents<T>(
+	client: NodePgClient,
+	fn: () => Promise<T>,
+): Promise<T> {
+	const collected: CollectedEvent[] = [];
+	const result = await withEventCollector(collected, fn);
+	await queueEvents(client, collected);
+	return result;
 }
 
 type OverdueRow = {
@@ -388,18 +354,20 @@ export async function overdueSweep(
 								await options.onBeforeOverdueEnqueue?.(tx);
 								return enqueueRows(
 									tx,
-									recipientUserId,
-									authority.channels,
-									{
-										kind: "overdue",
-										taskId: task.id,
-										taskTitle: task.title,
-										dueAt: task.dueAt.toISOString(),
-										locale: pref.locale,
-									},
-									(channelKind) =>
-										`overdue:${task.id}:${recipientUserId}:${localDate}:${channelKind}`,
-									decision.kind === "defer" ? decision.until : now,
+									eventRows(
+										recipientUserId,
+										authority.channels,
+										{
+											kind: "overdue",
+											taskId: task.id,
+											taskTitle: task.title,
+											dueAt: task.dueAt.toISOString(),
+											locale: pref.locale,
+										},
+										(channelKind) =>
+											`overdue:${task.id}:${recipientUserId}:${localDate}:${channelKind}`,
+										decision.kind === "defer" ? decision.until : now,
+									),
 									cap,
 								);
 							},

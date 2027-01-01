@@ -16,6 +16,7 @@ import { Button } from "../components/ui/button.tsx";
 import { ConnectionRequiredError } from "./connection-required.ts";
 import { scanEarlierUnsyncedEdits } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
+import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
 	createSyncTracker,
 	refuseUnsavedOfflineEdits,
@@ -117,6 +118,11 @@ export function AppZeroProvider({
 		let stopExportWatch: (() => void) | undefined;
 		let exportBoundary: ReturnType<typeof createExportBoundary> | undefined;
 		let cancelled = false;
+		const stopAnswering = answerReplicaRemoval(userID, () => {
+			// The reload takes a moment; nothing may start until then.
+			cancelled = true;
+			window.location.reload();
+		});
 		initializing.current = true;
 		void (async () => {
 			const storageScope = zeroStorageScope(runtime);
@@ -126,6 +132,7 @@ export function AppZeroProvider({
 				runtime.getAuth(userID),
 			]);
 			const created = await createAfterZeroRetirement(
+				userID,
 				() => {
 					const tracker = createSyncTracker();
 					const instance = createZeroClient({
@@ -259,6 +266,7 @@ export function AppZeroProvider({
 			});
 		return () => {
 			cancelled = true;
+			stopAnswering();
 			void owner?.retire().catch((error: unknown) => {
 				console.error("Zero retirement failed", error);
 			});

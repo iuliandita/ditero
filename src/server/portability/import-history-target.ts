@@ -129,7 +129,7 @@ export async function freezeHistoricalTargets(
 		checkpoint();
 		const ids = workspaceIds.slice(offset, offset + 256);
 		const locked = await client.query(
-			"select id from workspace where id = any($1::text[]) order by id for share",
+			'select id from workspace where id = any($1::text[]) order by id collate "C" for share',
 			[ids],
 		);
 		if (locked.rowCount !== ids.length)
@@ -138,7 +138,7 @@ export async function freezeHistoricalTargets(
 			id: string;
 			workspace_id: string;
 		}>(
-			"select id, workspace_id from membership where user_id = $1 and workspace_id = any($2::text[]) and role in ('owner','admin','member') order by id for share",
+			`select id, workspace_id from membership where user_id = $1 and workspace_id = any($2::text[]) and role in ('owner','admin','member') order by id collate "C" for share`,
 			[ownerId, ids],
 		);
 		if (memberships.rowCount !== ids.length)
@@ -151,7 +151,7 @@ export async function freezeHistoricalTargets(
 	for (let offset = 0; offset < listIds.length; offset += 256) {
 		checkpoint();
 		await client.query(
-			"select id from list where id = any($1::text[]) order by id for share",
+			'select id from list where id = any($1::text[]) order by id collate "C" for share',
 			[listIds.slice(offset, offset + 256)],
 		);
 	}
@@ -169,7 +169,7 @@ export async function freezeHistoricalTargets(
 		checkpoint();
 		const ids = taskIds.slice(offset, offset + 256);
 		const locked = await client.query<TaskParent>(
-			"select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) order by t.id for share of t",
+			'select t.id, t.list_id, l.workspace_id from task t join list l on l.id = t.list_id where t.id = any($1::text[]) order by t.id collate "C" for share of t',
 			[ids],
 		);
 		const byId = new Map(locked.rows.map((row) => [row.id, row]));
@@ -286,7 +286,7 @@ export async function freezeHistoricalTargets(
 		for (let offset = 0; offset < ids.length; offset += 256) {
 			checkpoint();
 			const rows = await client.query<{ id: string; parent_id: string }>(
-				`select id, "${column}" as parent_id from "${table}" where id = any($1::text[]) order by id${lock}`,
+				`select id, "${column}" as parent_id from "${table}" where id = any($1::text[]) order by id collate "C"${lock}`,
 				[ids.slice(offset, offset + 256)],
 			);
 			for (const row of rows.rows)

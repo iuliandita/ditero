@@ -1,0 +1,487 @@
+import "fake-indexeddb/auto";
+import { randomUUID } from "node:crypto";
+import { createSchema, string, table, Zero } from "@rocicorp/zero";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
+import {
+	accountDatabases,
+	eraseDatabase,
+	mayHoldUnsyncedEdits,
+} from "./earlier-edits.ts";
+import { answerReplicaRemoval, withPeersClosed } from "./replica-peers.ts";
+import {
+	hasUnsyncedReplicas,
+	removeLocalReplicas,
+	signOutAndRemoveReplicas,
+} from "./sign-out.ts";
+import {
+	createAfterZeroRetirement,
+	duringReplicaRemoval,
+	liveClientIDs,
+	registerZeroClient,
+	replicaLockName,
+	retireZeroClients,
+} from "./zero-lifecycle.ts";
+
+type LockOptions = { mode?: "shared" | "exclusive"; signal?: AbortSignal };
+
+// The Web Locks queue, which older Node versions do not have.
+function createLocks() {
+	const queues = new Map<string, { shared: boolean; start?: () => void }[]>();
+	const advance = (name: string) => {
+		const queue = queues.get(name) ?? [];
+		for (const [index, entry] of queue.entries()) {
+			if (index > 0 && !(entry.shared && queue[0].shared)) return;
+			entry.start?.();
+			entry.start = undefined;
+		}
+	};
+	return {
+		async query() {
+			const held = [...queues].flatMap(([name, queue]) =>
+				queue.map(({ shared }) => ({
+					name,
+					mode: shared ? "shared" : "exclusive",
+				})),
+			);
+			return { held };
+		},
+		async request<T>(
+			name: string,
+			options: LockOptions,
+			work: () => T | Promise<T>,
+		): Promise<T> {
+			const queue = queues.get(name) ?? [];
+			queues.set(name, queue);
+			const entry: (typeof queue)[number] = {
+				shared: options.mode === "shared",
+			};
+			queue.push(entry);
+			const leave = () => {
+				queue.splice(queue.indexOf(entry), 1);
+				advance(name);
+			};
+			await new Promise<void>((resolve, reject) => {
+				entry.start = resolve;
+				options.signal?.addEventListener("abort", () => {
+					if (!entry.start) return;
+					leave();
+					reject(options.signal?.reason);
+				});
+				advance(name);
+			});
+			try {
+				return await work();
+			} finally {
+				leave();
+			}
+		},
+	};
+}
+
+const locks = createLocks();
+beforeEach(() => {
+	vi.stubGlobal("navigator", { locks });
+});
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllGlobals();
+});
+
+const olderSchema = createSchema({
+	tables: [table("note").columns({ id: string() }).primaryKey("id")],
+	enableLegacyMutators: true,
+});
+const schema = createSchema({
+	tables: [table("item").columns({ id: string() }).primaryKey("id")],
+	enableLegacyMutators: true,
+});
+
+// A real client writing to IndexedDB. `ack` applies what the server would send
+// back once it has confirmed the edits.
+async function openClient(
+	userID: string,
+	options: { storageKey?: string; schema?: unknown } = {},
+) {
+	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
+	const zero = new Zero<typeof schema>({
+		userID,
+		cacheURL: null,
+		schema,
+		logLevel: "error",
+		...options,
+	});
+	let rep: ReplicacheImpl | undefined;
+	const original = ReplicacheImpl.prototype.experimentalPendingMutations;
+	const spy = vi
+		.spyOn(ReplicacheImpl.prototype, "experimentalPendingMutations")
+		.mockImplementation(function (this: ReplicacheImpl) {
+			rep = this;
+			return original.call(this);
+		});
+	await zero.pendingMutations();
+	spy.mockRestore();
+	registerZeroClient(
+		userID,
+		zero,
+		() => {},
+		() => false,
+		{
+			storageFailed: () => false,
+			pendingMutations: () => zero.pendingMutations(),
+		},
+	);
+	return {
+		name: zero.idbName,
+		edit: (id: string) =>
+			options.schema
+				? // @ts-expect-error The older schema has its own table.
+					zero.mutate.note.upsert({ id })
+				: zero.mutate.item.upsert({ id }),
+		ack: (count: number) => {
+			if (!rep) throw new Error("missing Replicache instance");
+			return rep.poke({
+				baseCookie: null,
+				pullResponse: {
+					cookie: "1",
+					lastMutationIDChanges: { [rep.clientID]: count },
+					patch: [{ op: "put", key: "e/item/canary", value: { id: "canary" } }],
+				},
+			});
+		},
+	};
+}
+
+async function databases() {
+	return (await indexedDB.databases()).map((db) => db.name);
+}
+
+async function holdsData(name: string): Promise<boolean> {
+	if (!(await databases()).includes(name)) return false;
+	const db = await openRaw(name);
+	const rows = db.transaction("chunks").objectStore("chunks").count();
+	await new Promise((resolve) => {
+		rows.onsuccess = resolve;
+	});
+	db.close();
+	return rows.result > 0;
+}
+
+function openRaw(name: string): Promise<IDBDatabase> {
+	return new Promise((resolve, reject) => {
+		const req = indexedDB.open(name);
+		req.onsuccess = () => resolve(req.result);
+		req.onerror = () => reject(req.error);
+	});
+}
+
+const signOut = async () => {};
+
+const locksHeld = async (userID: string) =>
+	(await locks.query()).held.filter(
+		(lock) => lock.name === replicaLockName(userID),
+	);
+
+it("removes the account's synced data once every edit is confirmed", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await client.edit("a");
+	await client.ack(1);
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await holdsData(client.name)).toBe(true);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(client.name)).toBe(false);
+});
+
+it("keeps unconfirmed edits by default and deletes them only on request", async () => {
+	const userID = randomUUID();
+	const kept = await openClient(userID);
+	await kept.edit("a");
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: true,
+	});
+	expect(await holdsData(kept.name)).toBe(true);
+
+	const reopened = await openClient(userID);
+	expect(reopened.name).toBe(kept.name);
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(kept.name)).toBe(false);
+});
+
+it("counts edits an earlier schema version left behind", async () => {
+	const userID = randomUUID();
+	const older = await openClient(userID, { schema: olderSchema });
+	await older.edit("a");
+	await retireZeroClients();
+	const current = await openClient(userID);
+	expect(current.name).not.toBe(older.name);
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: true,
+	});
+	expect(await holdsData(older.name)).toBe(true);
+	expect(await holdsData(current.name)).toBe(false);
+});
+
+it("leaves other accounts and other servers alone", async () => {
+	const userID = randomUUID();
+	const neighbor = await openClient(`${userID}-x`);
+	await retireZeroClients();
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: false });
+	expect(await holdsData(neighbor.name)).toBe(true);
+
+	// A native app switches servers without reloading the page.
+	const otherServer = await openClient(userID, { storageKey: "a" });
+	await otherServer.edit("a");
+	await retireZeroClients();
+	const current = await openClient(userID, { storageKey: "b" });
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await signOutAndRemoveReplicas(signOut, userID, true)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(current.name)).toBe(false);
+	expect(await holdsData(otherServer.name)).toBe(true);
+});
+
+it("offers edits a closed tab saved in the replica this page still has open", async () => {
+	const userID = randomUUID();
+	const closedTab = await openClient(userID);
+	await closedTab.edit("a");
+	await retireZeroClients();
+	const current = await openClient(userID);
+	expect(current.name).toBe(closedTab.name);
+	await current.ack(0);
+	const [listed] = await accountDatabases(userID);
+	expect(await mayHoldUnsyncedEdits(listed, liveClientIDs())).toBe(true);
+	expect(await hasUnsyncedReplicas(userID)).toBe(true);
+	await retireZeroClients();
+});
+
+it("keeps the data when signing out fails and removes it on the retry", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await expect(
+		signOutAndRemoveReplicas(async () => {
+			throw new Error("refused");
+		}, userID),
+	).rejects.toThrow("refused");
+	expect(await holdsData(client.name)).toBe(true);
+	expect(await signOutAndRemoveReplicas(signOut, userID)).toEqual({
+		dataKept: false,
+	});
+	expect(await holdsData(client.name)).toBe(false);
+});
+
+it("keeps an edit another tab saves just before the removal", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await retireZeroClients();
+	const [listed] = await accountDatabases(userID);
+	const otherTab = await openRaw(client.name);
+	otherTab.onversionchange = () => {
+		const store = otherTab
+			.transaction("chunks", "readwrite")
+			.objectStore("chunks");
+		store.put("late", "h/client-groups");
+		store.put({ group: { mutationIDs: { tab: 1 } } }, "c/late/d");
+		otherTab.close();
+	};
+	expect(await eraseDatabase(listed, false)).toBe(false);
+	const after = await openRaw(client.name);
+	const saved = after
+		.transaction("chunks")
+		.objectStore("chunks")
+		.get("h/client-groups");
+	await new Promise((resolve) => {
+		saved.onsuccess = resolve;
+	});
+	expect(saved.result).toBe("late");
+	after.close();
+});
+
+it("gives up on a connection that will not close, without erasing later", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await retireZeroClients();
+	const [listed] = await accountDatabases(userID);
+	const stuck = await openRaw(client.name);
+	expect(await eraseDatabase(listed, true, 50)).toBe(false);
+	stuck.close();
+	// Opens only once the abandoned request has run.
+	const after = await openRaw(client.name);
+	const rows = after.transaction("chunks").objectStore("chunks").count();
+	await new Promise((resolve) => {
+		rows.onsuccess = resolve;
+	});
+	expect(rows.result).toBeGreaterThan(0);
+	expect(after.version).toBe(listed.version);
+	after.close();
+});
+
+it("holds a new client until the removal finishes", async () => {
+	const userID = randomUUID();
+	let finish!: () => void;
+	const removal = duringReplicaRemoval(
+		new Promise<void>((resolve) => {
+			finish = resolve;
+		}),
+	);
+	const create = vi.fn(() => "client");
+	const created = createAfterZeroRetirement(userID, create, () => false);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(create).not.toHaveBeenCalled();
+	finish();
+	await removal;
+	await expect(created).resolves.toBe("client");
+	// Nothing registered, so nothing may keep the account locked.
+	expect(await locksHeld(userID)).toEqual([]);
+});
+
+it("starts no client while another tab removes the account's replica", async () => {
+	const userID = randomUUID();
+	let finish!: () => void;
+	const removal = locks.request(
+		replicaLockName(userID),
+		{},
+		() =>
+			new Promise<void>((resolve) => {
+				finish = resolve;
+			}),
+	);
+	const create = vi.fn(() => {
+		registerZeroClient(
+			userID,
+			{ userID, mutate: () => {}, close: async () => {} },
+			() => {},
+		);
+		return "client";
+	});
+	const created = createAfterZeroRetirement(userID, create, () => false);
+	await new Promise((resolve) => setTimeout(resolve, 20));
+	expect(create).not.toHaveBeenCalled();
+	finish();
+	await removal;
+	await expect(created).resolves.toBe("client");
+	// The running client keeps the lock it started with until it closes.
+	expect(await locksHeld(userID)).toHaveLength(1);
+	await retireZeroClients();
+	expect(await locksHeld(userID)).toEqual([]);
+});
+
+it("answers another tab while its own client is still starting", async () => {
+	const userID = randomUUID();
+	const left = vi.fn();
+	const stop = answerReplicaRemoval(userID, left, "other-tab");
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: false });
+	await vi.waitFor(() => expect(left).toHaveBeenCalledOnce());
+	stop();
+});
+
+it("does not hold up signing out when the replicas cannot be listed", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const userID = randomUUID();
+	vi.spyOn(indexedDB, "databases").mockRejectedValue(new Error("unavailable"));
+	expect(await hasUnsyncedReplicas(userID)).toBe(false);
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
+});
+
+it("does not report a replica erased when its version moved on", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await retireZeroClients();
+	const [listed] = await accountDatabases(userID);
+	expect(await eraseDatabase(listed, false)).toBe(true);
+	const next = await openClient(userID);
+	expect(next.name).toBe(client.name);
+	await next.edit("late");
+	await retireZeroClients();
+	expect(await eraseDatabase(listed, true)).toBe(false);
+	expect(await holdsData(client.name)).toBe(true);
+});
+
+it("keeps the data while a tab that never answers has it open", async () => {
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	await retireZeroClients();
+	let close!: () => void;
+	const silentTab = locks.request(
+		replicaLockName(userID),
+		{ mode: "shared" },
+		() =>
+			new Promise<void>((resolve) => {
+				close = resolve;
+			}),
+	);
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
+	expect(await holdsData(client.name)).toBe(true);
+	close();
+	await silentTab;
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: false });
+	expect(await holdsData(client.name)).toBe(false);
+}, 15_000);
+
+it("closes the account's other tabs, with and without Web Locks", async () => {
+	for (const available of [locks, undefined]) {
+		vi.stubGlobal("navigator", { locks: available });
+		const userID = randomUUID();
+		const client = await openClient(userID);
+		const left = vi.fn();
+		const stop = answerReplicaRemoval(userID, left, "other-tab");
+		expect(await removeLocalReplicas(userID)).toEqual({ dataKept: false });
+		expect(left).toHaveBeenCalledOnce();
+		expect(await holdsData(client.name)).toBe(false);
+		stop();
+	}
+});
+
+it("still answers when the other tab's session ends while it is closing", async () => {
+	vi.stubGlobal("navigator", {});
+	const userID = randomUUID();
+	const left = vi.fn();
+	const stop = answerReplicaRemoval(userID, left, "other-tab");
+	registerZeroClient(
+		userID,
+		{
+			userID,
+			mutate: () => {},
+			close: async () => {
+				stop();
+				await new Promise((resolve) => setTimeout(resolve, 1_200));
+			},
+		},
+		() => {},
+	);
+	expect(await withPeersClosed(userID, async (closed) => closed)).toBe(true);
+	expect(left).not.toHaveBeenCalled();
+});
+
+// Its client never closes, which would fail every later retirement: keep last.
+it("keeps the data if another tab cannot save and close", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const userID = randomUUID();
+	const client = await openClient(userID);
+	const left = vi.fn();
+	const stop = answerReplicaRemoval(userID, left, "other-tab");
+	registerZeroClient(
+		userID,
+		{
+			userID,
+			idbName: client.name,
+			mutate: () => {},
+			close: async () => {
+				throw new Error("disk full");
+			},
+		},
+		() => {},
+	);
+	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
+	expect(left).not.toHaveBeenCalled();
+	expect(await holdsData(client.name)).toBe(true);
+	stop();
+}, 15_000);

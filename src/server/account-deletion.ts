@@ -156,7 +156,7 @@ async function lockAccountScope(
 		deleted_at: Date | null;
 	}>(
 		`select id, email, deleted_at from "user"
-		 where id = any($1::text[]) order by id for update`,
+		 where id = any($1::text[]) order by id collate "C" for update`,
 		[discovered.userIds],
 	);
 	if (users.rows.length !== discovered.userIds.length)
@@ -172,7 +172,7 @@ async function lockAccountScope(
 
 	const workspaces = await client.query<{ id: string }>(
 		`select id from workspace where id = any($1::text[])
-		 order by id for update`,
+		 order by id collate "C" for update`,
 		[discovered.workspaceIds],
 	);
 	if (
@@ -184,7 +184,7 @@ async function lockAccountScope(
 		throw new AccountScopeChangedError();
 	await client.query(
 		`select id from membership where workspace_id = any($1::text[])
-		 order by id for update`,
+		 order by id collate "C" for update`,
 		[discovered.workspaceIds],
 	);
 	await lockAccountActivationRows(client, userId, discovered.workspaceIds);

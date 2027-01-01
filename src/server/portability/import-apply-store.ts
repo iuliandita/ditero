@@ -45,6 +45,7 @@ export type ImportRunStatus = {
 	conflictCode: string | null;
 	conflictOrdinal: number | null;
 };
+const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const runColumns = `job_id as "jobId", state, next_ordinal as "nextOrdinal", applied_count as "appliedCount", noop_count as "noopCount", conflict_code as "conflictCode", conflict_ordinal as "conflictOrdinal"`;
 const itemColumns = `ordinal, collection, source_id as "sourceId", source_key as "sourceKey", item_digest as "itemDigest", target_id as "targetId", disposition, payload, codes, phase, content_digest as "contentDigest", target_precondition as "targetPrecondition", dependency_proof as "dependencyProof"`;
 const fail = (code: string, status = 409): never => {
@@ -311,7 +312,7 @@ export async function applyImportBatch(
 					: assignments.length
 						? (
 								await client.query<{ id: string }>(
-									'select id from "user" where id = any($1::text[]) and deleted_at is null order by id for share',
+									'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
 									[assigneeIds],
 								)
 							).rows.map((row) => row.id)
@@ -355,7 +356,7 @@ export async function applyImportBatch(
 									user_id: string;
 									workspace_id: string;
 								}>(
-									"select id, user_id, workspace_id from membership where id = any($1::text[]) order by id for share",
+									'select id, user_id, workspace_id from membership where id = any($1::text[]) order by id collate "C" for share',
 									[membershipIds],
 								)
 							).rows.map((row) => [row.id, row] as const)
@@ -379,7 +380,7 @@ export async function applyImportBatch(
 						),
 					}
 				: await client.query<{ role: Role }>(
-						`select m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by w.id, m.id for share of w, m`,
+						`select m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by w.id collate "C", m.id collate "C" for share of w, m`,
 						[ownerId, workspaces],
 					);
 			if (
@@ -417,7 +418,7 @@ export async function applyImportBatch(
 				const maps = new Map(
 					(
 						await client.query<SourceMap>(
-							`select source_key, collection, source_row_id, target_id, target_workspace_id, content_digest, last_target_digest, last_plan_digest, version from import_source_map where source_id = $1 and owner_user_id = $2 and source_key = any($3::text[]) order by source_key for update`,
+							`select source_key, collection, source_row_id, target_id, target_workspace_id, content_digest, last_target_digest, last_plan_digest, version from import_source_map where source_id = $1 and owner_user_id = $2 and source_key = any($3::text[]) order by source_key collate "C" for update`,
 							[job.source_id, ownerId, sourceKeys],
 						)
 					).rows.map((row) => [row.source_key, row]),
@@ -472,7 +473,7 @@ export async function applyImportBatch(
 				let bytes = 0;
 				let rawBytes = 0;
 				for (const [collection, ids] of [...wanted].sort(([a], [b]) =>
-					IMPORT_TARGETS[a].table.localeCompare(IMPORT_TARGETS[b].table),
+					compare(IMPORT_TARGETS[a].table, IMPORT_TARGETS[b].table),
 				)) {
 					const { table, fields } = IMPORT_TARGETS[collection];
 					const columns = fields.map((field) => `"${column(field)}"`).join(",");
@@ -486,7 +487,7 @@ export async function applyImportBatch(
 					for (let offset = 0; offset < keys.length; offset += 100) {
 						const page = keys.slice(offset, offset + 100);
 						const locked = await client.query<{ id: string }>(
-							`select id from "${table}" where id = any($1::text[]) order by id for ${v4 && collection === "tasks" ? "update" : "share"}`,
+							`select id from "${table}" where id = any($1::text[]) order by id collate "C" for ${v4 && collection === "tasks" ? "update" : "share"}`,
 							[page],
 						);
 						const lockedIds = locked.rows.map((row) => row.id);

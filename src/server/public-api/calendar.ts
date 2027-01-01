@@ -142,7 +142,7 @@ export function downloadApiCalendar(
 		);
 		await assertScope(client, actor.userId, query);
 		const memberships = await client.query(
-			"select workspace_id from membership where user_id=$1 and workspace_id=any($2::text[]) for share",
+			'select workspace_id from membership where user_id=$1 and workspace_id=any($2::text[]) order by id collate "C" for share',
 			[actor.userId, workspaces],
 		);
 		if (memberships.rowCount !== workspaces.length) throw notFound();

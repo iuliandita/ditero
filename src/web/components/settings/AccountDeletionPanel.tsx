@@ -10,6 +10,11 @@ import {
 } from "../../lib/factor-confirmation.ts";
 import { formatList } from "../../lib/intl-format.ts";
 import {
+	carryDataKeptNotice,
+	removeLocalReplicas,
+} from "../../lib/sign-out.ts";
+import { retireZeroClients } from "../../lib/zero-lifecycle.ts";
+import {
 	AlertDialog,
 	AlertDialogCancel,
 	AlertDialogContent,
@@ -30,7 +35,7 @@ const previewSchema = z.object({
 type DeletionPreview = z.infer<typeof previewSchema>;
 
 export function AccountDeletionPanel() {
-	const { signOut } = useKeyring();
+	const { signOut, userId } = useKeyring();
 	const [open, setOpen] = useState(false);
 	const [preview, setPreview] = useState<DeletionPreview | null>(null);
 	const [acknowledged, setAcknowledged] = useState(false);
@@ -107,7 +112,16 @@ export function AccountDeletionPanel() {
 			}
 			if (!response.ok)
 				throw new Error(`account delete failed: ${response.status}`);
-			await signOut();
+			// The account and its sessions are gone: a failed sign-out changes
+			// nothing, and unsynced edits have nowhere left to go.
+			await signOut().catch((failure: unknown) =>
+				console.error("Sign-out after account deletion failed", failure),
+			);
+			await retireZeroClients().catch((failure: unknown) =>
+				console.error("Closing the deleted account's data failed", failure),
+			);
+			const { dataKept } = await removeLocalReplicas(userId, true);
+			if (dataKept) carryDataKeptNotice();
 			window.location.assign("/");
 		} catch (failure) {
 			console.error(failure);

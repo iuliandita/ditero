@@ -120,7 +120,7 @@ async function lockAuthority(
 	const lockedMembers = await query(
 		tx,
 		`select id,user_id,role from membership where workspace_id=$1
-		and user_id = any($2::text[]) order by id for update`,
+		and user_id = any($2::text[]) order by id collate "C" for update`,
 		[
 			workspaceId,
 			[
@@ -216,7 +216,7 @@ async function revokeCreatorInvites(
 	const rows = await query(
 		tx,
 		`select id,role from invite where workspace_id=$1 and created_by=$2
-		and status='pending' and claimed_by is null order by id for update`,
+		and status='pending' and claimed_by is null order by id collate "C" for update`,
 		[authority.workspaceId, authority.targetUserId],
 	);
 	const policy =
@@ -235,7 +235,7 @@ async function revokeCreatorInvites(
 const affected = `
 	select t.id from task t join list l on l.id=t.list_id
 	left join task_notification_activation g on g.task_id=t.id
-	where l.workspace_id=$1 and ($3::text is null or t.id>$3) and (
+	where l.workspace_id=$1 and ($3::text is null or t.id collate "C">$3) and (
 		l.owner_id=$2 or t.fallback_user_id=$2
 		or exists (select 1 from task_assignee a where a.task_id=t.id and a.user_id=$2)
 		or (g.status in ('pending','blocked') and (
@@ -244,7 +244,7 @@ const affected = `
 			or g.expected_relationships->'ownerFallback'->>'userId'=$2
 			or g.expected_relationships->'escalationFallback'->>'userId'=$2
 		))
-	) order by t.id limit ${PAGE}`;
+	) order by t.id collate "C" limit ${PAGE}`;
 
 async function lockPaged(
 	tx: Tx,
@@ -291,7 +291,7 @@ export async function removeMembershipWithActivation(
 	await revokeCreatorInvites(tx, authority, null);
 	await lockPaged(
 		tx,
-		`select id from list where workspace_id=$1 and ($2::text is null or id>$2) order by id limit ${PAGE} for update`,
+		`select id from list where workspace_id=$1 and ($2::text is null or id collate "C">$2) order by id collate "C" limit ${PAGE} for update`,
 		[workspaceId],
 	);
 	const affectedTaskIds: string[] = [];
@@ -323,8 +323,8 @@ export async function removeMembershipWithActivation(
 		const rows = await query(
 			tx,
 			`select a.task_id,a.user_id from task_assignee a
-			where a.task_id=any($4::text[]) and a.user_id=$1 and ($2::text is null or (a.task_id,a.user_id)>($2,$3))
-			order by a.task_id,a.user_id limit ${PAGE} for update of a`,
+			where a.task_id=any($4::text[]) and a.user_id=$1 and ($2::text is null or (a.task_id collate "C",a.user_id collate "C")>($2,$3))
+			order by a.task_id collate "C",a.user_id collate "C" limit ${PAGE} for update of a`,
 			[targetUserId, pairTask, pairUser, affectedTaskIds],
 		);
 		if (!rows.length) break;
@@ -339,7 +339,7 @@ export async function removeMembershipWithActivation(
 	await lockPaged(
 		tx,
 		`select g.task_id as id from task_notification_activation g
-		where g.task_id=any($1::text[]) and ($2::text is null or g.task_id>$2) order by g.task_id limit ${PAGE} for update of g`,
+		where g.task_id=any($1::text[]) and ($2::text is null or g.task_id collate "C">$2) order by g.task_id collate "C" limit ${PAGE} for update of g`,
 		[affectedTaskIds],
 	);
 	let recipientTask: string | null = null;
@@ -348,8 +348,8 @@ export async function removeMembershipWithActivation(
 		const rows = await query(
 			tx,
 			`select r.task_id,r.user_id from task_notification_recipient r
-			where r.task_id=any($3::text[]) and ($1::text is null or (r.task_id,r.user_id) > ($1,$2))
-			order by r.task_id,r.user_id limit ${PAGE} for update of r`,
+			where r.task_id=any($3::text[]) and ($1::text is null or (r.task_id collate "C",r.user_id collate "C") > ($1,$2))
+			order by r.task_id collate "C",r.user_id collate "C" limit ${PAGE} for update of r`,
 			[recipientTask, recipientUser, affectedTaskIds],
 		);
 		if (!rows.length) break;

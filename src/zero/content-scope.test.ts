@@ -13,7 +13,7 @@ function transaction(...reads: unknown[]) {
 		run,
 		mutate: {
 			list: { insert, update },
-			task: { insert },
+			task: { insert, update },
 			comment: { insert },
 			focusSession: { insert },
 		},
@@ -23,6 +23,28 @@ function transaction(...reads: unknown[]) {
 
 const ctx = { id: "alice" };
 const member = [{ role: "member" }];
+
+test.each([
+	{ role: [] },
+	{ role: [{ role: "viewer" }] },
+])("optimistic task moves require source write access: $role", async ({
+	role: sourceRole,
+}) => {
+	const { tx, update } = transaction(
+		{ workspaceId: "target" },
+		member,
+		{ listId: "source-list", list: { workspaceId: "source" } },
+		sourceRole,
+	);
+	await expect(
+		mutators.task.move.fn({
+			tx,
+			ctx,
+			args: { id: "task", listId: "target-list", sortKey: "a0" },
+		}),
+	).rejects.toThrow(/access denied/);
+	expect(update).not.toHaveBeenCalled();
+});
 const content = {
 	kind: "list" as const,
 	listKind: "tasks" as const,

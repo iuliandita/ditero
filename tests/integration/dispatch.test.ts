@@ -102,7 +102,7 @@ async function wipe() {
 
 async function seedChannel(
 	userId: string,
-	kind: "ntfy" | "telegram",
+	kind: ChannelAdapter["kind"],
 	config: unknown = { serverUrl: "https://ntfy.example.test", topic: "t" },
 	enabled = true,
 ) {
@@ -112,6 +112,8 @@ async function seedChannel(
 		kind,
 		config,
 		enabled,
+		// Mail goes only to a confirmed address.
+		ackVerifiedAt: kind === "email" ? new Date() : null,
 	});
 }
 
@@ -446,5 +448,132 @@ describe("dispatch", () => {
 
 		expect(sent[0].config).toEqual(stored);
 		expect(sent[0].payload.title).toBe("Walk the dog");
+	});
+
+	const channelKinds = [
+		"ntfy",
+		"telegram",
+		"discord",
+		"slack",
+		"email",
+	] as const;
+
+	describe.each(channelKinds)("%s right before the provider call", (kind) => {
+		const ok = async () => ({ ok: true as const, status: 200 });
+
+		// Runs `change` once the worker holds the row, then the real sender.
+		async function sendAfter(change: () => Promise<unknown>) {
+			const { adapter, sent } = stubAdapter(kind, ok);
+			const send = createSendFn({ ...deps, adapters: { [kind]: adapter } });
+			await workerTick(db, {
+				send: async (row, signal) => {
+					await change();
+					return await send(row, signal);
+				},
+				timing,
+				replicaId: REPLICA,
+			});
+			return sent;
+		}
+
+		it("keeps a claimed notice from someone who has left", async () => {
+			await seedChannel(OTHER, kind, {});
+			const id = await seedOutbox("dp-left", {
+				recipientUserId: OTHER,
+				channelKind: kind,
+			});
+			const membership = eq(tables.membership.id, `dp-m-${OTHER}`);
+			const [row] = await db.select().from(tables.membership).where(membership);
+			try {
+				const sent = await sendAfter(() =>
+					db.delete(tables.membership).where(membership),
+				);
+				expect(sent).toHaveLength(0);
+			} finally {
+				await db.insert(tables.membership).values(row);
+			}
+			expect((await outbox(id)).status).toBe("failed");
+			// The channel works; only this notice may not use it.
+			const [channel] = await db
+				.select()
+				.from(tables.notificationChannel)
+				.where(eq(tables.notificationChannel.userId, OTHER));
+			expect(channel.lastErrorCode).toBeNull();
+		});
+
+		it("does not send a row that another worker has taken over", async () => {
+			await seedChannel(OTHER, kind, {});
+			const id = await seedOutbox("dp-taken", {
+				recipientUserId: OTHER,
+				channelKind: kind,
+			});
+			const sent = await sendAfter(() =>
+				db
+					.update(tables.notificationOutbox)
+					.set({ claimedBy: "dispatch-b", attempts: 1 })
+					.where(eq(tables.notificationOutbox.id, id)),
+			);
+			expect(sent).toHaveLength(0);
+			expect(await outbox(id)).toMatchObject({
+				status: "sending",
+				claimedBy: "dispatch-b",
+				attempts: 1,
+			});
+		});
+
+		it("still sends reminders and key-grant notices to members", async () => {
+			await seedChannel(OTHER, kind, {});
+			await seedOutbox("dp-reminder", {
+				recipientUserId: OTHER,
+				channelKind: kind,
+				reminderStateId: await seedReminder("dp-r-member", OTHER),
+			});
+			await seedOutbox("dp-key-grant", {
+				recipientUserId: OTHER,
+				channelKind: kind,
+				payload: {
+					kind: "key_grant",
+					workspaceName: "Dispatch WS",
+					workspaceId: WS,
+				},
+			});
+			const sent = await sendAfter(async () => {});
+			expect(sent.map(({ payload }) => payload.title).sort()).toEqual([
+				"Dispatch WS",
+				"Walk the dog",
+			]);
+		});
+	});
+
+	// Mail is excluded: its budget transaction spans the SMTP call on purpose.
+	it.each(
+		channelKinds.filter((kind) => kind !== "email"),
+	)("%s holds no database connection while the provider answers", async (kind) => {
+		await seedChannel(OWNER, kind, {});
+		const id = await seedOutbox("dp-free", { channelKind: kind });
+		const single = new Pool({
+			connectionString: databaseURL,
+			max: 1,
+			connectionTimeoutMillis: 1_000,
+		});
+		try {
+			const { adapter, sent } = stubAdapter(kind, async () => {
+				await single.query("select 1");
+				return { ok: true, status: 200 };
+			});
+			await workerTick(db, {
+				send: createSendFn({
+					...deps,
+					database: drizzle(single, { schema: tables }),
+					adapters: { [kind]: adapter },
+				}),
+				timing,
+				replicaId: REPLICA,
+			});
+			expect(sent).toHaveLength(1);
+			expect((await outbox(id)).status).toBe("sent");
+		} finally {
+			await single.end();
+		}
 	});
 });

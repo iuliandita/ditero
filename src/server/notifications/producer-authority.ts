@@ -237,8 +237,8 @@ async function pairs(
 	lock: boolean,
 ): Promise<Pair[]> {
 	const query = lock
-		? sql`select id, user_id from task_assignee where task_id = ${taskId} order by id for share`
-		: sql`select id, user_id from task_assignee where task_id = ${taskId} order by id`;
+		? sql`select id, user_id from task_assignee where task_id = ${taskId} order by id collate "C" for share`
+		: sql`select id, user_id from task_assignee where task_id = ${taskId} order by id collate "C"`;
 	return (await tx.execute<Pair>(query)).rows;
 }
 
@@ -249,8 +249,8 @@ async function memberships(
 	lockIds?: string[],
 ): Promise<Member[]> {
 	const query = lockIds
-		? sql`select id, user_id, workspace_id from membership where id = any(${textIds(lockIds)}) order by id for share`
-		: sql`select id, user_id, workspace_id from membership where workspace_id = ${workspaceId} and user_id = any(${textIds(userIds)}) order by id`;
+		? sql`select id, user_id, workspace_id from membership where id = any(${textIds(lockIds)}) order by id collate "C" for share`
+		: sql`select id, user_id, workspace_id from membership where workspace_id = ${workspaceId} and user_id = any(${textIds(userIds)}) order by id collate "C"`;
 	return (await tx.execute<Member>(query)).rows;
 }
 
@@ -388,7 +388,7 @@ export async function withProducerAuthority<T>(
 	await options.onAfterDiscovery?.();
 
 	const lockedUsers = await tx.execute<{ id: string }>(sql`
-		select id from "user" where id = any(${textIds(userIds)}) order by id for update
+		select id from "user" where id = any(${textIds(userIds)}) order by id collate "C" for update
 	`);
 	const lockedUserIds = new Set(lockedUsers.rows.map((row) => row.id));
 	const workspace = await tx.execute<{ id: string }>(sql`
@@ -473,7 +473,7 @@ export async function withProducerAuthority<T>(
 			const evidence = new Map(evidenceRows.map((row) => [row.user_id, row]));
 
 			await tx.execute(sql`
-			select id from user_pref where id = any(${textIds(userIds)}) order by id for share
+			select id from user_pref where id = any(${textIds(userIds)}) order by id collate "C" for share
 		`);
 			const prefs = await loadPrefs(tx as unknown as Database, userIds);
 			for (const id of policySourceIds) {
@@ -486,7 +486,7 @@ export async function withProducerAuthority<T>(
 			}
 			await tx.execute(sql`
 			select id from notification_channel
-			where user_id = ${candidate.recipientUserId} order by id for share
+			where user_id = ${candidate.recipientUserId} order by id collate "C" for share
 		`);
 			const channelMap = await loadChannels(tx as unknown as Database, [
 				candidate.recipientUserId,
@@ -503,7 +503,7 @@ export async function withProducerAuthority<T>(
 				await tx.execute<Reminder>(sql`
 				select id, task_id, recipient_user_id, occurrence_at, status,
 					fire_count, next_attempt_at, deferred_until, fired_late
-				from reminder_state where id = any(${textIds(stateIds)}) order by id for update
+				from reminder_state where id = any(${textIds(stateIds)}) order by id collate "C" for update
 			`)
 			).rows.map(parsedReminder);
 			if (lockedStates.length !== stateIds.length)

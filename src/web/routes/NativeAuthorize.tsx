@@ -11,6 +11,7 @@ import { getLocale } from "../../paraglide/runtime.js";
 import { NativeSignInCode } from "../components/NativeSignInCode.tsx";
 import { ConfirmSignInFactor } from "../components/settings/ConfirmSignInFactor.tsx";
 import { Button } from "../components/ui/button.tsx";
+import { useSnackbar } from "../components/ui/snackbar.tsx";
 import { authClient } from "../lib/auth-client.ts";
 import {
 	confirmationMessage,
@@ -20,8 +21,11 @@ import {
 	withRecentSignIn,
 } from "../lib/factor-confirmation.ts";
 import {
+	carryDataKeptNotice,
+	signOutAndRemoveReplicas,
+} from "../lib/sign-out.ts";
+import {
 	retirementErrorMessage,
-	runAfterZeroRetirement,
 	ZeroRetirementError,
 } from "../lib/zero-lifecycle.ts";
 import { AuthShell, Login } from "./Login.tsx";
@@ -193,6 +197,7 @@ export function NativeAuthorize({
 		<Consent
 			key={`${session.user.id}:${grantId}`}
 			grantId={grantId}
+			userID={session.user.id}
 			name={session.user.name}
 			email={session.user.email}
 		/>
@@ -239,13 +244,16 @@ function Invalid() {
 
 function Consent({
 	grantId,
+	userID,
 	name,
 	email,
 }: {
 	grantId: string;
+	userID: string;
 	name: string;
 	email: string;
 }) {
+	const { show } = useSnackbar();
 	const [view, setView] = useState<View>({ kind: "loading" });
 	const [attempt, setAttempt] = useState(0);
 	const [submitting, setSubmitting] = useState(false);
@@ -329,9 +337,16 @@ function Consent({
 		const controller = new AbortController();
 		approveAbort.current = controller;
 		try {
-			const result = await runAfterZeroRetirement(() => authClient.signOut());
-			if (controller.signal.aborted) return;
-			if (result.error) throw result.error;
+			const { dataKept } = await signOutAndRemoveReplicas(async () => {
+				const result = await authClient.signOut();
+				if (result.error) throw result.error;
+			}, userID);
+			// The end of the session can close this screen first.
+			if (controller.signal.aborted) {
+				if (dataKept) show({ message: m.sign_out_data_kept() });
+				return;
+			}
+			if (dataKept) carryDataKeptNotice();
 			window.location.assign(
 				`${window.location.origin}/native/authorize?grantId=${grantId}`,
 			);

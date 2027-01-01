@@ -259,6 +259,16 @@ dump. Restoring an older database dump needs the filtered command in
 [Restore](#restore). External PostgreSQL needs the
 [handoff](database-roles.md#external-postgresql-handoff) before Zero starts.
 
+## Key-Grant Notice Upgrade
+
+Take the usual coordinated backup, then apply migration 0099 with the migration
+role before starting the updated app. It adds the server-only `key_grant_notice`
+table and the `native_push_targets` function, and queues a notice for key requests
+that are still waiting. Dumps include the table. It is not synced, so Zero does not
+resync and client versions stay compatible without an update. For an application
+rollback keep the migration in place: an older app ignores the table. See
+[the upgrade notes](../notifications.md#upgrading-queued-key-grant-notices).
+
 ## Focus Interval Start Upgrade
 
 Run all focus-interval migrations before deploying the updated application.
@@ -321,6 +331,13 @@ account and asks for sign-in again without deleting pending offline edits. Nativ
 clients retain their opaque host handles. Backup and rollback procedures are
 unchanged: no persisted format or database migration is introduced. Rollback
 removes the additional browser subject and avatar URL checks.
+
+Signing out also deletes the account's synced copy from that browser, as
+described in [the security guide](../security.md). The next sign-in loads it
+again from the server. Before restoring an older database backup, let clients
+finish syncing: edits that only the browser holds are not part of any server
+backup. A rollback of the web client needs no data change; earlier versions
+leave the copy in place at sign-out.
 
 ## Attachment accounting and grant retries
 

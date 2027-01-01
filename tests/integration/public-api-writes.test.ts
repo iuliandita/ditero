@@ -167,7 +167,8 @@ test("creates an appended task with assignments and labels through a live non-by
 		},
 	});
 	expect(result.data.sortKey > "a0").toBe(true);
-	expect(commitObservations).toEqual([{ tasks: 1, receipts: 1 }]);
+	// Queued before the commit, so another connection sees neither row yet.
+	expect(commitObservations).toEqual([{ tasks: 0, receipts: 0 }]);
 	expect(await counts()).toEqual({
 		tasks: 1,
 		assignees: 1,
@@ -516,17 +517,17 @@ test("rejects missing keys, unknown fields, malformed dates, duplicate IDs, over
 	expect((await counts()).tasks).toBe(0);
 });
 
-test("notification enqueue failure cannot report a committed task as failed", async () => {
+test("a task whose notification cannot be queued is not created, and the same key can retry it", async () => {
 	const logger = vi.spyOn(console, "error").mockImplementation(() => {});
+	const key = randomUUID();
+	const input = { ...body, assigneeIds: ["write-bob"] };
 	try {
 		failFlush = true;
-		expect(
-			(await request({ ...body, assigneeIds: ["write-bob"] })).status,
-		).toBe(201);
+		expect((await request(input, key)).status).toBe(500);
+		expect(await counts()).toMatchObject({ tasks: 0, receipts: 0 });
+		failFlush = false;
+		expect((await request(input, key)).status).toBe(201);
 		expect((await counts()).tasks).toBe(1);
-		expect(logger).toHaveBeenCalledWith(
-			"public API notification enqueue after commit failed",
-		);
 	} finally {
 		logger.mockRestore();
 	}

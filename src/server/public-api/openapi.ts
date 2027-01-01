@@ -670,7 +670,7 @@ export function publicApiOpenApi() {
 			tags: ["comments"],
 			security: commentSecurity,
 			description:
-				"Write PAT and current Member+ authority. Supply original workspace/list and expectedTaskState from task observation. Query-free fatal UTF-8 JSON is bounded to 64 KiB; exact untrimmed body may be empty and has the native 10000-character limit. Native lexical mentions notify current members after commit on a best-effort basis, without invites or access grants. Immutable acknowledgment and receipt commit together. Matching replay needs original-workspace write authority and emits no new event. Preserve identical body/key after uncertain transport; no automatic retry.",
+				"Write PAT and current Member+ authority. Supply original workspace/list and expectedTaskState from task observation. Query-free fatal UTF-8 JSON is bounded to 64 KiB; exact untrimmed body may be empty and has the native 10000-character limit. Native lexical mentions queue notices for current members in the same transaction, without invites or access grants. Immutable acknowledgment and receipt commit together. Matching replay needs original-workspace write authority and emits no new event. Preserve identical body/key after uncertain transport; no automatic retry.",
 			parameters: [commentTaskParameter, commentKeyParameter],
 			requestBody: {
 				required: true,
