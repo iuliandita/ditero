@@ -4,13 +4,14 @@
 // without mutation recovery. Ditero's Zero patch keeps its collector from
 // dropping them. The running database can hold such edits too: when the server
 // lost or reset its sync state, Zero disables the client group and starts
-// another. It opens databases the browser already lists, so it never creates
-// one, and writes nothing there.
+// another. It opens only databases the browser already lists, so it never
+// creates one, and only reads them.
 // Ditero's Zero patch also sets a corrupt database aside: its registry entry
 // gets `corruptAt`, and Zero goes on in a fresh one named `<name>~<number>`. The
 // damaged copy stays while it holds unsent edits or cannot tell. One that holds
-// none is emptied here, or on request, but stays registered so that its name is
-// not used again.
+// none, or that the user gives up, is emptied and deleted here. Its entry stays
+// so that the name is not used again, with `corruptAt` 0: Zero stops creating
+// databases after several recent corruptions, and this one no longer counts.
 // The layout matches Zero's replicache format 7 (1.9 through 1.11): a
 // databases registry, then per database a "client-groups" head whose chunk
 // maps each client group to its local and server-acknowledged mutation IDs.
@@ -23,6 +24,8 @@ type RegistryEntry = {
 	replicacheName?: unknown;
 	replicacheFormatVersion?: unknown;
 	corruptAt?: unknown;
+	// Set here once a corrupt database was emptied.
+	erasedAt?: unknown;
 };
 type RegisteredDatabase = RegistryEntry & { name: string; version: number };
 type ClientGroup = {
@@ -38,9 +41,12 @@ export type EarlierEditsScan = {
 	// Some database could not be checked in time (blocked, hung, over the
 	// candidate cap or unreadable), so `found` may be missing entries.
 	incomplete: boolean;
+	// Also in `found`: what the running client should be using, if it had to go
+	// on in memory. A later start may still send these edits.
+	unopened?: string;
 	// Databases set aside as corrupt that hold such edits, or may hold some.
-	// `unreadable` when at least one of those edits cannot be read.
-	damaged?: { names: string[]; unreadable: boolean };
+	// `unreadable` lists those with an edit that cannot be read.
+	damaged?: { names: string[]; unreadable: string[] };
 };
 export type EarlierEditsScanOptions = {
 	idb?: IDBFactory;
@@ -50,6 +56,10 @@ export type EarlierEditsScanOptions = {
 	// Whole scan, across every database.
 	totalTimeoutMs?: number;
 	maxCandidates?: number;
+	// The running client has no database, so nothing on disk is its own.
+	inMemory?: boolean;
+	// No other tab runs a client of this account, so none has a database open.
+	alone?: boolean;
 };
 
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -59,6 +69,7 @@ const MAX_CANDIDATES = 20;
 const UNUSED_MS = 2 * 24 * 60 * 60 * 1000;
 
 class ScanTimeout extends Error {}
+class DatabaseGone extends Error {}
 
 // Rejects when `ms` pass first. `onLate` receives a result that arrives after
 // that, so a late successful open can still be closed.
@@ -112,7 +123,7 @@ function openExisting(
 			// Listed databases never upgrade; if one vanished, do not recreate it.
 			req.onupgradeneeded = () => {
 				req.transaction?.abort();
-				reject(new Error(`IndexedDB ${name} disappeared`));
+				reject(new DatabaseGone(`IndexedDB ${name} disappeared`));
 			};
 			// Never queue behind another connection's version change or delete.
 			req.onblocked = () => reject(new ScanTimeout());
@@ -170,7 +181,11 @@ async function readClientGroups(
 	ms: () => number,
 ): Promise<ClientGroup[]> {
 	const head: unknown = await request(store.get("h/client-groups"), ms());
-	if (head === undefined) return [];
+	if (head === undefined) {
+		if ((await request(store.count(), ms())) > 0)
+			throw new Error("Missing list of client groups");
+		return [];
+	}
 	return Object.values(
 		(await readChunk(store, head, ms)) as Record<string, ClientGroup>,
 	);
@@ -443,66 +458,164 @@ export function eraseDatabase(
 // Another tab can still be running on the damaged copy and save an edit to it.
 async function usedLately(
 	store: IDBObjectStore,
+	corruptAt: unknown,
 	ms: () => number,
 ): Promise<boolean> {
+	if ((await request(store.count(), ms())) === 0) return false;
+	const recent = (time: unknown) => {
+		if (typeof time !== "number") throw new Error("Invalid time");
+		return Date.now() - time < UNUSED_MS;
+	};
 	try {
 		const head: unknown = await request(store.get("h/clients"), ms());
-		return Object.values(await readChunk(store, head, ms)).some(
-			(client) =>
-				Date.now() -
-					(client as { heartbeatTimestampMs: number }).heartbeatTimestampMs <
-				UNUSED_MS,
+		return Object.values(await readChunk(store, head, ms)).some((client) =>
+			recent(
+				(client as { heartbeatTimestampMs?: unknown }).heartbeatTimestampMs,
+			),
 		);
 	} catch (error) {
 		if (error instanceof ScanTimeout) throw error;
-		// No tab can save to a copy without its list of clients.
-		return false;
+		return recent(corruptAt);
 	}
 }
 
-// Reports what a damaged copy holds and empties it if that is nothing unsent
-// and no tab used it lately, or if `discard` is set. One transaction, so no
-// other tab can save an edit between the check and the erase.
-async function settleDamaged(
-	idb: IDBFactory,
+// Stops counting an emptied copy, then deletes it if `unused`. A tab that still
+// has it open would take the deletion for a storage failure, so until then the
+// empty database stays and a later scan deletes it.
+export async function forgetDamagedCopy(
 	name: string,
-	ms: () => number,
-	discard = false,
-): Promise<DamagedContent> {
-	const db = await openExisting(idb, name, ms());
+	unused: boolean,
+	ms: () => number = boundedSteps(),
+	idb: IDBFactory = indexedDB,
+): Promise<void> {
+	const registry = await openExisting(idb, REGISTRY, ms());
 	try {
-		if (!db.objectStoreNames.contains(STORE))
-			return { edits: false, unreadable: false };
-		const tx = db.transaction(STORE, "readwrite");
+		const tx = registry.transaction(STORE, "readwrite");
 		const store = tx.objectStore(STORE);
-		const content = discard
-			? { edits: false, unreadable: false }
-			: await inspectDamaged(store, ms);
-		if (content.edits || content.unreadable) return content;
-		if (discard || !(await usedLately(store, ms)))
+		const record = ((await request(store.get("dbs"), ms())) ?? {}) as Record<
+			string,
+			RegistryEntry
+		>;
+		const entry = record[name];
+		if (entry && entry.erasedAt === undefined)
 			await bounded<void>((resolve, reject) => {
 				tx.oncomplete = () => resolve();
 				tx.onabort = () => reject(tx.error);
-				store.clear();
+				const erased = { ...entry, corruptAt: 0, erasedAt: Date.now() };
+				store.put({ ...record, [name]: erased }, "dbs");
 			}, ms());
-		return content;
+	} finally {
+		registry.close();
+	}
+	if (!unused) return;
+	// Nothing is left in it, so failing here costs no more than another attempt.
+	await bounded<void>((resolve, reject) => {
+		const req = idb.deleteDatabase(name);
+		req.onsuccess = () => resolve();
+		req.onerror = () => reject(req.error);
+	}, ms()).catch((error: unknown) => {
+		console.error("Deleting an emptied database failed", error);
+	});
+}
+
+// Reports what a damaged copy holds and deletes it if that is nothing unsent
+// and no tab used it lately. One transaction, so no other tab can save an edit
+// between the check and the erase.
+async function settleDamaged(
+	idb: IDBFactory,
+	name: string,
+	corruptAt: unknown,
+	ms: () => number,
+): Promise<DamagedContent> {
+	const db = await openExisting(idb, name, ms());
+	try {
+		if (db.objectStoreNames.contains(STORE)) {
+			const tx = db.transaction(STORE, "readwrite");
+			const store = tx.objectStore(STORE);
+			const content = await inspectDamaged(store, ms);
+			if (
+				content.edits ||
+				content.unreadable ||
+				(await usedLately(store, corruptAt, ms))
+			)
+				return content;
+			await clear(tx, ms());
+		}
 	} finally {
 		db.close();
 	}
+	await forgetDamagedCopy(name, true, ms, idb);
+	return { edits: false, unreadable: false };
 }
 
-// Deletes the edits in damaged copies that a scan reported. Rejects if any of
-// them could not be emptied.
-export async function discardDamagedEdits(
-	names: string[],
+function clear(tx: IDBTransaction, ms: number): Promise<void> {
+	return bounded<void>((resolve, reject) => {
+		tx.oncomplete = () => resolve();
+		tx.onabort = () => reject(tx.error);
+		tx.objectStore(STORE).clear();
+	}, ms);
+}
+
+// Deletes the edits in a damaged copy that a scan reported. Rejects if they may
+// still be there. `alone` as for the scan.
+export async function discardDamagedCopy(
+	name: string,
+	alone: boolean,
 	idb: IDBFactory = indexedDB,
 ): Promise<void> {
-	for (const name of names)
-		await settleDamaged(idb, name, () => REQUEST_TIMEOUT_MS, true);
+	const ms = boundedSteps();
+	try {
+		const db = await openExisting(idb, name, ms());
+		try {
+			if (db.objectStoreNames.contains(STORE))
+				await clear(db.transaction(STORE, "readwrite"), ms());
+		} finally {
+			db.close();
+		}
+	} catch (error) {
+		// Another tab was faster.
+		if (!(error instanceof DatabaseGone)) throw error;
+	}
+	await forgetDamagedCopy(name, alone, ms, idb);
+}
+
+// `scan` without the damaged copies deleted since.
+export function withoutCopies(
+	scan: EarlierEditsScan,
+	deleted: readonly string[],
+): EarlierEditsScan {
+	const left = (names: string[]) =>
+		names.filter((name) => !deleted.includes(name));
+	const names = left(scan.damaged?.names ?? []);
+	return {
+		...scan,
+		found: left(scan.found),
+		damaged: names.length
+			? { names, unreadable: left(scan.damaged?.unreadable ?? []) }
+			: undefined,
+	};
+}
+
+// Scans once the client has opened: only then is it known which database it
+// uses, or that it went on in memory because of a storage failure.
+export async function scanOnceOpen(
+	client: { idbName: string; pendingMutations(): Promise<number> },
+	storageFailed: () => boolean,
+	onSnapshot: (scan: EarlierEditsScan) => void,
+	options: EarlierEditsScanOptions = {},
+): Promise<EarlierEditsScan> {
+	const opened = await bounded<boolean>((resolve, reject) => {
+		client.pendingMutations().then(() => resolve(true), reject);
+	}, options.totalTimeoutMs ?? TOTAL_TIMEOUT_MS).catch(() => false);
+	return scanEarlierUnsyncedEdits(client.idbName, onSnapshot, {
+		...options,
+		inMemory: !opened || storageFailed(),
+	});
 }
 
 // Checks this account and storage scope for edits the server never acknowledged
-// and the running Zero, whose database is `idbName`, will not send. Every
+// and the running Zero, whose database is `idbName` unless `inMemory` is set,
+// will not send. Every
 // request, the whole scan and the candidate count are bounded; whatever could
 // not be checked sets `incomplete`. `onSnapshot` receives each new state as
 // soon as it is known, so one blocked database never hides another's result.
@@ -518,6 +631,8 @@ export async function scanEarlierUnsyncedEdits(
 		requestTimeoutMs = REQUEST_TIMEOUT_MS,
 		totalTimeoutMs = TOTAL_TIMEOUT_MS,
 		maxCandidates = MAX_CANDIDATES,
+		inMemory = false,
+		alone = false,
 	} = options;
 	const deadline = Date.now() + totalTimeoutMs;
 	const step = () =>
@@ -537,28 +652,39 @@ export async function scanEarlierUnsyncedEdits(
 		giveUp();
 		return state;
 	}
-	const candidates = entries.flatMap((entry) =>
-		entry.replicacheName === scope && entry.replicacheFormatVersion === FORMAT
-			? [{ name: entry.name, damaged: entry.corruptAt !== undefined }]
-			: [],
+	const own = entries.filter(
+		(entry) =>
+			entry.replicacheName === scope &&
+			entry.replicacheFormatVersion === FORMAT,
 	);
-	// Zero settles on the last number only while it opens.
-	const number = (name: string) => Number(/~(\d+)$/.exec(name)?.[1] ?? 0);
+	// Emptied copies that a tab may have had open back then.
+	const erased = own.filter(({ erasedAt }) => erasedAt !== undefined);
+	const candidates = own.filter((entry) => !erased.includes(entry));
 	const base = (name: string) => name.replace(/~\d+$/, "");
-	const running = candidates
-		.filter(({ name, damaged }) => !damaged && base(name) === base(idbName))
-		.sort((a, b) => number(b.name) - number(a.name))[0]?.name;
 	if (candidates.length > maxCandidates) giveUp();
-	await Promise.all(
-		candidates.slice(0, maxCandidates).map(async ({ name, damaged }) => {
+	await Promise.all([
+		...erased.map(({ name, erasedAt }) =>
+			alone || Date.now() - Number(erasedAt) >= UNUSED_MS
+				? forgetDamagedCopy(name, true, step, idb).catch((error: unknown) => {
+						console.error("Deleting an emptied database failed", error);
+					})
+				: undefined,
+		),
+		...candidates.slice(0, maxCandidates).map(async ({ name, corruptAt }) => {
 			try {
-				if (damaged) {
-					const { edits, unreadable } = await settleDamaged(idb, name, step);
+				if (corruptAt !== undefined) {
+					const { edits, unreadable } = await settleDamaged(
+						idb,
+						name,
+						corruptAt,
+						step,
+					);
 					if (!edits && !unreadable) return;
 					if (edits) state.found.push(name);
+					const { names = [], unreadable: lost = [] } = state.damaged ?? {};
 					state.damaged = {
-						names: [...(state.damaged?.names ?? []), name],
-						unreadable: unreadable || state.damaged?.unreadable === true,
+						names: [...names, name],
+						unreadable: unreadable ? [...lost, name] : lost,
 					};
 					publish();
 				} else if (
@@ -566,20 +692,22 @@ export async function scanEarlierUnsyncedEdits(
 						storeHasPending(
 							store,
 							ms,
-							name === running
+							name === idbName && !inMemory
 								? (group) => group.disabled === true && hasPending(group)
 								: undefined,
 						),
 					)
 				) {
 					state.found.push(name);
+					// A failed client may not know the number in the name.
+					if (inMemory && base(name) === base(idbName)) state.unopened = name;
 					publish();
 				}
 			} catch {
 				giveUp();
 			}
 		}),
-	);
+	]);
 	return state;
 }
 

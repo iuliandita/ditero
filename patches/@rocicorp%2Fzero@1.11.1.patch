@@ -159,19 +159,36 @@ index bae90e8..a10edb9 100644
  		await setClientGroups(clientGroups, tx);
  		return clientGroups;
 diff --git a/out/replicache/src/persist/clients.js b/out/replicache/src/persist/clients.js
-index d31a5ca..4d4176d 100644
+index d31a5ca..767e7ce 100644
 --- a/out/replicache/src/persist/clients.js
 +++ b/out/replicache/src/persist/clients.js
-@@ -12,7 +12,7 @@ import "../db/write.js";
+@@ -5,6 +5,7 @@ import { deepFreeze } from "../frozen-json.js";
+ import { assert as assert$1, readonlyArray, readonlyObject, valita_exports } from "../../../shared/src/valita.js";
+ import { hashSchema } from "../hash.js";
+ import { toRefs } from "../dag/chunk.js";
++import { ChunkNotFoundError } from "../dag/store.js";
+ import { emptyDataNode } from "../btree/node.js";
+ import "../btree/read.js";
+ import { assertSnapshotCommitDD31, baseSnapshotFromHash, getRefs, newSnapshotCommitDataDD31, toChunkIndexDefinition } from "../db/commit.js";
+@@ -12,7 +13,7 @@ import "../db/write.js";
  import { indexDefinitionsEqual } from "../index-defs.js";
  import { clientGroupIDSchema } from "../sync/ids.js";
  import { withWrite } from "../with-transactions.js";
 -import { getClientGroup, getClientGroups, mutatorNamesEqual, setClientGroup } from "./client-groups.js";
-+import { clientGroupHasPendingMutations, getClientGroup, getClientGroups, mutatorNamesEqual, setClientGroup } from "./client-groups.js";
++import { CLIENT_GROUPS_HEAD_NAME, clientGroupHasPendingMutations, getClientGroup, getClientGroups, mutatorNamesEqual, setClientGroup } from "./client-groups.js";
  import { makeClientID } from "./make-client-id.js";
  //#region ../replicache/src/persist/clients.ts
  var clientV5Schema = readonlyObject({
-@@ -198,12 +198,19 @@ async function findMatchingClient(dagRead, mutatorNames, indexes) {
+@@ -157,6 +158,8 @@ function initClientV6(newClientID, lc, perdag, mutatorNames, indexes, formatVers
+ 			];
+ 		}
+ 		const clients = await getClients(dagWrite);
++		// Both are written together. A new list would hide the mutations of the lost one.
++		if (clients.size > 0 && !await dagWrite.getHead(CLIENT_GROUPS_HEAD_NAME)) throw new ChunkNotFoundError(CLIENT_GROUPS_HEAD_NAME);
+ 		const res = await findMatchingClient(dagWrite, mutatorNames, indexes);
+ 		if (res.type === 2) {
+ 			const { clientGroupID, headHash } = res;
+@@ -198,12 +201,19 @@ async function findMatchingClient(dagRead, mutatorNames, indexes) {
  	let bestSnapshot;
  	const mutatorNamesSet = new Set(mutatorNames);
  	const clientGroups = await getClientGroups(dagRead);
@@ -198,9 +215,18 @@ index d31a5ca..4d4176d 100644
  		assertSnapshotCommitDD31(clientGroupSnapshotCommit);
  		const { cookieJSON } = clientGroupSnapshotCommit.meta;
 diff --git a/out/replicache/src/persist/collect-idb-databases.js b/out/replicache/src/persist/collect-idb-databases.js
-index 45c683a..4132a4d 100644
+index 45c683a..ed49a7d 100644
 --- a/out/replicache/src/persist/collect-idb-databases.js
 +++ b/out/replicache/src/persist/collect-idb-databases.js
+@@ -4,7 +4,7 @@ import { InvalidRefCountError } from "../dag/invalid-ref-count-error.js";
+ import { assertHash, newRandomHash } from "../hash.js";
+ import { StoreImpl } from "../dag/store-impl.js";
+ import { withRead, withWrite } from "../with-transactions.js";
+-import { clientGroupHasPendingMutations, getClientGroups } from "./client-groups.js";
++import { CLIENT_GROUPS_HEAD_NAME, clientGroupHasPendingMutations, getClientGroups } from "./client-groups.js";
+ import { getClients } from "./clients.js";
+ import { addDeletedClients, getDeletedClients, mergeDeletedClients, normalizeDeletedClients } from "../deleted-clients.js";
+ import { getKVStoreProvider } from "../get-kv-store-provider.js";
 @@ -38,7 +38,8 @@ function initCollectIDBDatabases(idbDatabasesStore, kvStoreProvider, collectInte
  */
  async function collectIDBDatabases(idbDatabasesStore, now, maxAge, kvStoreProvider, enableMutationRecovery, onClientsDeleted, newDagStore = defaultNewDagStore) {
@@ -211,7 +237,7 @@ index 45c683a..4132a4d 100644
  	const collectResults = await Promise.all(dbs.map(async (db) => [db.name, await gatherDatabaseInfoForCollect(db, now, maxAge, enableMutationRecovery, kvStoreProvider.create, newDagStore)]));
  	const dbNamesToRemove = [];
  	const dbNamesToKeep = [];
-@@ -191,10 +192,8 @@ function closeIgnoringErrors(store) {
+@@ -191,11 +192,11 @@ function closeIgnoringErrors(store) {
  */
  function canDatabaseBeCollectedAndGetDeletedClientIDs(enableMutationRecovery, perdag, now, maxAge) {
  	return withRead(perdag, async (read) => {
@@ -222,8 +248,11 @@ index 45c683a..4132a4d 100644
 +		const clientGroups = await getClientGroups(read);
 +		for (const clientGroup of clientGroups.values()) if (clientGroupHasPendingMutations(clientGroup)) return [false];
  		const clients = await getClients(read);
++		// The list of client groups is lost, and with it what is pending.
++		if (clients.size > 0 && !await read.getHead(CLIENT_GROUPS_HEAD_NAME)) return [false];
  		for (const [, client] of clients) if (now - client.heartbeatTimestampMs < maxAge) return [false];
  		const deletedClients = [...await getDeletedClients(read)];
+ 		for (const [clientID, client] of clients) deletedClients.push({
 diff --git a/out/replicache/src/persist/idb-databases-store.js b/out/replicache/src/persist/idb-databases-store.js
 index 4d6256395352ccca7bb584ed1c33635028f9ede2..28137055aebc29bce40f4e338f1ca413fa30550c 100644
 --- a/out/replicache/src/persist/idb-databases-store.js
@@ -303,7 +332,7 @@ index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad
      /**
       * Push pushes pending changes to the {@link pushURL}.
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..8d0a367 100644
+index 0732d55..9d18c4a 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
 @@ -5,25 +5,26 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
@@ -443,7 +472,7 @@ index 0732d55..8d0a367 100644
  		const [client, headHash, , isNewClientGroup] = await initClientV6(clientID, this.#lc, this.perdag, Object.keys(this.#mutatorRegistry), indexes, 7, enableClientGroupForking);
  		resolveClientGroupID(client.clientGroupID);
  		await withWrite(this.memdag, (write) => write.setHead(DEFAULT_HEAD_NAME, headHash));
-@@ -489,24 +506,64 @@ var ReplicacheImpl = class {
+@@ -489,24 +506,66 @@ var ReplicacheImpl = class {
  	*
  	* When closed all subscriptions end and no more read or writes are allowed.
  	*/
@@ -481,6 +510,7 @@ index 0732d55..8d0a367 100644
 +	}
 +	async #closeDurably(gate, onDurable) {
 +		try {
++			let chunkLost = false;
 +			const ready = await Promise.race([this.#ready.then(() => true), this.#openFailed.promise.then(() => false)]);
 +			// Accepted local commits finish before their owner is persisted and closed.
 +			await Promise.allSettled([...this.#activeMutations]);
@@ -494,7 +524,8 @@ index 0732d55..8d0a367 100644
 +				} catch (e) { error = e; }
 +				if (!drained && error) await this.#persistLock.withLock(async () => {
 +					// Without its client row or database this client can never save again.
-+					const lost = this.#corruptDatabaseRecovery || error instanceof ClientStateNotFoundError || error instanceof InvalidRefCountError;
++					chunkLost = error instanceof ChunkNotFoundError;
++					const lost = chunkLost || this.#corruptDatabaseRecovery || error instanceof ClientStateNotFoundError || error instanceof InvalidRefCountError;
 +					const failure = getStorageFailure(error) ?? (lost ? new StorageFailureError("io-error", "The local client state is gone", { cause: error }) : void 0);
 +					if (!failure) throw error;
 +					if (!this.#kvStoreProvider.failure) this.#handleStorageFailure(failure);
@@ -503,7 +534,7 @@ index 0732d55..8d0a367 100644
 +					const pendingMutations = (await this.experimentalPendingMutations()).length;
 +					if (pendingMutations > 0) throw Object.assign(new Error("Cannot close while unsaved mutations are pending", { cause: failure }), { pendingMutations });
 +				});
-+				if (this.#corruptDatabaseRecovery) await this.#confirmInCorruptDatabase().catch((e) => this.#lc.error?.("Failed to record confirmed mutations in a corrupt database", e));
++				if (chunkLost || this.#corruptDatabaseRecovery) await this.#confirmInCorruptDatabase().catch((e) => this.#lc.error?.("Failed to record confirmed mutations in a corrupt database", e));
 +				this.#closePersisted = true;
 +			}
 +			this.#closed = true;
@@ -526,7 +557,7 @@ index 0732d55..8d0a367 100644
  	}
  	async maybeEndPull(syncHead, requestID) {
  		for (;;) {
-@@ -741,13 +798,17 @@ var ReplicacheImpl = class {
+@@ -741,13 +800,17 @@ var ReplicacheImpl = class {
  		};
  	}
  	persist() {
@@ -546,7 +577,7 @@ index 0732d55..8d0a367 100644
  				if (e instanceof ClientStateNotFoundError) this.#clientStateNotFoundOnClient(clientID);
  				else if (e instanceof InvalidRefCountError) {
  					await this.#handleInvalidRefCount(e);
-@@ -760,6 +821,7 @@ var ReplicacheImpl = class {
+@@ -760,6 +823,7 @@ var ReplicacheImpl = class {
  					return;
  				}
  			}
@@ -554,7 +585,7 @@ index 0732d55..8d0a367 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -872,14 +934,17 @@ var ReplicacheImpl = class {
+@@ -872,14 +936,18 @@ var ReplicacheImpl = class {
  	* Disabling the client group is not enough: the corrupt ref count stays in
  	* the underlying kv store and any later write that touches that chunk (for
  	* example rewriting the `clients` chunk when a new client starts) would hit
@@ -573,12 +604,13 @@ index 0732d55..8d0a367 100644
 +	* next write and recover the same way then, or reload once an instance has a
 +	* new client group in the fresh database.
 +	*
-+	* Resolves to the storage failure if the database could not be marked. A
-+	* reload would only find it again, so the instance goes on without storage.
++	* Resolves to a storage failure if the database could not be marked, as a
++	* reload would only find it again, or if the app's callback threw. The
++	* instance then goes on without storage.
  	*/
  	#handleInvalidRefCount(e) {
  		if (this.#storageFailure !== void 0 && this.#storageFailure.kind !== "full") {
-@@ -887,33 +952,60 @@ var ReplicacheImpl = class {
+@@ -887,33 +955,67 @@ var ReplicacheImpl = class {
  			return promiseVoid;
  		}
  		if (this.#corruptDatabaseRecovery === void 0) {
@@ -621,7 +653,14 @@ index 0732d55..8d0a367 100644
 +			this.#lc.debug?.(`Failed to close the databases registry after setting aside ${idbName}, clientID: ${clientID}`, closeError);
  		}
 -		this.#fireOnClientStateNotFound();
-+		if (failure === void 0) this.#fireOnClientStateNotFound();
++		if (failure === void 0) try {
++			this.#fireOnClientStateNotFound();
++		} catch (e) {
++			// Nothing will replace this instance, so it has to go on by itself.
++			this.#lc.error?.("onClientStateNotFound threw", e);
++			failure = new StorageFailureError("io-error", "Could not leave a corrupt database", { cause: e });
++			this.#kvStoreProvider.report(failure);
++		}
 +		return failure;
 +	}
 +	/**
@@ -649,7 +688,7 @@ index 0732d55..8d0a367 100644
  	}
  	async #clientStateNotFoundOnServer() {
  		const clientGroupID = await this.#clientGroupIDPromise;
-@@ -959,6 +1051,8 @@ var ReplicacheImpl = class {
+@@ -959,6 +1061,8 @@ var ReplicacheImpl = class {
  		const clientGroupID = await this.#clientGroupIDPromise;
  		assert(clientGroupID, "Expected clientGroupID to be defined");
  		this.isClientGroupDisabled = true;
@@ -658,7 +697,7 @@ index 0732d55..8d0a367 100644
  		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
  	}
  	#fireOnUpdateNeeded(reason) {
-@@ -1076,8 +1170,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1180,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -671,7 +710,7 @@ index 0732d55..8d0a367 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1145,7 +1243,9 @@ var ReplicacheImpl = class {
+@@ -1145,7 +1253,9 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/

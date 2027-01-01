@@ -18,6 +18,7 @@ import {
 	createAfterZeroRetirement,
 	duringReplicaRemoval,
 	liveClientIDs,
+	onlyPageWithReplica,
 	registerZeroClient,
 	replicaLockName,
 	retireZeroClients,
@@ -331,25 +332,59 @@ it.each(damageCases)(
 		});
 		expect(await holdsData(damaged)).toBe(unsynced);
 		expect(await holdsData(`${damaged}~1`)).toBe(false);
+		expect((await databases()).includes(damaged)).toBe(unsynced);
 
 		expect(await removeLocalReplicas(userID, true)).toEqual({
 			dataKept: false,
 		});
-		expect(await holdsData(damaged)).toBe(false);
+		expect(await databases()).not.toContain(damaged);
+		// Nothing left counts as unsynced, and the name is not used again.
+		expect(await hasUnsyncedReplicas(userID)).toBe(false);
+		expect((await openClient(userID)).name).toBe(`${damaged}~1`);
+		await retireZeroClients();
 	},
 	30_000,
 );
 
-it("keeps a copy whose list of edits is missing", async () => {
+it.each([
+	"h/client-groups",
+	"its chunk",
+])("keeps a copy whose list of edits is missing: %s", async (lost) => {
 	const userID = randomUUID();
 	const { name } = await openClient(userID);
 	await retireZeroClients();
 	await changeChunks(name, (rows) =>
-		rows.delete(`c/${rows.get("h/client-groups")}/d`),
+		rows.delete(
+			lost.startsWith("h/") ? lost : `c/${rows.get("h/client-groups")}/d`,
+		),
 	);
 	expect(await hasUnsyncedReplicas(userID)).toBe(true);
 	expect(await removeLocalReplicas(userID)).toEqual({ dataKept: true });
 	expect(await holdsData(name)).toBe(true);
+});
+
+it("knows whether another page runs a client of the account", async () => {
+	const userID = randomUUID();
+	await openClient(userID);
+	await openClient(randomUUID());
+	expect(await onlyPageWithReplica(userID)).toBe(true);
+	let leave!: () => void;
+	const otherPage = locks.request(
+		replicaLockName(userID),
+		{ mode: "shared" },
+		() =>
+			new Promise<void>((resolve) => {
+				leave = resolve;
+			}),
+	);
+	await vi.waitFor(async () => expect(await locksHeld(userID)).toHaveLength(2));
+	expect(await onlyPageWithReplica(userID)).toBe(false);
+	leave();
+	await otherPage;
+	vi.stubGlobal("navigator", {});
+	expect(await onlyPageWithReplica(userID)).toBe(false);
+	vi.stubGlobal("navigator", { locks });
+	await retireZeroClients();
 });
 
 it("leaves another account's damaged copy alone", async () => {

@@ -108,6 +108,19 @@ function retire(entry: Entry, retry = false): Promise<void> {
 
 export const replicaLockName = (userID: string) => `ditero:replica:${userID}`;
 
+// Whether no other page in this browser runs a client of this account. False
+// when that cannot be told: on plain HTTP there are no locks.
+export async function onlyPageWithReplica(userID: string): Promise<boolean> {
+	const locks = globalThis.navigator?.locks;
+	if (!locks) return false;
+	const { held = [] } = await locks.query();
+	const ours = [...clients].filter(({ zero }) => zero.userID === userID);
+	return (
+		held.filter(({ name }) => name === replicaLockName(userID)).length <=
+		ours.length
+	);
+}
+
 type ReplicaLock = { granted: Promise<void>; unlock: () => void };
 
 // Shows other tabs that a client is running; the browser releases it if this

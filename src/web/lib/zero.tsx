@@ -15,9 +15,10 @@ import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { ConnectionRequiredError } from "./connection-required.ts";
 import {
-	discardDamagedEdits,
+	discardDamagedCopy,
 	type EarlierEditsScan,
-	scanEarlierUnsyncedEdits,
+	scanOnceOpen,
+	withoutCopies,
 } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
@@ -32,6 +33,7 @@ import { watchZeroAuth } from "./zero-auth.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
 import {
 	createAfterZeroRetirement,
+	onlyPageWithReplica,
 	registerZeroClient,
 	retirementErrorMessage,
 	retireZeroClients,
@@ -80,9 +82,12 @@ export function AppZeroProvider({
 		tracker: SyncTracker;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
 	} | null>(null);
-	const [earlierEdits, setEarlierEdits] = useState<
-		({ zero: ZeroClient } & EarlierEditsScan) | null
-	>(null);
+	const [earlierEdits, setEarlierEdits] = useState<{
+		zero: ZeroClient;
+		scan: EarlierEditsScan;
+	} | null>(null);
+	// Kept apart from the scan, which may still be adding to its result.
+	const [deletedCopies, setDeletedCopies] = useState<string[]>([]);
 	const [startupFailed, setStartupFailed] = useState(false);
 	const [connectionFailed, setConnectionFailed] = useState(false);
 	const initializing = useRef(false);
@@ -235,11 +240,20 @@ export function AppZeroProvider({
 				setStartupFailed(false);
 				setConnectionFailed(false);
 				setClient(created);
-				void scanEarlierUnsyncedEdits(created.zero.idbName, (snapshot) => {
-					if (!cancelled) setEarlierEdits({ zero: created.zero, ...snapshot });
-				}).catch((error: unknown) => {
-					console.error("Checking earlier unsynced edits failed", error);
-				});
+				void onlyPageWithReplica(userID)
+					.then((alone) =>
+						scanOnceOpen(
+							created.zero,
+							() => created.tracker.getSnapshot().storageFailed,
+							(scan) => {
+								if (!cancelled) setEarlierEdits({ zero: created.zero, scan });
+							},
+							{ alone },
+						),
+					)
+					.catch((error: unknown) => {
+						console.error("Checking earlier unsynced edits failed", error);
+					});
 			}
 		})()
 			.catch(async (error: unknown) => {
@@ -292,36 +306,29 @@ export function AppZeroProvider({
 			</main>
 		);
 	if (!client) return <ShellSkeleton />;
-	const damaged = earlierEdits?.damaged;
+	const scan =
+		earlierEdits?.zero === client.zero
+			? withoutCopies(earlierEdits.scan, deletedCopies)
+			: undefined;
+	const damaged = scan?.damaged?.names;
 	return (
 		<ZeroProvider zero={client.zero}>
-			{earlierEdits?.zero === client.zero &&
-				(earlierEdits.found.length > 0 ||
-					earlierEdits.incomplete ||
-					damaged !== undefined) && (
-					<EarlierEditsNotice
-						found={earlierEdits.found.length > 0}
-						incomplete={earlierEdits.incomplete}
-						unreadable={damaged?.unreadable}
-						onDiscardDamaged={
-							damaged &&
-							(async () => {
-								await discardDamagedEdits(damaged.names);
-								setEarlierEdits(
-									(current) =>
-										current && {
-											...current,
-											found: current.found.filter(
-												(name) => !damaged.names.includes(name),
-											),
-											damaged: undefined,
-										},
-								);
-							})
-						}
-						onDismiss={() => setEarlierEdits(null)}
-					/>
-				)}
+			{scan && (scan.found.length > 0 || scan.incomplete || damaged) && (
+				<EarlierEditsNotice
+					scan={scan}
+					onDiscardDamaged={
+						damaged &&
+						(async () => {
+							const alone = await onlyPageWithReplica(userID);
+							for (const name of damaged) {
+								await discardDamagedCopy(name, alone);
+								setDeletedCopies((current) => [...current, name]);
+							}
+						})
+					}
+					onDismiss={() => setEarlierEdits(null)}
+				/>
+			)}
 			<SyncTrackerContext.Provider value={client.tracker}>
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>

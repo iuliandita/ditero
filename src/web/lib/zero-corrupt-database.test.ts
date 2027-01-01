@@ -15,9 +15,11 @@ import { writeHeartbeat } from "../../../node_modules/@rocicorp/zero/out/replica
 import { IDBDatabasesStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/idb-databases-store.js";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
 import {
-	discardDamagedEdits,
+	discardDamagedCopy,
 	type EarlierEditsScan,
+	type EarlierEditsScanOptions,
 	scanEarlierUnsyncedEdits,
+	scanOnceOpen,
 } from "./earlier-edits.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -166,8 +168,30 @@ const openReplicache = (name: string, idbName?: string) =>
 		},
 	);
 
-const scan = (client: { idbName: string }): Promise<EarlierEditsScan> =>
-	scanEarlierUnsyncedEdits(client.idbName, () => {});
+const scan = (
+	client: { idbName: string },
+	options?: EarlierEditsScanOptions,
+): Promise<EarlierEditsScan> =>
+	scanEarlierUnsyncedEdits(client.idbName, () => {}, options);
+const listed = async () =>
+	(await indexedDB.databases()).map(({ name }) => name as string);
+// Runs Zero's collector as if nothing had been used for a year.
+async function collect() {
+	const create = (store: string) => new IDBStore(store);
+	const drop = async (store: string) => {
+		await done(indexedDB.deleteDatabase(store));
+	};
+	const registry = new IDBDatabasesStore(create);
+	await collectIDBDatabases(
+		registry,
+		Date.now() + 365 * DAY,
+		2 * DAY,
+		{ create, drop },
+		false,
+		async () => {},
+	);
+	await registry.close();
+}
 const nothing = { found: [], incomplete: false };
 
 it("sets a corrupt database aside untouched and goes on in a fresh one", async () => {
@@ -178,14 +202,18 @@ it("sets a corrupt database aside untouched and goes on in a fresh one", async (
 	await startAndReload(userID);
 
 	const client = openClient(userID);
-	// The app scans before Zero has settled on the new name.
-	const early = scan(client);
+	// The app asks before Zero has settled on the new name.
+	const early = scanOnceOpen(
+		client,
+		() => false,
+		() => {},
+	);
 	expect(await client.pendingMutations()).toBe(0);
 	expect(client.idbName).toBe(`${name}~1`);
 	const left = {
 		found: [name],
 		incomplete: false,
-		damaged: { names: [name], unreadable: false },
+		damaged: { names: [name], unreadable: [] },
 	};
 	expect(await early).toEqual(left);
 	await add(client);
@@ -194,7 +222,7 @@ it("sets a corrupt database aside untouched and goes on in a fresh one", async (
 	const next = openClient(userID);
 	expect(await next.pendingMutations()).toBe(1);
 	expect(next.idbName).toBe(`${name}~1`);
-	expect(await scan({ idbName: name })).toEqual(left);
+	expect(await scan(next)).toEqual(left);
 	expect(await contents(name)).toEqual(before);
 	expect(reload).toHaveBeenCalledOnce();
 	await next.close();
@@ -246,7 +274,7 @@ it.each<[string, Damage, Damage | undefined, boolean, boolean]>([
 	expect(await scan(client)).toEqual({
 		found: found ? [name] : [],
 		incomplete: false,
-		damaged: { names: [name], unreadable },
+		damaged: { names: [name], unreadable: unreadable ? [name] : [] },
 	});
 	expect(await contents(name)).toEqual(before);
 	await client.close();
@@ -307,6 +335,13 @@ it("finds the corruption again when marking the database failed", async () => {
 	const onStorageFailure = vi.fn();
 	const memory = openClient(userID, { onStorageFailure });
 	// It works in memory and does not reload into the same corruption.
+	expect(
+		await scanOnceOpen(
+			memory,
+			() => onStorageFailure.mock.calls.length > 0,
+			() => {},
+		),
+	).toEqual({ found: [name], incomplete: false, unopened: name });
 	expect(await memory.pendingMutations()).toBe(0);
 	await settle();
 	expect(onStorageFailure).toHaveBeenCalledOnce();
@@ -319,6 +354,88 @@ it("finds the corruption again when marking the database failed", async () => {
 	const client = openClient(userID);
 	expect(await client.pendingMutations()).toBe(0);
 	expect(await scan(client)).toMatchObject({ found: [name] });
+	expect(await contents(name)).toEqual(before);
+	await client.close();
+});
+
+it("reports the edits in a healthy database that would not open", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	const open = IDBFactory.prototype.open;
+	const failing = vi
+		.spyOn(IDBFactory.prototype, "open")
+		.mockImplementation(function (this: IDBFactory, ...args) {
+			if (args[0] !== name) return open.apply(this, args);
+			const request = {} as IDBOpenDBRequest & { error: unknown };
+			setTimeout(() => {
+				request.error = new DOMException("failed", "UnknownError");
+				request.onerror?.(new Event("error"));
+			});
+			return request;
+		});
+	const onStorageFailure = vi.fn();
+	const memory = openClient(userID, { onStorageFailure });
+	await memory.pendingMutations();
+	failing.mockRestore();
+	expect(
+		await scanOnceOpen(
+			memory,
+			() => onStorageFailure.mock.calls.length > 0,
+			() => {},
+		),
+	).toEqual({ found: [name], incomplete: false, unopened: name });
+	await memory.close();
+	// As the notice says: the next start has them.
+	const client = openClient(userID);
+	expect(await client.pendingMutations()).toBe(1);
+	expect(
+		await scanOnceOpen(
+			client,
+			() => false,
+			() => {},
+		),
+	).toEqual(nothing);
+	await client.close();
+});
+
+it("goes on in memory when the app cannot reload", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await corruptClients(name);
+	vi.stubGlobal("sessionStorage", {
+		getItem: () => null,
+		removeItem: () => {},
+		setItem: () => {
+			throw new DOMException("denied", "SecurityError");
+		},
+	});
+	const onStorageFailure = vi.fn();
+	const memory = openClient(userID, { onStorageFailure });
+	expect(await memory.pendingMutations()).toBe(0);
+	await settle();
+	expect(onStorageFailure).toHaveBeenCalledOnce();
+	expect(await scan(memory, { inMemory: true })).toMatchObject({
+		damaged: { names: [name] },
+	});
+	await memory.close();
+}, 5_000);
+
+it("sets a database aside that lost its list of edits, and never collects it", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await onChunks(name, async (store) => done(store.delete("h/client-groups")));
+	await collect();
+	expect(await listed()).toContain(name);
+	const before = await contents(name);
+	await startAndReload(userID);
+	const client = openClient(userID);
+	await client.pendingMutations();
+	expect(client.idbName).toBe(`${name}~1`);
+	expect(await scan(client)).toEqual({
+		found: [],
+		incomplete: false,
+		damaged: { names: [name], unreadable: [name] },
+	});
 	expect(await contents(name)).toEqual(before);
 	await client.close();
 });
@@ -349,13 +466,70 @@ it("replaces a corrupt replacement, then stops and runs in memory", async () => 
 	await memory.close();
 
 	// An hour later it tries again.
+	const registered = await onChunks("replicache-dbs-v0", (store) =>
+		done(store.get("dbs")),
+	);
 	const now = Date.now();
 	vi.spyOn(Date, "now").mockImplementation(() => now + DAY / 23);
+	const later = openClient(userID);
+	await later.pendingMutations();
+	expect(later.idbName).toBe(`${name}~3`);
+	await later.close();
+	vi.restoreAllMocks();
+	await done(indexedDB.deleteDatabase(`${name}~3`));
+	await onChunks("replicache-dbs-v0", (store) =>
+		done(store.put(registered, "dbs")),
+	);
+
+	// Or right after the copies were deleted. They no longer count at all.
+	for (const copy of names) await discardDamagedCopy(copy, true);
+	const left = await listed();
+	expect(names.filter((copy) => left.includes(copy))).toEqual([]);
 	const client = openClient(userID);
 	expect(await client.pendingMutations()).toBe(0);
+	// Names of deleted copies are not used again.
 	expect(client.idbName).toBe(`${name}~3`);
+	expect(await scan(client, { maxCandidates: 1 })).toEqual(nothing);
+	expect(await listed()).toContain(client.idbName);
 	await client.close();
 }, 20_000);
+
+it.each([
+	["no tab has it open", DAY, { alone: true }],
+	["two days have passed", 2 * DAY, {}],
+])("empties a copy another tab has open, and deletes it once %s", async (_, age, options) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID, 0);
+	const tab = openReplicache(/^rep:(.*):7:/.exec(name)?.[1] as string, name);
+	tab.onUpdateNeeded = vi.fn();
+	tab.onClientStateNotFound = vi.fn();
+	// The app counts its edits at the start too, which loads the newest state.
+	await tab.experimentalPendingMutations();
+	await corruptClients(name);
+	await startAndReload(userID);
+	const client = openClient(userID);
+	await client.pendingMutations();
+
+	await discardDamagedCopy(name, false);
+	expect(await contents(name)).toEqual([[], []]);
+	// It counts no more, although the tab keeps it from being deleted.
+	expect(await scan(client, { maxCandidates: 1 })).toEqual(nothing);
+	expect(await listed()).toContain(name);
+	await tab.persist();
+	expect(tab.onClientStateNotFound).toHaveBeenCalled();
+	await tab.close();
+
+	const now = Date.now();
+	const clock = vi.spyOn(Date, "now").mockImplementation(() => now + DAY);
+	await scan(client);
+	expect(await listed()).toContain(name);
+	clock.mockImplementation(() => now + age);
+	await scan(client, options);
+	expect(await listed()).not.toContain(name);
+	// Deleting it in two tabs at once is no failure.
+	await discardDamagedCopy(name, true);
+	await client.close();
+});
 
 it("keeps a corrupt database without unsent edits only while a tab may use it", async () => {
 	const userID = randomUUID();
@@ -371,7 +545,7 @@ it("keeps a corrupt database without unsent edits only while a tab may use it", 
 	const now = Date.now();
 	vi.spyOn(Date, "now").mockImplementation(() => now + 3 * DAY);
 	expect(await scan(client)).toEqual(nothing);
-	expect(await contents(name)).toEqual([[], []]);
+	expect(await listed()).not.toContain(name);
 	vi.restoreAllMocks();
 	await client.close();
 	// Its name stays taken: the fresh database is still the one in use.
@@ -380,6 +554,26 @@ it("keeps a corrupt database without unsent edits only while a tab may use it", 
 	expect(next.idbName).toBe(`${name}~1`);
 	expect(await scan(next)).toEqual(nothing);
 	await next.close();
+});
+
+it("keeps one for two days when it cannot tell whether a tab uses it", async () => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID);
+	await confirmEdits(name);
+	await corruptClients(name);
+	await startAndReload(userID);
+	await onChunks(name, async (store) => done(store.delete("h/clients")));
+	const client = openClient(userID);
+	await client.pendingMutations();
+	const now = Date.now();
+	vi.spyOn(Date, "now").mockImplementation(() => now + DAY);
+	expect(await scan(client)).toEqual(nothing);
+	expect((await contents(name))[0]).not.toEqual([]);
+	vi.spyOn(Date, "now").mockImplementation(() => now + 3 * DAY);
+	await scan(client);
+	expect(await listed()).not.toContain(name);
+	vi.restoreAllMocks();
+	await client.close();
 });
 
 it("never empties one with unsent or unreadable edits by itself, only on request", async () => {
@@ -396,8 +590,8 @@ it("never empties one with unsent or unreadable edits by itself, only on request
 	expect(await contents(name)).toEqual(before);
 	vi.restoreAllMocks();
 
-	await discardDamagedEdits([name]);
-	expect(await contents(name)).toEqual([[], []]);
+	await discardDamagedCopy(name, true);
+	expect(await listed()).not.toContain(name);
 	expect(await scan(client)).toEqual(nothing);
 	await client.close();
 });
@@ -425,21 +619,8 @@ it("does not let Zero's collector stumble over a damaged copy", async () => {
 		done(store.delete((await groupsOf(store)).key)),
 	);
 	const idle = await closeWithUnsentEdits(randomUUID(), 0);
-	const create = (store: string) => new IDBStore(store);
-	const drop = async (store: string) => {
-		await done(indexedDB.deleteDatabase(store));
-	};
-	const registry = new IDBDatabasesStore(create);
-	await collectIDBDatabases(
-		registry,
-		Date.now() + 365 * DAY,
-		2 * DAY,
-		{ create, drop },
-		false,
-		async () => {},
-	);
-	await registry.close();
-	const names = (await indexedDB.databases()).map((db) => db.name);
+	await collect();
+	const names = await listed();
 	expect(names).toContain(name);
 	expect(names).not.toContain(idle);
 });
@@ -474,4 +655,40 @@ it("waits for the server before leaving a database that turned corrupt", async (
 	await rep.close();
 	// Confirmed edits are not reported as left behind.
 	expect(await scan({ idbName: name })).toEqual(nothing);
+});
+
+it.each([
+	"nothing else",
+	"its newest edit",
+])("records what the server confirmed to another tab on a marked copy that lost %s", async (lost) => {
+	const userID = randomUUID();
+	const name = await closeWithUnsentEdits(userID, 0);
+	const tab = openReplicache(/^rep:(.*):7:/.exec(name)?.[1] as string, name);
+	tab.onUpdateNeeded = vi.fn();
+	tab.onClientStateNotFound = vi.fn();
+	await tab.mutate.write();
+	await tab.persist();
+	await corruptClients(name);
+	await startAndReload(userID);
+	if (lost !== "nothing else") {
+		const group = await tab.clientGroupID;
+		await onChunks(name, async (store) => {
+			const { groups } = await groupsOf(store);
+			await done(store.delete(`c/${groups[group].headHash}/d`));
+		});
+	}
+	const client = openClient(userID);
+	await client.pendingMutations();
+	expect(await scan(client)).toMatchObject({ found: [name] });
+	await tab.poke({
+		baseCookie: null,
+		pullResponse: {
+			cookie: 1,
+			lastMutationIDChanges: { [tab.clientID]: 1 },
+			patch: [],
+		},
+	} as never);
+	await tab.close();
+	expect(await scan(client)).toEqual(nothing);
+	await client.close();
 });

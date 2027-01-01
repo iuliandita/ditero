@@ -3,24 +3,23 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
 import { m } from "../../../paraglide/messages.js";
+import type { EarlierEditsScan } from "../../lib/earlier-edits.ts";
 
 // Shown again on every start while the earlier database still holds edits, or
 // while the check for them could not finish.
 export function EarlierEditsNotice({
-	found,
-	incomplete,
-	unreadable = false,
+	scan: { found, incomplete, unopened, damaged },
 	onDiscardDamaged,
 	onDismiss,
 }: {
-	found: boolean;
-	incomplete: boolean;
-	// Some edits in a damaged copy cannot be read.
-	unreadable?: boolean;
+	scan: EarlierEditsScan;
 	// Set when a damaged copy can be deleted.
 	onDiscardDamaged?: () => Promise<void>;
 	onDismiss: () => void;
 }) {
+	const earlier = found.some(
+		(name) => name !== unopened && !damaged?.names.includes(name),
+	);
 	const confirm = useConfirm();
 	const [discarding, setDiscarding] = useState(false);
 	const [failed, setFailed] = useState(false);
@@ -58,13 +57,18 @@ export function EarlierEditsNotice({
 			/>
 			<div className="flex flex-col gap-2">
 				<p className="font-medium">
-					{found
+					{found.length > 0
 						? m.sync_earlier_edits_title()
 						: m.sync_earlier_edits_incomplete_title()}
 				</p>
-				{found && (
+				{earlier && (
 					<p className="text-muted-foreground">
 						{m.sync_earlier_edits_detail()}
+					</p>
+				)}
+				{unopened && (
+					<p className="text-muted-foreground">
+						{m.sync_unopened_edits_detail()}
 					</p>
 				)}
 				{incomplete && (
@@ -72,9 +76,11 @@ export function EarlierEditsNotice({
 						{m.sync_earlier_edits_incomplete_detail()}
 					</p>
 				)}
-				{unreadable && (
+				{damaged && (
 					<p className="text-muted-foreground">
-						{m.sync_damaged_edits_detail()}
+						{damaged.unreadable.length > 0
+							? m.sync_damaged_edits_detail()
+							: m.sync_damaged_edits_readable_detail()}
 					</p>
 				)}
 				{failed && <p className="text-destructive">{m.mutation_failed()}</p>}

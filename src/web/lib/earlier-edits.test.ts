@@ -7,6 +7,7 @@ import {
 	type EarlierEditsScan,
 	findEarlierUnsyncedEdits,
 	scanEarlierUnsyncedEdits,
+	withoutCopies,
 } from "./earlier-edits.ts";
 
 // Zero 1.9 stamped its databases 51.<schema hash>; 1.11 uses 52.<hash>.
@@ -262,7 +263,10 @@ it("finds edits while another tab replaces the client groups", async () => {
 	expect(replaced).toBe(true);
 });
 
-it("does not take a missing list of edits for an empty one", async () => {
+it.each([
+	"h/client-groups",
+	"its chunk",
+])("does not take a missing list of edits for an empty one: %s", async (lost) => {
 	const name = `zero-${randomUUID()}-key`;
 	const earlier = await earlierClient(name, 1);
 	const db = await openAt(earlier);
@@ -270,11 +274,44 @@ it("does not take a missing list of edits for an empty one", async () => {
 	await new Promise<void>((resolve) => {
 		const head = store.get("h/client-groups");
 		head.onsuccess = () => {
-			store.delete(`c/${head.result}/d`).onsuccess = () => resolve();
+			const key = lost.startsWith("h/") ? lost : `c/${head.result}/d`;
+			store.delete(key).onsuccess = () => resolve();
 		};
 	});
 	db.close();
-	expect(
-		await scanEarlierUnsyncedEdits(makeIDBName(name, "52.current"), () => {}),
-	).toEqual({ found: [], incomplete: true });
+	const scan = () =>
+		scanEarlierUnsyncedEdits(makeIDBName(name, "52.current"), () => {});
+	expect(await scan()).toEqual({ found: [], incomplete: true });
+
+	// Signing out clears a database like this.
+	const cleared = await openAt(earlier);
+	await new Promise<void>((resolve) => {
+		const tx = cleared.transaction("chunks", "readwrite");
+		tx.objectStore("chunks").clear();
+		tx.oncomplete = () => resolve();
+	});
+	cleared.close();
+	expect(await scan()).toEqual({ found: [], incomplete: false });
+});
+
+it("drops only the deleted copies, also from results that come later", () => {
+	const first = {
+		found: ["a", "old"],
+		incomplete: false,
+		damaged: { names: ["a"], unreadable: ["a"] },
+	};
+	const later = {
+		found: ["a", "old", "b"],
+		incomplete: false,
+		damaged: { names: ["a", "b"], unreadable: ["a"] },
+	};
+	expect(withoutCopies(first, ["a"])).toEqual({
+		found: ["old"],
+		incomplete: false,
+	});
+	expect(withoutCopies(later, ["a"])).toEqual({
+		found: ["old", "b"],
+		incomplete: false,
+		damaged: { names: ["b"], unreadable: [] },
+	});
 });
