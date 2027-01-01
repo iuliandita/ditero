@@ -1,5 +1,6 @@
 import type { PublicConfig } from "../../server/public-config.ts";
 import { fetchWithConnectionCheck } from "./connection-required.ts";
+import type { AttachmentRuntime } from "./e2e/runtime.ts";
 import { fetchPublicConfig } from "./public-config.ts";
 import {
 	browserRefusedEdits,
@@ -27,6 +28,7 @@ export type NativeZeroRuntime = ZeroRuntimeOperations & {
 	kind: "native";
 	getAuth(userID?: string): Promise<string>;
 	storageScope: string;
+	pickLocalFile?: AttachmentRuntime["pickFile"];
 };
 
 export type ZeroRuntime = BrowserZeroRuntime | NativeZeroRuntime;

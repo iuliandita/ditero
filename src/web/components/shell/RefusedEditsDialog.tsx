@@ -1,4 +1,3 @@
-import { Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -9,42 +8,16 @@ import {
 	DialogTitle,
 } from "@/components/ui/dialog";
 import type {
-	KeptMutator,
 	RefusalReason,
 	RefusedEdit,
-	TextField,
 } from "../../../domain/refused-edit.ts";
 import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
 import { useRefusedEdits } from "../../hooks/useSyncStatus.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { contentLimitMessage } from "../../lib/mutator-messages.ts";
+import { EditTextField, editTextLabel } from "./EditTextField.tsx";
 
-const EDIT_LABELS: Record<KeptMutator, () => string> = {
-	"task.create": m.refused_edit_task_create,
-	"task.update": m.refused_edit_task_update,
-	"comment.add": m.refused_edit_comment_add,
-	"comment.edit": m.refused_edit_comment_edit,
-	"list.create": m.refused_edit_list_create,
-	"list.update": m.refused_edit_list_update,
-	"folder.create": m.refused_edit_folder_create,
-	"folder.update": m.refused_edit_folder_update,
-	"label.create": m.refused_edit_label_create,
-	"label.update": m.refused_edit_label_update,
-	"view.create": m.refused_edit_view_create,
-	"view.update": m.refused_edit_view_update,
-	"template.save": m.refused_edit_template_save,
-};
-const FIELD_LABELS: Record<TextField, () => string> = {
-	title: m.field_title,
-	notes: m.task_field_notes,
-	quantity: m.tui_quantity,
-	unit: m.shopping_unit_placeholder,
-	category: m.refused_field_category,
-	body: m.refused_field_body,
-	name: m.field_name,
-	content: m.refused_field_content,
-};
 const REASONS: Record<Exclude<RefusalReason, "content_limit">, () => string> = {
 	denied: m.refused_reason_denied,
 	not_found: m.refused_reason_not_found,
@@ -52,15 +25,6 @@ const REASONS: Record<Exclude<RefusalReason, "content_limit">, () => string> = {
 	unsupported: m.refused_reason_unsupported,
 	other: m.refused_reason_other,
 };
-
-// The name of a stored edit or field can come from another version.
-function label(
-	labels: Record<string, () => string>,
-	name: string,
-	fallback: () => string,
-): string {
-	return Object.hasOwn(labels, name) ? labels[name]() : fallback();
-}
 
 function reasonText({ reason, limit }: RefusedEdit): string {
 	if (reason !== "content_limit") return REASONS[reason]();
@@ -170,7 +134,7 @@ function RefusedEditRow({
 	const [copied, setCopied] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const name = label(EDIT_LABELS, edit.mutator, m.refused_edit_unknown);
+	const name = editTextLabel(edit.mutator, m.refused_edit_unknown);
 
 	async function copy(field: string, text: string) {
 		setError(null);
@@ -233,40 +197,16 @@ function RefusedEditRow({
 					{m.refused_edits_text_dropped()}
 				</p>
 			)}
-			{edit.fields?.map(({ field, text }) => {
-				const fieldName = label(FIELD_LABELS, field, m.refused_field_unknown);
-				return (
-					<div key={field} className="rounded-md border p-2">
-						<div className="flex items-center justify-between gap-2">
-							<h4 className="text-xs text-muted-foreground">{fieldName}</h4>
-							<Button
-								variant="ghost"
-								size="sm"
-								className="min-h-11 md:min-h-8"
-								aria-label={m.refused_edits_copy_aria({ field: fieldName })}
-								onClick={() => void copy(field, text)}
-							>
-								{copied === field ? (
-									<Check aria-hidden className="size-4" />
-								) : (
-									<Copy aria-hidden className="size-4" />
-								)}
-								{copied === field ? m.channel_copied() : m.channel_copy()}
-							</Button>
-						</div>
-						<section
-							// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrolling region has to be reachable by keyboard.
-							tabIndex={0}
-							aria-label={fieldName}
-							data-testid="refused-edit-text"
-							dir="auto"
-							className="max-h-48 overflow-y-auto whitespace-pre-wrap text-start wrap-anywhere"
-						>
-							{text}
-						</section>
-					</div>
-				);
-			})}
+			{edit.fields?.map(({ field, text }) => (
+				<EditTextField
+					key={field}
+					field={field}
+					text={text}
+					copied={copied === field}
+					onCopy={() => void copy(field, text)}
+					testId="refused-edit-text"
+				/>
+			))}
 			{error && (
 				<p role="alert" className="text-destructive">
 					{error}

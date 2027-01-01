@@ -319,6 +319,10 @@ Dumps include the text of refused edits for up to 30 days, and a restore brings 
 rows that were dismissed after the backup. The hourly job removes those that have
 expired in the meantime.
 
+Refused dashboard, workspace and list-template edits can also keep names and
+template task text. They use the same storage limits and expiration as other
+refused edits. Existing rows remain readable.
+
 For an application rollback keep the migration in place. An earlier app ignores the
 table: it records no refused edits and does not remove expired rows. Account deletion in
 an earlier app leaves the rows of that account behind. The updated app removes them once
@@ -518,3 +522,28 @@ processes incoming changes. Updated clients automatically retry after the Zero
 cache reports a WebSocket send timeout. An older client can require reopening
 the page or app after that error. Upgrading or rolling back this retry behavior
 uses the same backup set and local sync data.
+
+Open **View unsynced edits** from the notice to read the edits that Ditero can
+recover for this account on this server. Compare them with what is on the
+server before entering anything again. The server may have applied an edit
+even if this device never received confirmation. You can copy individual
+fields, use **Refresh** to read the local data again, or download a versioned
+JSON file. Android and desktop open the system save dialog. The file contains
+plain text and can include private task names, notes and comments. Keep it
+private.
+
+The viewer leaves the local data untouched and sends no edits. It shows
+unsupported edits without their arguments and reports when the list is
+incomplete, for example if a commit is missing or there is too much data to
+check. The download is for reference while you re-enter missing edits by hand.
+The viewer requires no database migration or change to the server backup.
+
+If some local data cannot be read, the viewer still shows the edits it could
+check. When a database exceeds its recovery limit, it keeps the newest edits
+it can check in each group and lists them in their original order. A change
+without text still appears in the list. Its action name is in the JSON file.
+
+The groups with pending edits share each database's recovery limit evenly. An
+edit that exceeds its group's remaining budget can be skipped while smaller
+edits are recovered. The list and the JSON download contain up to 2,000 edits
+across all databases and report when recovery is incomplete.

@@ -6,7 +6,7 @@ import { EarlierEditsNotice } from "./EarlierEditsNotice.tsx";
 
 const TITLE = "Unsynced edits on this device";
 const UNCHECKED = "Could not check all earlier offline data";
-const EARLIER = "ask whoever runs your server";
+const EARLIER = "This version can&#x27;t send them, but it keeps them.";
 const UNREADABLE = "not all of them can be read";
 const READABLE = "make them again";
 const UNOPENED = "Restart the app so it can try again";
@@ -61,6 +61,11 @@ it.each<[string, Partial<EarlierEditsScan>, string[]]>([
 		<ConfirmProvider>
 			<EarlierEditsNotice
 				scan={{ found: [], incomplete: false, ...scan }}
+				recovery={{
+					load: async () => ({ edits: [], incomplete: false }),
+					canDownload: true,
+					isCurrent: () => true,
+				}}
 				onDiscardDamaged={scan.damaged && (async () => {})}
 				onDismiss={() => {}}
 			/>
@@ -70,4 +75,5 @@ it.each<[string, Partial<EarlierEditsScan>, string[]]>([
 		texts.filter((text) => shown.includes(text)),
 	);
 	expect(html.includes(DELETE)).toBe(scan.damaged !== undefined);
+	expect(html).toContain("View unsynced edits");
 });

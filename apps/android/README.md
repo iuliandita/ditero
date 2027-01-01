@@ -93,6 +93,10 @@ a write failure shows an error so you can choose a destination and retry.
 Connection failures distinguish an HTTPS requirement, an unknown server name,
 an untrusted certificate and an unreachable server. Certificate trust remains required.
 
+The unsynced edits notice offers a read-only list and a JSON download through
+the system document chooser. The file contains plain text. See
+[unsent offline edits](../../docs/runbooks/backup-restore.md#unsent-offline-edits-on-user-devices).
+
 ## Background reminders
 
 The Android host uses UnifiedPush connector 3.3.6. Install a compatible distributor

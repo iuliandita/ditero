@@ -1,18 +1,21 @@
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useConfirm } from "@/components/ui/confirm";
 import { m } from "../../../paraglide/messages.js";
 import type { EarlierEditsScan } from "../../lib/earlier-edits.ts";
+import { EarlierEditsDialog } from "./EarlierEditsDialog.tsx";
 
 // Shown again on every start while the earlier database still holds edits, or
 // while the check for them could not finish.
 export function EarlierEditsNotice({
 	scan: { found, incomplete, listDamaged, unopened, damaged },
+	recovery,
 	onDiscardDamaged,
 	onDismiss,
 }: {
 	scan: EarlierEditsScan;
+	recovery: ComponentProps<typeof EarlierEditsDialog>;
 	// Set when a damaged copy can be deleted.
 	onDiscardDamaged?: () => Promise<void>;
 	onDismiss: () => void;
@@ -89,6 +92,7 @@ export function EarlierEditsNotice({
 				)}
 				{failed && <p className="text-destructive">{m.mutation_failed()}</p>}
 				<div className="flex flex-wrap gap-2">
+					<EarlierEditsDialog {...recovery} />
 					<Button variant="outline" size="sm" onClick={onDismiss}>
 						{m.sync_rejected_dismiss()}
 					</Button>

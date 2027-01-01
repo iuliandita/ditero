@@ -259,10 +259,21 @@ export function createNativeRuntime(
 	if (!verified.has(context))
 		throw new Error("native context was not verified");
 	const notifyLater = () => setTimeout(hooks.onSessionEnded, 0);
+	const attachments = createAttachmentRuntime(
+		() => assertCurrent(context),
+		context.scope,
+		"__TAURI_INTERNALS__" in globalThis,
+		undefined,
+		context.archiveExport,
+		context.archiveInput,
+		context.archiveMigration,
+		context.userId,
+	);
 
 	const zero: NativeZeroRuntime = {
 		kind: "native",
 		storageScope: context.scope,
+		pickLocalFile: attachments.pickFile,
 		async bootstrap() {
 			assertCurrent(context);
 			try {
@@ -338,16 +349,7 @@ export function createNativeRuntime(
 
 	const e2e: E2eRuntime = {
 		fetcher: createFetcher(context),
-		attachments: createAttachmentRuntime(
-			() => assertCurrent(context),
-			context.scope,
-			"__TAURI_INTERNALS__" in globalThis,
-			undefined,
-			context.archiveExport,
-			context.archiveInput,
-			context.archiveMigration,
-			context.userId,
-		),
+		attachments,
 		// Confirmed replies prove durable cleanup. A snapshot can only prove absent
 		// authority; that outcome leaves the account UI with an explicit failure notice.
 		async signOut() {
