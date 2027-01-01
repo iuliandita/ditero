@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { join } from "node:path";
+import { promisify } from "node:util";
 import { describe, expect, it, test } from "vitest";
 import { parseTrustedProxyCIDRs } from "../server/client-ip.ts";
 import {
@@ -166,6 +169,23 @@ describe("outbound connection pinning", () => {
 			),
 		).rejects.toBeInstanceOf(OutboundPolicyError);
 	});
+});
+
+describe("outbound limits under Bun", () => {
+	it("refuses oversized and late responses without an uncaught error", async () => {
+		const { stdout } = await promisify(execFile)("bun", [
+			"run",
+			join(import.meta.dirname, "safe-http.bun-client.ts"),
+		]);
+		const oversized = "Outbound response exceeds the configured size limit";
+		expect(JSON.parse(stdout)).toEqual({
+			within: "200 5000",
+			oneChunk: oversized,
+			manyChunks: oversized,
+			headers: "Outbound request timed out waiting for response headers",
+			uncaught: [],
+		});
+	}, 20_000);
 });
 
 describe("outbound HTTP target validation", () => {

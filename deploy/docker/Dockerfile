@@ -3,7 +3,7 @@
 # with the Elysia API from a single Bun runtime. Build context is the repo root
 # (build with `context: .`); this file lives at deploy/docker/Dockerfile.
 
-ARG RUNTIME_IMAGE=oven/bun:1.3.14-alpine@sha256:5acc90a93e91ff07bf72aa90a7c9f0fa189765aec90b47bdbf2152d2196383c0
+ARG RUNTIME_IMAGE=oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b
 ARG RUNTIME_VARIANT=alpine
 
 # --- build stage: install deps + build the web bundle -----------------------
@@ -109,8 +109,8 @@ ENV DITERO_GIT_SHA=${DITERO_GIT_SHA}
 FROM ${RUNTIME_IMAGE} AS runtime-alpine
 # Bump these pins when Alpine rolls a revision; missing versions fail the build.
 RUN apk add --no-cache 'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'zlib=1.4-r0' \
-		'musl=1.2.5-r14' 'musl-utils=1.2.5-r14' \
-		'busybox=1.37.0-r24' 'busybox-binsh=1.37.0-r24' 'ssl_client=1.37.0-r24'
+		'musl=1.2.6-r5' 'musl-utils=1.2.6-r5' \
+		'busybox=1.37.0-r35' 'busybox-binsh=1.37.0-r35' 'ssl_client=1.37.0-r35'
 RUN mkdir -p /data/attachments && chown bun:bun /data/attachments
 
 # Debian fallback: distroless is the only Debian base whose packages scan clean

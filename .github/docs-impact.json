@@ -7,17 +7,16 @@
 			"note": "Habit cards show localized save errors. Habit logs older than 30 days by the server's UTC calendar earn no Karma. Undoing a scored occurrence reverses the original recipient's points when known. Reopening a task removes its award from the recipient's Karma points and completion goals once the server confirms the change. This also applies to the completion snackbar's Undo. The sync indicator counts refused edits and opens a list where their author can read, copy and dismiss the text. It says so when that list cannot be loaded. A damaged list of local databases has its own message, which says how to repair it. The unsynced-edits notice opens a read-only list with copy, refresh and a private plaintext JSON download. The list keeps verified edits when local recovery is incomplete. Pending groups share each database's recovery limits. The list and the JSON download contain up to 2,000 edits."
 		},
 		"release": {
-			"sourceDigest": "00657b4b3aab1670d4bcc276e44aee63e7faddf6d791cd7de667602a49930135",
-			"docs": ["RELEASING.md"],
-			"note": "Document environment secrets, the Compose release default and the version synchronization command. Prepare beta.5 with Android code 17 and retain prerelease publication limits."
+			"sourceDigest": "c7065453b4999410a94d95efdd7ab3aa618f198b3be144824fb807227b3c590d",
+			"noImpact": "Release builds use Bun 1.4.5 as the runtime image and build tool. Release steps, published variants and the minimum Bun for the terminal clients are unchanged."
 		},
 		"configuration": {
-			"sourceDigest": "9633bcf15415f2b5ce40938dc6805971864e6827a8798e1d8a1a242b8265bab2",
-			"noImpact": "Two pinned packages inside the Zero image move to current versions (gaxios 7.3.1, tinypool 2.2.0) and the image check expects them. No setting, default or port changes."
+			"sourceDigest": "215093dc02068c8df25d5c9a550b244bf51cd44830c290636be2dc7e235fee1c",
+			"noImpact": "The app, relay and all-in-one images run Bun 1.4.5 on Alpine 3.24. No setting, default or port changes."
 		},
 		"deployment": {
-			"sourceDigest": "e3193552dda13097536eafb02021a319df3b64dbf3a65a4c1ccef3daa0f392e7",
-			"noImpact": "The Zero image carries newer pinned copies of two packages. Images, services, roles, volumes and upgrade steps stay as documented."
+			"sourceDigest": "de614e47aeaf0a8fe3afbb0c40f4710e452779970a18ea63280c4df6e5f7f488",
+			"noImpact": "The images carry a newer Bun and newer pinned Alpine packages. Services, roles, volumes and upgrade steps stay as documented."
 		},
 		"native": {
 			"sourceDigest": "9eff1a46ba2960807398c6559c49d99fa70304be3c17481bc63c68a81c5f2146",
