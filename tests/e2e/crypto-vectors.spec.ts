@@ -38,6 +38,21 @@ const vector = JSON.parse(
 	),
 ) as Rfc9180Vector;
 
+// The same file text.test.ts reads, computed by a separate implementation.
+const sealedText = JSON.parse(
+	readFileSync(
+		fileURLToPath(
+			new URL("../../src/domain/e2e/vectors/sealed-text.json", import.meta.url),
+		),
+		"utf8",
+	),
+) as {
+	workspaceKey: string;
+	workspaceId: string;
+	rowId: string;
+	cases: { field: string; keyVersion: number; text: string; sealed: string }[];
+};
+
 // Pinned by src/domain/e2e/kdf.test.ts. Argon2id v1 over a 0x42 salt: pins the
 // parameters as applied, the domain-separation string and the encoding at once.
 const KDF_KAT =
@@ -287,6 +302,42 @@ test("envelope: a wrap round-trips and a mismatched AAD is refused", async ({
 	expect(result.wrongKey).toBe("cannot-open");
 	// A broken record must never read as a key failure.
 	expect(result.shortNonce).toBe("malformed");
+});
+
+test("sealed text: the vectors open and new text round-trips", async ({
+	page,
+}) => {
+	const opened = await page.evaluate(async (v) => {
+		const harness = window.__diteroCrypto;
+		if (!harness) throw new Error("crypto harness missing");
+		const { text } = harness;
+		const wdk = Uint8Array.from(v.workspaceKey.match(/../g) ?? [], (b) =>
+			Number.parseInt(b, 16),
+		);
+		return Promise.all(
+			v.cases.map(async (entry) => {
+				const key = await text.deriveTextKey(
+					wdk,
+					v.workspaceId,
+					entry.keyVersion,
+				);
+				const field = entry.field as Parameters<typeof text.openText>[2];
+				const resealed = await text.sealText(entry.text, key, field, v.rowId);
+				return {
+					vector: await text.openText(entry.sealed, key, field, v.rowId),
+					roundTrip: await text.openText(resealed, key, field, v.rowId),
+					fresh: resealed !== entry.sealed,
+				};
+			}),
+		);
+	}, sealedText);
+	expect(opened).toEqual(
+		sealedText.cases.map(({ text }) => ({
+			vector: text,
+			roundTrip: text,
+			fresh: true,
+		})),
+	);
 });
 
 test("stream: a multi-segment payload round-trips and a cut stream is refused", async ({
