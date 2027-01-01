@@ -28,7 +28,7 @@ native-tls = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tauri-plugin-single-instance = { version = "=2.5.5", default-features = false }
-zbus = "=5.19.2"
+zbus = "=5.19.3"
 zbus-secret-service-keyring-store = { version = "=1.0.1", features = ["crypto-rust"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "=1.0.3", features = ["keychain"] }
