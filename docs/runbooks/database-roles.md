@@ -144,10 +144,42 @@ the Google callback stays `/api/auth/callback/google`. Reload web clients after
 an app rollback too, so their TOTP caller matches the server's response format.
 Retain browser storage until queued edits sync, and verify sign-in again.
 
+## Zero 1.11.6 security upgrade
+
+Upgrade the app and Zero images for security reasons. Zero 1.11.6 fixes
+[published security issues](https://github.com/rocicorp/mono/security/advisories).
+The Ditero Zero image also backports the
+[WebSocket handoff fix](https://github.com/rocicorp/mono/security/advisories/GHSA-hm3m-qmpp-vg84).
+A stock 1.11.6 image lacks that fix.
+
+For an upgrade from 1.11.1, stop Zero and the app and take a coordinated
+[backup](backup-restore.md#zero-1116-security-upgrade). Keep the same app ID,
+shard, publication, slot and replica volume. Run migrations as the migration
+owner, start the app, then start Zero. Check that existing data loads and a
+new edit reaches PostgreSQL and a second client. The previous app already
+returns the authenticated user ID for queries and mutations, including
+application errors. Both packaged Zero entry points now enforce this with
+`ZERO_AUTH_REQUIRE_SERVER_USER_ID=true`.
+
+Keep the change streamer internal. Publish only Zero's client port (4848 by
+default). The single-node server generates its change-streamer secret in
+memory at each start. It needs no writable secret file or operator setting.
+Zero also records a separate secret in the shard's `publishedSchema` table
+to verify schema events. Leave that table intact. Zero reinstalls event
+triggers where PostgreSQL permits it. The restricted replication role cannot
+create them and needs no new grants. With that role, stop Zero before changing
+published columns. On restart the entrypoint checks the replica and requests a
+resync when the columns changed. Verify the new columns reached the replica.
+
+For emergency rollback to 1.11.1, stop both services, back up current data and
+restore the previous image pair with the same volumes and settings. Verify a
+fresh write in both directions. This reopens the security issues. Keep access
+restricted until you upgrade again. The all-in-one bundle requires the
+coordinated pre-upgrade backup for rollback.
+
 ## Zero 1.11 upgrade and rollback
 
-Zero is pinned to 1.11.1 across the client and cache runtime. Upstream publishes
-this patch under its staging npm dist-tag; the latest dist-tag is 1.11.0.
+The following procedure covers the earlier move from Zero 1.9 to 1.11.1.
 Read the [1.11 release notes](https://zero.rocicorp.dev/docs/release-notes/1.11)
 and [1.10 notes](https://zero.rocicorp.dev/docs/release-notes/1.10) before upgrading
 from 1.9.
@@ -295,7 +327,7 @@ select format('grant select (%s) on %I.%I to ditero_zero',
 Create the shard and grants in the next section before the first Zero start, and
 set `DITERO_ZERO_DATABASE_URL` to this login's percent-encoded DSN.
 
-Why Zero 1.11.1 needs each privilege:
+Why Zero 1.11.6 needs each privilege:
 
 - `REPLICATION` creates and reads the logical replication slot.
 - `BYPASSRLS` keeps the initial copy complete. Five synced tables have row
@@ -593,7 +625,7 @@ Clients retry temporary API and database failures and replay queued edits when t
 stack recovers. Invalid or revoked sessions still require sign-in; permission and
 protocol errors are not treated as successful writes.
 
-The bundled Zero 1.11.1 package patch keeps temporary PushFailed and
+The bundled Zero 1.11.6 package patch keeps temporary PushFailed and
 TransformFailed transport errors, database transaction failures and recognized
 cache database-connectivity errors on Zero's reconnect loop. It preserves
 authentication refusals and malformed-request failures. Persistent database faults

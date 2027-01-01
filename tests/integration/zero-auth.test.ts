@@ -300,6 +300,19 @@ async function nativeClaims(f: Fixture) {
 	return nativeZeroPayload(session);
 }
 
+test("a query rejected by the app still confirms the authenticated user", async () => {
+	const f = await fixture();
+	const response = await zeroRequest("query", await browserToken(f), [
+		"transform",
+		[{ id: randomUUID(), name: "unknown.query", args: [{}] }],
+	]);
+	expect(await response.json()).toMatchObject({
+		kind: "QueryResponse",
+		userID: f.userId,
+		queries: [{ error: "app" }],
+	});
+});
+
 test("an older client's oversized mutation advances the queue and leaves legacy fields editable independently", async () => {
 	const f = await fixture();
 	const token = await browserToken(f);
@@ -337,6 +350,7 @@ test("an older client's oversized mutation advances the queue and leaves legacy 
 	};
 	expect(push).toMatchObject({
 		kind: "MutateResponse",
+		userID: f.userId,
 		mutations: [
 			{ id: { clientID, id: 1 }, result: { error: "app" } },
 			{ id: { clientID, id: 2 }, result: {} },
@@ -397,12 +411,19 @@ test.each([
 		kind: string;
 		queries: { ast?: unknown; error?: unknown }[];
 	};
-	expect(transformed.kind).toBe("QueryResponse");
+	expect(transformed).toMatchObject({
+		kind: "QueryResponse",
+		userID: f.userId,
+	});
 	expect(transformed.queries).toHaveLength(1);
 	expect(transformed.queries[0]).toHaveProperty("ast");
 	expect(transformed.queries[0]).not.toHaveProperty("error");
 	const mutation = await request("mutate", token, f);
 	expect(mutation.status).toBe(200);
+	expect(await mutation.json()).toMatchObject({
+		kind: "MutateResponse",
+		userID: f.userId,
+	});
 	expect(
 		(await admin.query("select title from task where id=$1", [f.taskId])).rows,
 	).toEqual([{ title: "Authorized mutation" }]);

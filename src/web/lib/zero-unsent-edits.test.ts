@@ -523,8 +523,8 @@ it.each([
 it("ships the same push fix in the server image", async () => {
 	const read = (path: string) =>
 		readFileSync(new URL(`../../../${path}`, import.meta.url), "utf8");
-	expect(read("patches/@rocicorp%252Fzero@1.11.1.patch")).toContain(
-		read("deploy/docker/zero-runtime/patches/@rocicorp__zero@1.11.1.patch"),
+	expect(read("patches/@rocicorp%252Fzero@1.11.6.patch")).toContain(
+		read("deploy/docker/zero-runtime/patches/@rocicorp__zero@1.11.6.patch"),
 	);
 });
 

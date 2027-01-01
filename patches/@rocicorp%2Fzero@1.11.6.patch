@@ -1,5 +1,5 @@
 diff --git a/out/replicache/src/btree/read.js b/out/replicache/src/btree/read.js
-index b973b7ea753d79e7b1f03a0812b86b93ef3e9f05..96aa41a87de5ba1d07fc50f9ae8d9793a03540fc 100644
+index b973b7e..96aa41a 100644
 --- a/out/replicache/src/btree/read.js
 +++ b/out/replicache/src/btree/read.js
 @@ -1,5 +1,7 @@
@@ -26,7 +26,7 @@ index b973b7ea753d79e7b1f03a0812b86b93ef3e9f05..96aa41a87de5ba1d07fc50f9ae8d9793
  		return impl;
  	}
 diff --git a/out/replicache/src/dag/store-impl.js b/out/replicache/src/dag/store-impl.js
-index 6e829c2325c4ec235bab2da6e2e407ed98d74f84..cc5ad63ad9a1383366f74c417d31c8bc71f1e39d 100644
+index 6e829c2..cc5ad63 100644
 --- a/out/replicache/src/dag/store-impl.js
 +++ b/out/replicache/src/dag/store-impl.js
 @@ -3,7 +3,7 @@ import { assertHash } from "../hash.js";
@@ -69,7 +69,7 @@ index 6e829c2325c4ec235bab2da6e2e407ed98d74f84..cc5ad63ad9a1383366f74c417d31c8bc
  	}
  	release() {
 diff --git a/out/replicache/src/dag/store.js b/out/replicache/src/dag/store.js
-index f1f104b0acaceb011ae87212595cd2930538d25d..0de245c3cb5103d588d2ad8bf0e3da2012ff76dd 100644
+index f1f104b..0de245c 100644
 --- a/out/replicache/src/dag/store.js
 +++ b/out/replicache/src/dag/store.js
 @@ -3,11 +3,23 @@ import { assert } from "../../../shared/src/asserts.js";
@@ -108,7 +108,7 @@ index f1f104b0acaceb011ae87212595cd2930538d25d..0de245c3cb5103d588d2ad8bf0e3da20
  //# sourceMappingURL=store.js.map
 \ No newline at end of file
 diff --git a/out/replicache/src/db/commit.js b/out/replicache/src/db/commit.js
-index e94a5468ac6beebf72b10ce08384463d95439a93..424167fe523a41a12a2b28187650d4f2ea30665a 100644
+index e94a546..424167f 100644
 --- a/out/replicache/src/db/commit.js
 +++ b/out/replicache/src/db/commit.js
 @@ -6,7 +6,7 @@ import "../config.js";
@@ -145,7 +145,7 @@ index e94a5468ac6beebf72b10ce08384463d95439a93..424167fe523a41a12a2b28187650d4f2
  async function commitFromHead(name, dagRead) {
  	return commitFromHash(await mustGetHeadHash(name, dagRead), dagRead);
 diff --git a/out/replicache/src/deleted-clients.js b/out/replicache/src/deleted-clients.js
-index 11bf29a499f4f43932d6b8449ea23b57bb612769..857806fad06ee7e004d832e2f87988bbfe9563d9 100644
+index 11bf29a..857806f 100644
 --- a/out/replicache/src/deleted-clients.js
 +++ b/out/replicache/src/deleted-clients.js
 @@ -2,6 +2,7 @@ import { stringCompare } from "../../shared/src/string-compare.js";
@@ -177,7 +177,7 @@ index 11bf29a499f4f43932d6b8449ea23b57bb612769..857806fad06ee7e004d832e2f87988bb
  	if (!res.ok) return [];
  	return res.value;
 diff --git a/out/replicache/src/kv/idb-store.d.ts b/out/replicache/src/kv/idb-store.d.ts
-index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d80afb9eb0 100644
+index e12e006..679ee75 100644
 --- a/out/replicache/src/kv/idb-store.d.ts
 +++ b/out/replicache/src/kv/idb-store.d.ts
 @@ -20,7 +20,7 @@ export declare class IDBNotFoundError extends Error {
@@ -190,7 +190,7 @@ index e12e006dee67765e5827882ab32f362d52894f18..679ee7568b3e0ad217dfb1a958b811d8
   * It is a `cannot-open` storage failure, or `full` when the browser says so
   * (WebKit's IndexedDB is SQLite underneath and reports `database or disk is
 diff --git a/out/replicache/src/kv/idb-store.js b/out/replicache/src/kv/idb-store.js
-index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..93bc0be3111fb93dee204bf0dbc97bf80b2534e6 100644
+index 4f577eb..93bc0be 100644
 --- a/out/replicache/src/kv/idb-store.js
 +++ b/out/replicache/src/kv/idb-store.js
 @@ -47,7 +47,7 @@ var IDBStore = class {
@@ -305,7 +305,7 @@ index 4f577ebf7b865c6fa1fce5b4e2d94e0f92d050f4..93bc0be3111fb93dee204bf0dbc97bf8
  * It is a `cannot-open` storage failure, or `full` when the browser says so
  * (WebKit's IndexedDB is SQLite underneath and reports `database or disk is
 diff --git a/out/replicache/src/kv/mem-fallback-store.js b/out/replicache/src/kv/mem-fallback-store.js
-index b7a8ffc259137d541bc4f1fe58383d1627113a99..cbe2676c05f280ef42fa949feb1e1cf9441c9d77 100644
+index b7a8ffc..cbe2676 100644
 --- a/out/replicache/src/kv/mem-fallback-store.js
 +++ b/out/replicache/src/kv/mem-fallback-store.js
 @@ -108,6 +108,13 @@ var MemFallbackStore = class {
@@ -348,7 +348,7 @@ index bae90e8..a10edb9 100644
  		await setClientGroups(clientGroups, tx);
  		return clientGroups;
 diff --git a/out/replicache/src/persist/client-groups.js b/out/replicache/src/persist/client-groups.js
-index 0b618a72e91de2bd5138868d20f3c845f923734c..60b2807824ff528f46834c261a7dad8f2a8c74a1 100644
+index 0b618a7..60b2807 100644
 --- a/out/replicache/src/persist/client-groups.js
 +++ b/out/replicache/src/persist/client-groups.js
 @@ -3,6 +3,7 @@ import { deepFreeze } from "../frozen-json.js";
@@ -505,7 +505,7 @@ index 45c683a..fc240d0 100644
  }
  //#endregion
 diff --git a/out/replicache/src/persist/idb-databases-store.js b/out/replicache/src/persist/idb-databases-store.js
-index 4d6256395352ccca7bb584ed1c33635028f9ede2..09b26b0d095cf3d59063e9e60c17fcd276940e26 100644
+index 4d62563..09b26b0 100644
 --- a/out/replicache/src/persist/idb-databases-store.js
 +++ b/out/replicache/src/persist/idb-databases-store.js
 @@ -1,14 +1,22 @@
@@ -625,7 +625,7 @@ index 4d6256395352ccca7bb584ed1c33635028f9ede2..09b26b0d095cf3d59063e9e60c17fcd2
  }
  //#endregion
 diff --git a/out/replicache/src/replicache-impl.d.ts b/out/replicache/src/replicache-impl.d.ts
-index bfbe5e52d0da45451eb44d1b8509653fb5dfd55c..20baa9b658a68f747611dbceced3b3ad5edc6bd3 100644
+index bfbe5e5..20baa9b 100644
 --- a/out/replicache/src/replicache-impl.d.ts
 +++ b/out/replicache/src/replicache-impl.d.ts
 @@ -262,7 +262,7 @@ export declare class ReplicacheImpl<MD extends MutatorDefs = {}> {
@@ -1072,7 +1072,7 @@ index 0732d55..076abeb 100644
  	}
  };
 diff --git a/out/zero-cache/src/services/mutagen/pusher.js b/out/zero-cache/src/services/mutagen/pusher.js
-index ba51ea2..09c2d6c 100644
+index 6fc41ac..1a98626 100644
 --- a/out/zero-cache/src/services/mutagen/pusher.js
 +++ b/out/zero-cache/src/services/mutagen/pusher.js
 @@ -205,7 +205,7 @@ var PushWorker = class {
@@ -1103,8 +1103,62 @@ index ba51ea2..09c2d6c 100644
  			for (const [clientID, mutationIDs] of groupedMutationIDs) {
  				const client = this.#clients.get(clientID);
  				if (!client) continue;
+diff --git a/out/zero-cache/src/types/websocket-handoff.js b/out/zero-cache/src/types/websocket-handoff.js
+index 5a937fa..bf03ba1 100644
+--- a/out/zero-cache/src/types/websocket-handoff.js
++++ b/out/zero-cache/src/types/websocket-handoff.js
+@@ -13,6 +13,10 @@ import { Server } from "node:http";
+ function createWebSocketHandoffHandler(lc, handoff, serverOptions) {
+ 	const wss = new WebSocketServer(serverOptions ?? { noServer: true });
+ 	return (message, socket, head) => {
++		socket.on("error", (error) => {
++			lc.warn?.("socket error during websocket handoff", error);
++			socket.destroy();
++		});
+ 		let sent = false;
+ 		function send({ payload, sender }) {
+ 			assert(!sent, "Handoff callback already invoked");
+@@ -25,7 +29,10 @@ function createWebSocketHandoffHandler(lc, handoff, serverOptions) {
+ 			sender.send(data, socket);
+ 		}
+ 		function onError(error) {
+-			wss.handleUpgrade(message, socket, Buffer.from(head), (ws) => closeWithError(lc, ws, error, PROTOCOL_ERROR));
++			wss.handleUpgrade(message, socket, Buffer.from(head), (ws) => {
++				ws.on("error", (error) => lc.debug?.("websocket error", error));
++				closeWithError(lc, ws, error, PROTOCOL_ERROR);
++			});
+ 		}
+ 		try {
+ 			const spec = handoff(message, send, onError);
+@@ -44,6 +51,10 @@ function installWebSocketHandoff(lc, handoff, source, serverOptions) {
+ 	const handle = createWebSocketHandoffHandler(lc, handoff, serverOptions);
+ 	if (source instanceof Server) source.on("upgrade", handle);
+ 	else source.onMessageType("handoff", (msg, socket) => {
++		if (!socket || socket.destroyed) {
++			lc.warn?.("websocket closed during handoff");
++			return;
++		}
+ 		const { message, head } = msg;
+ 		handle(message, socket, head);
+ 	});
+@@ -52,13 +63,14 @@ function installWebSocketReceiver(lc, server, receive, receiver, onAbort, onRece
+ 	receiver.onMessageType("handoff", (msg, socket) => {
+ 		const { message, head, payload } = msg;
+ 		onReceived?.(payload);
+-		if (!socket) {
++		if (!socket || socket.destroyed) {
+ 			lc.warn?.("websocket closed during handoff");
+ 			onAbort?.(payload);
+ 			return;
+ 		}
+ 		try {
+ 			server.handleUpgrade(message, socket, Buffer.from(head), (ws) => {
++				ws.on("error", (error) => lc.debug?.("websocket error", error));
+ 				if (ws.readyState === ws.CLOSED || ws.readyState === ws.CLOSING) {
+ 					lc.warn?.("websocket closed during upgrade, skipping receive");
+ 					onAbort?.(payload);
 diff --git a/out/zero-client/src/client/error.js b/out/zero-client/src/client/error.js
-index 3e3090d3fcaee6af14801d1e915b56a9d978f646..dd1d6f02c00325944b071ba9314fb8c593c2a80d 100644
+index 3e3090d..dd1d6f0 100644
 --- a/out/zero-client/src/client/error.js
 +++ b/out/zero-client/src/client/error.js
 @@ -57,6 +57,24 @@ function getErrorConnectionTransition(ex) {
@@ -1133,7 +1187,7 @@ index 3e3090d3fcaee6af14801d1e915b56a9d978f646..dd1d6f02c00325944b071ba9314fb8c5
  		case AbruptClose:
  		case CleanClose:
 diff --git a/out/zero-client/src/client/options.d.ts b/out/zero-client/src/client/options.d.ts
-index 91affc473d6ea2b9befc4a9380b2cbe9a9206050..d401d2fba550a0442450e98a3ec0d5c9bb79db03 100644
+index 91affc4..d401d2f 100644
 --- a/out/zero-client/src/client/options.d.ts
 +++ b/out/zero-client/src/client/options.d.ts
 @@ -258,9 +258,10 @@ export type ZeroOptions<S extends BaseDefaultSchema = DefaultSchema, MD extends
@@ -1176,7 +1230,7 @@ index 4ec1485..eea854a 100644
  }
  function reportReloadReason(lc) {
 diff --git a/out/zero-client/src/client/zero.d.ts b/out/zero-client/src/client/zero.d.ts
-index 4a4cb9d633eeb7949d7ad8831de139b00fa939a6..2d9002c4ad13c312baaebd78cd2db03d144a92b1 100644
+index 4a4cb9d..2d9002c 100644
 --- a/out/zero-client/src/client/zero.d.ts
 +++ b/out/zero-client/src/client/zero.d.ts
 @@ -303,6 +303,8 @@ export declare class Zero<const S extends BaseDefaultSchema = DefaultSchema, MD

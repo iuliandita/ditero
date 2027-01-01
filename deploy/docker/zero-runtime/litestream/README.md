@@ -1,6 +1,6 @@
 # Litestream dependency builds
 
-The Dockerfile rebuilds the exact sources shipped by Zero 1.11.1:
+The Dockerfile rebuilds the exact sources shipped by Zero 1.11.6:
 
 - Legacy: Rocicorp `v0.3.13-zero.11`, commit `f82952e1b377d94199b0979081a5679dad1e0f3d`.
 - V5: Rocicorp `v0.5.18-zero.16`, commit `f4438c26c2d800fa7f2b952ab7b0e11232c194a9`.

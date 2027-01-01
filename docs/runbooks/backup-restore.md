@@ -465,6 +465,25 @@ Restore matching application/database backups with their original keys, or re-sa
 affected channels with their original plaintext credentials after downgrade and
 verify delivery. Restoring a pre-upgrade backup discards later changes.
 
+## Zero 1.11.6 security upgrade
+
+Upgrade for security reasons. Follow the [role and startup
+instructions](database-roles.md#zero-1116-security-upgrade). Back up PostgreSQL,
+attachments, the Zero replica and the original service secrets together.
+The new per-shard secret is part of PostgreSQL. The Litestream V5 update
+keeps the existing backup format. Keep the pre-upgrade backup through the
+rollback window and test a restore before relying on it.
+
+Moving from 1.11.1 to 1.11.6 alone keeps the same IndexedDB name, format 7,
+schema `52.207rz3yl5lrz0` and wire protocol 53. Web, Android and desktop
+clients can reopen their existing queue after either upgrade or rollback.
+Keep device storage intact and verify queued edits sync. A separate change
+to the synced schema can still leave edits in an earlier database.
+
+Roll back the app and Zero images together. Keep the existing volumes for
+this patch rollback. For the all-in-one bundle, restore the coordinated
+pre-upgrade backup instead. Restoring a snapshot loses later writes.
+
 ## Unsent offline edits on user devices
 
 Edits made offline live only on the device until it reconnects. No server backup

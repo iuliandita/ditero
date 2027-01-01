@@ -11,6 +11,7 @@ drizzle/meta/_journal.json linguist-generated
 
 # Unified diff context prefixes precede vendor tabs.
 patches/*.patch whitespace=-space-before-tab
+deploy/docker/zero-runtime/patches/*.patch whitespace=-space-before-tab
 
 # Preserve checksummed upstream notice bytes, including mixed line endings.
 vendor/client-runtime-notices/** -text

@@ -168,6 +168,14 @@ published=$(psql_as postgres "$POSTGRES_PASSWORD" --command "
  or tablename='focus_interval_clock'")
 [ "$published" = "0" ] || { echo "private focus clocks are published" >&2; exit 1; }
 
+# PostgreSQL reserves event triggers for superusers. Zero still installs its
+# per-shard DDL metadata before falling back to startup schema checks.
+await_value "Zero to initialize restricted DDL tracking" 90 \
+	psql_as ditero_zero "$DITERO_ZERO_DB_PASSWORD" --command "
+		select 1 from $schema.\"publishedSchema\" p, $schema.\"shardConfig\" s
+		where length(p.secret) = 64 and p.\"secretLsn\" is not null
+		and not s.\"ddlDetection\""
+
 # The Zero login owns its shard and nothing in the app's schemas.
 zero_access=$(psql_as ditero_zero "$DITERO_ZERO_DB_PASSWORD" --command "
  select not rolsuper and not rolcreaterole and not rolcreatedb

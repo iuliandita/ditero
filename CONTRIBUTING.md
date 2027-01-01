@@ -46,7 +46,7 @@ Keep subjects plain ASCII and at most 72 characters. Put detail in the body.
 
 ## Sync dependency patch
 
-Zero is pinned to 1.11.1 with a Bun package patch under `patches/`. The patch makes
+Zero is pinned to 1.11.6 with a Bun package patch under `patches/`. The patch makes
 `Zero.close()` persist accepted local edits before releasing the client, so sign-in
 and language reloads preserve queued changes. It also keeps databases with unsent edits,
 including corrupt ones, which Zero would delete. Frozen installs apply it in both

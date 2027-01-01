@@ -28,7 +28,7 @@ COPY package.json bun.lock ./
 COPY patches ./patches
 RUN bun install --frozen-lockfile --production --omit=optional --omit=peer
 
-FROM rocicorp/zero:1.11.1@sha256:b27fe690d5873e97daf330bb883a2636688cbc65fe6d00a6c567c4cab28a26ba AS zero-base
+FROM rocicorp/zero:1.11.6@sha256:bb71781089822124b4ca66de9979fbc99f1a9c884ed0a2587106ed4a1ebb7b36 AS zero-base
 
 # Keep upstream's PostgreSQL patch, but rebuild its dependency tree
 # from the reviewed lock so the vulnerable packages are actually replaced.
@@ -85,7 +85,7 @@ ENV PATH="/opt/app/node_modules/.bin:${PATH}" \
     ZERO_LITESTREAM_EXECUTABLE=/usr/local/bin/litestream \
     ZERO_LITESTREAM_EXECUTABLE_V5=/usr/local/bin/litestream-v5 \
     ZERO_LOG_FORMAT=json \
-    ZERO_SERVER_VERSION=1.11.1
+    ZERO_SERVER_VERSION=1.11.6
 RUN node verify.mjs
 COPY --chmod=755 deploy/docker/secret-file.sh /usr/local/lib/ditero/secret-file.sh
 COPY --chmod=644 deploy/docker/zero-database.mjs /usr/local/lib/ditero/zero-database.mjs

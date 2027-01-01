@@ -35,6 +35,17 @@ function start(provider: StoreProvider) {
 	return { zero, tracker, failures };
 }
 
+it("keeps the 1.11.1 database name for offline edits", () => {
+	const { zero } = start({
+		create: (name) => new MemStore(name),
+		drop: dropMemStore,
+	});
+	expect(zero.schemaVersion).toBe("52.207rz3yl5lrz0");
+	expect(zero.idbName).toBe(
+		`rep:zero-${zero.userID}-1yn5xd0iwimoy:7:52.207rz3yl5lrz0`,
+	);
+});
+
 function phase(storageFailed: boolean) {
 	return deriveSyncPhase({
 		connection: "connecting",

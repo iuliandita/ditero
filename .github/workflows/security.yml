@@ -27,7 +27,12 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
+      - name: Check published advisories of core packages
+        run: bun run scripts/core-advisories.ts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
       - name: Dependency audit
+        if: ${{ !cancelled() }}
         run: bun audit --audit-level=high
 
   trivy-fs:
