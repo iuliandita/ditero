@@ -210,24 +210,30 @@ async function loadChannelConfig(
 // hash-only storage rule. A retry mints a fresh capability; earlier ones stay
 // valid until expiry, which is harmless because every one of them is bound to
 // the same reminder, recipient and action, so any of them acking is correct.
-async function mintAckUrl(
-	database: ChannelDatabase,
+function mintAck(
 	row: OutboxRow,
 	ackBaseUrl: string | null,
-): Promise<string | null> {
+): {
+	url: string;
+	store: (database: ChannelDatabase) => Promise<unknown>;
+} | null {
 	// ack_capability.reminder_state_id is notNull and event rows (Task 14) carry
 	// no reminder, so those get no ack action rather than a constraint violation.
 	if (row.reminderStateId === null || ackBaseUrl === null) return null;
 	const token = ackToken();
-	await database.insert(tables.ackCapability).values({
+	const capability = {
 		id: randomUUID(),
 		tokenHash: hashAckToken(token),
 		reminderStateId: row.reminderStateId,
 		recipientUserId: row.recipientUserId,
 		action: ACK_ACTION,
 		expiresAt: new Date(Date.now() + ACK_TTL_MS),
-	});
-	return `${ackBaseUrl.replace(/\/+$/, "")}${ACK_PATH}/${token}`;
+	};
+	return {
+		url: `${ackBaseUrl.replace(/\/+$/, "")}${ACK_PATH}/${token}`,
+		store: (database) =>
+			database.insert(tables.ackCapability).values(capability),
+	};
 }
 
 export function createSendFn(deps: DispatchDeps): SendFn {
@@ -289,12 +295,17 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 						"email: recipient confirmation required; queued mail discarded",
 				};
 			const send = async (database: ChannelDatabase) => {
-				const ackUrl = await mintAckUrl(database, row, deps.ackBaseUrl);
+				const ack = mintAck(row, deps.ackBaseUrl);
+				// Mail runs inside the budget's transaction, where this insert would
+				// lock the recipient's user row until SMTP answers. The link works only
+				// after that commit either way, so mail stores it after the send.
+				const isMail = row.channelKind === "email";
+				if (!isMail) await ack?.store(database);
 				const refusal = await deliveryRefusal(database, row);
 				if (refusal) return refusal;
-				return await adapter.send(
+				const result = await adapter.send(
 					channel.config,
-					{ ...payload, ackUrl },
+					{ ...payload, ackUrl: ack?.url ?? null },
 					{
 						allowedPrivateCIDRs: deps.allowedPrivateCIDRs,
 						deadlineMs: deps.deadlineMs,
@@ -302,6 +313,8 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 						fetch: deps.fetch,
 					},
 				);
+				if (isMail) await ack?.store(database);
+				return result;
 			};
 			return row.channelKind === "email"
 				? await withEmailBudget(deps.database, row.recipientUserId, send)

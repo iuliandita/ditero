@@ -1,14 +1,20 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createECDH, randomBytes, randomUUID } from "node:crypto";
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { Elysia } from "elysia";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
+import webPush from "web-push";
 import * as tables from "../../src/db/schema.ts";
 import { withUserContext } from "../../src/db/user-context.ts";
 import {
 	createFieldKeyRing,
 	decryptField,
+	encryptField,
 } from "../../src/security/field-encryption.ts";
+import { accountDeletionRoutes } from "../../src/server/account-deletion.ts";
+import type { Guards, Session } from "../../src/server/guards.ts";
+import { revokeNativeSession } from "../../src/server/native-auth/revoke.ts";
 import { lookupNativeSession } from "../../src/server/native-auth/session.ts";
 import { nativePushRoutes } from "../../src/server/native-push/routes.ts";
 import {
@@ -44,6 +50,11 @@ const ctx: AdapterContext = {
 		throw new Error("Desktop delivery must never use network transport");
 	},
 };
+// Fails instead of waiting when a send still holds a row the writer needs.
+const impatient = new Pool({
+	connectionString: url,
+	options: "-c lock_timeout=2000",
+});
 const users: string[] = [],
 	workspaces: string[] = [];
 beforeAll(async () => {
@@ -79,6 +90,7 @@ afterAll(async () => {
 	]);
 	await admin.query('delete from "user" where id=any($1::text[])', [users]);
 	await pool.end();
+	await impatient.end();
 	await admin.query(`drop owned by "${role}"`);
 	await admin.query(`drop role "${role}"`);
 	await admin.end();
@@ -644,4 +656,216 @@ test.each<{
 	expect(
 		(await admin.query("select id from list where id=$1", [f.listId])).rowCount,
 	).toBe(0);
+});
+
+const receiver = createECDH("prime256v1");
+receiver.generateKeys();
+const subscription = {
+	provider: "unifiedpush" as const,
+	endpoint: "https://push.example.test/slow",
+	keys: {
+		p256dh: receiver.getPublicKey().toString("base64url"),
+		auth: randomBytes(16).toString("base64url"),
+	},
+};
+const sendPush = createNativeDelivery(drizzle(pool, { schema: tables }), ring, {
+	unifiedpush: {
+		...webPush.generateVAPIDKeys(),
+		subject: "mailto:push@example.test",
+	},
+});
+async function pushFixture() {
+	const f = await fixture();
+	f.a.registrationId = (
+		await store.register(f.a.owner, subscription)
+	).registrationId;
+	return f;
+}
+// Runs `meanwhile` while the provider has the request and has not answered.
+async function duringSend(
+	row: OutboxRow,
+	meanwhile: () => Promise<unknown>,
+	status = 201,
+) {
+	const reached = Promise.withResolvers<void>();
+	const answer = Promise.withResolvers<void>();
+	let calls = 0;
+	const slow: AdapterContext = {
+		...ctx,
+		fetch: async () => {
+			calls++;
+			reached.resolve();
+			await answer.promise;
+			return new Response("", { status });
+		},
+	};
+	const sending = sendPush(row, slow);
+	await Promise.race([reached.promise, sending]);
+	expect(calls).toBe(1);
+	try {
+		await meanwhile();
+	} finally {
+		answer.resolve();
+		await sending;
+	}
+	return { result: await sending, slow, calls: () => calls };
+}
+function mutate(
+	userId: string,
+	run: (
+		tx: Parameters<typeof mutators.task.complete.fn>[0]["tx"],
+	) => Promise<unknown>,
+) {
+	return zeroNodePg(schema, impatient).transaction((tx) =>
+		withZeroUserContext(tx, userId, async () => {
+			await run(tx);
+		}),
+	);
+}
+
+test.each<{ name: string; write: (f: Fixture) => Promise<unknown> }>([
+	{
+		name: "completing the task",
+		write: (f) =>
+			mutate(f.a.owner.userId, (tx) =>
+				mutators.task.complete.fn({
+					tx,
+					ctx: { id: f.a.owner.userId },
+					args: { id: f.taskId },
+				}),
+			),
+	},
+	{
+		name: "renaming another list",
+		write: async (f) => {
+			const id = randomUUID();
+			await admin.query(
+				"insert into list(id,workspace_id,owner_id,title,sort_key) values($1,$2,$3,'Other','a1')",
+				[id, f.workspaceId, f.a.owner.userId],
+			);
+			await mutate(f.a.owner.userId, (tx) =>
+				mutators.list.update.fn({
+					tx,
+					ctx: { id: f.a.owner.userId },
+					args: { id, title: "Renamed" },
+				}),
+			);
+		},
+	},
+])("$name does not wait for a slow push provider", async ({ write }) => {
+	const f = await pushFixture(),
+		n = await f.notification();
+	const { result } = await duringSend(n.row, () => write(f));
+	expect(result).toEqual({ ok: true, status: 201 });
+});
+
+const guardsFor = (userId: string): Guards => {
+	const session = { user: { id: userId } } as Session;
+	return {
+		foreignOrigin: () => false,
+		guardedPost:
+			(handler) =>
+			async ({ request }) =>
+				handler(request, session),
+		guardedGet:
+			(handler) =>
+			async ({ request }) =>
+				handler(request, session),
+	};
+};
+test.each<{ name: string; revoke: (f: Fixture) => Promise<unknown> }>([
+	{
+		name: "signing the device out",
+		revoke: async (f) =>
+			expect(await revokeNativeSession(impatient, f.a.owner)).toBe(true),
+	},
+	{
+		name: "unregistering",
+		revoke: (f) => new NativePushStore(impatient, ring).unregister(f.a.owner),
+	},
+	{
+		name: "removing the member",
+		revoke: async (f) => {
+			const remover = (await actor()).owner.userId;
+			await admin.query(
+				"insert into membership(id,user_id,workspace_id,role) values($1,$2,$3,'owner')",
+				[randomUUID(), remover, f.workspaceId],
+			);
+			const seat = await admin.query<{ id: string }>(
+				"select id from membership where workspace_id=$1 and user_id=$2",
+				[f.workspaceId, f.a.owner.userId],
+			);
+			await mutate(remover, (tx) =>
+				mutators.membership.remove.fn({
+					tx,
+					ctx: { id: remover },
+					args: { id: seat.rows[0].id },
+				}),
+			);
+		},
+	},
+	{
+		name: "deleting the account",
+		revoke: async (f) => {
+			await admin.query("update workspace set kind='personal' where id=$1", [
+				f.workspaceId,
+			]);
+			const response = await new Elysia()
+				.use(accountDeletionRoutes(impatient, guardsFor(f.a.owner.userId)))
+				.handle(
+					new Request("http://localhost/api/account/delete", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ acknowledgeKeyLoss: true }),
+					}),
+				);
+			expect(await response.json()).toEqual({ deleted: true });
+		},
+	},
+])("$name finishes during a send and no later send starts", async ({
+	revoke,
+}) => {
+	const f = await pushFixture(),
+		n = await f.notification();
+	const { result, slow, calls } = await duringSend(n.row, () => revoke(f));
+	expect(result).toEqual({ ok: true, status: 201 });
+	expect(await sendPush(n.row, slow)).toMatchObject({
+		ok: false,
+		policyRejected: true,
+	});
+	expect(calls()).toBe(1);
+});
+
+test.each([
+	{ name: "removes an unchanged registration", changed: false, left: 0 },
+	{ name: "keeps one that changed during the send", changed: true, left: 1 },
+])("an expired push target $name", async ({ changed, left }) => {
+	const f = await pushFixture(),
+		n = await f.notification();
+	const { result } = await duringSend(
+		n.row,
+		async () => {
+			if (changed)
+				await impatient.query(
+					"update native_push_registration set config_ciphertext=$2 where id=$1",
+					[
+						f.a.registrationId,
+						encryptField(
+							JSON.stringify(subscription),
+							nativePushConfigContext(f.a.registrationId, f.a.owner),
+							ring,
+						),
+					],
+				);
+		},
+		410,
+	);
+	expect(result).toMatchObject({ ok: false, status: 410 });
+	expect(
+		(
+			await admin.query("select id from native_push_registration where id=$1", [
+				f.a.registrationId,
+			])
+		).rowCount,
+	).toBe(left);
 });

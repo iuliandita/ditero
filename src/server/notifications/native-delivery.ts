@@ -34,11 +34,15 @@ export function createNativeDelivery(
 		if (!ring || !row.nativeRegistrationId)
 			return permanent("native push target unavailable");
 		try {
-			return await database.transaction(async (tx) => {
+			// Locks end with this transaction, before the provider call: a slow
+			// provider must not delay edits. Waiting for them here means a revocation
+			// already under way is seen. One that commits later cannot recall this
+			// send, which carries only ids that need live authority to open.
+			const checked = await database.transaction(async (tx) => {
 				await tx.execute(
 					sql`select set_config('ditero.user_id', ${row.recipientUserId}, true)`,
 				);
-				// Match registration-write lock order. Revoke/replacement cannot complete during an accepted send.
+				// Match registration-write lock order.
 				await tx.execute(
 					sql`select id from "user" where id=${row.recipientUserId} and deleted_at is null for share`,
 				);
@@ -146,17 +150,20 @@ export function createNativeDelivery(
 					const parsed = relayRegistration.safeParse(decoded);
 					if (!parsed.success || parsed.data.registrationId !== target.id)
 						return permanent("native relay config invalid");
-					const outcome = await relaySend(
-						parsed.data,
-						{ version: "1", notificationId: row.id, registrationId: target.id },
-						ctx,
-						raw?.urgent === true,
-					);
-					if (outcome.expired)
-						await tx.execute(
-							sql`delete from native_push_registration where id=${target.id} and config_ciphertext=${target.config_ciphertext}`,
-						);
-					return outcome.result;
+					return {
+						target,
+						send: () =>
+							relaySend(
+								parsed.data,
+								{
+									version: "1",
+									notificationId: row.id,
+									registrationId: target.id,
+								},
+								ctx,
+								raw?.urgent === true,
+							),
+					};
 				}
 
 				const registration =
@@ -165,18 +172,34 @@ export function createNativeDelivery(
 						: null;
 				if (!registration || registration.provider !== target.provider)
 					return permanent("native push target config invalid");
-				const outcome = await send(
-					registration,
-					{ version: "1", notificationId: row.id, registrationId: target.id },
-					ctx,
-					raw?.urgent === true,
-				);
-				if (outcome.expired)
+				return {
+					target,
+					send: () =>
+						send(
+							registration,
+							{
+								version: "1",
+								notificationId: row.id,
+								registrationId: target.id,
+							},
+							ctx,
+							raw?.urgent === true,
+						),
+				};
+			});
+			if (!("send" in checked)) return checked;
+			const { target } = checked;
+			const outcome = await checked.send();
+			if (outcome.expired)
+				await database.transaction(async (tx) => {
+					await tx.execute(
+						sql`select set_config('ditero.user_id', ${row.recipientUserId}, true)`,
+					);
 					await tx.execute(
 						sql`delete from native_push_registration where id=${target.id} and config_ciphertext=${target.config_ciphertext}`,
 					);
-				return outcome.result;
-			});
+				});
+			return outcome.result;
 		} catch {
 			return { ok: false as const, error: "native push delivery failed" };
 		}
