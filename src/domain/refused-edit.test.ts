@@ -3,6 +3,7 @@ import { mutators } from "../zero/mutators.ts";
 import {
 	authoredText,
 	isKeptMutator,
+	keptArgs,
 	refusedEditListSchema,
 	TEXT_FIELDS,
 } from "./refused-edit.ts";
@@ -42,6 +43,23 @@ it.each([
 	],
 ])("finds the text in %s %j", (mutator, args, expected) => {
 	expect(authoredText(mutator, args)).toEqual(expected);
+});
+
+it.each([
+	["task.update", { id: "t", title: "Tea", dueAt: 1 }, { title: "Tea" }],
+	[
+		"template.save",
+		{ id: "t", name: "Trip", content: { tasks: [] } },
+		{ name: "Trip", content: { tasks: [] } },
+	],
+	[
+		"channel.connect",
+		{ name: "Phone", token: "secret", content: { token: "secret" } },
+		{ name: "Phone" },
+	],
+	["task.create", null, {}],
+])("keeps only the text fields of %s %j", (mutator, args, expected) => {
+	expect(keptArgs(mutator, args)).toEqual(expected);
 });
 
 it("turns a template into an outline and survives a malformed one", () => {

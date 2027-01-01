@@ -12,6 +12,7 @@ import {
 import {
 	authoredText,
 	isKeptMutator,
+	keptArgs,
 	REFUSED_EDIT_LIMITS,
 	type RefusalReason,
 	type RefusedEditList,
@@ -88,6 +89,7 @@ async function insertRefusal(
 		     $6::text is not null and count(args) < $11
 		       and coalesce(sum(args_bytes), 0) + $7::int <= $12 as fits
 		   from refused_edit where user_id = $2
+		     and created_at > now() - interval '${REFUSED_EDIT_LIMITS.days} days'
 		 ) kept
 		 where total < $13
 		 on conflict (user_id, client_id, mutation_id) do nothing`,
@@ -159,8 +161,9 @@ export function refusalRecorder(
 	return {
 		note({ clientID, id, name, args }) {
 			if (isMutator(name) && !isKeptMutator(name)) return;
-			if (authoredText(name, args[0]).length === 0) return;
-			edits.set(key({ clientID, id }), { name, args: args[0] });
+			const kept = keptArgs(name, args[0]);
+			if (authoredText(name, kept).length === 0) return;
+			edits.set(key({ clientID, id }), { name, args: kept });
 		},
 		provider: {
 			transaction: (callback, input) =>

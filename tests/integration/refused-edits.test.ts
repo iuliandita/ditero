@@ -374,6 +374,13 @@ test("keeps a row without text above each limit and nothing above the last", asy
 	await clear();
 	await fill(REFUSED_EDIT_LIMITS.totalRows, null, 0);
 	expect(await refuse("Too many")).toBe("no row");
+
+	// Expired rows are hidden from the list, so they cannot be dismissed.
+	await admin.query(
+		"update refused_edit set created_at = now() - interval '31 days', args = '{}' where user_id = $1",
+		[author.userId],
+	);
+	expect(await refuse("After the sweep was late")).toBe(true);
 });
 
 test("counts a refusal that another push is still recording", async () => {

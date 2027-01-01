@@ -399,7 +399,7 @@ release requirement for `v1.0.0`.
 ## Refused Edits
 
 When the server refuses a new or changed task, comment, list, folder, label, view or
-template, it keeps the arguments of that edit in the `refused_edit` table so that the
+template, it keeps the text fields of that edit in the `refused_edit` table so that the
 author can read, copy and dismiss the text. The row is written in the transaction that
 records the refusal. It holds the account, the Zero client and mutation IDs, the name of
 the action, a reason code and the time. The server's error message is never stored, and

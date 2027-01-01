@@ -108,6 +108,22 @@ export function authoredText(
 	});
 }
 
+// Only the text fields, so nothing else in the arguments is stored. An unknown
+// mutator keeps plain strings alone: the shape of its objects says nothing here.
+export function keptArgs(mutator: string, args: unknown): Json {
+	if (!isRecord(args)) return {};
+	const known = isKeptMutator(mutator);
+	const fields: readonly TextField[] = known
+		? TEXT_FIELDS[mutator]
+		: ALL_FIELDS;
+	return Object.fromEntries(
+		fields
+			.filter((field) => known || typeof args[field] === "string")
+			.filter((field) => Object.hasOwn(args, field))
+			.map((field) => [field, args[field]]),
+	);
+}
+
 // Open strings where a newer server may send a value this page does not know.
 export const refusedEditListSchema = z.object({
 	owner: z.string(),

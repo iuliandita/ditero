@@ -96,7 +96,7 @@ it("keeps a refused edit together with the refusal", async () => {
 	});
 	expect(results).toHaveLength(1);
 	expect(inserts).toHaveLength(1);
-	expect(inserts[0]).toContain(JSON.stringify({ id: "t", title: TEXT }));
+	expect(inserts[0]).toContain(JSON.stringify({ title: TEXT }));
 	expect(inserts[0]).toContain("denied");
 	expect(inserts[0]).not.toContain("access denied");
 });
