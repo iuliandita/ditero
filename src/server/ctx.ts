@@ -70,7 +70,7 @@ export type ZeroVerifierOptions = {
 export function createZeroVerifier(options: ZeroVerifierOptions) {
 	return async function verify(
 		header: string | null,
-	): Promise<{ id: string } | undefined> {
+	): Promise<{ id: string; kind: ZeroClaims["kind"] } | undefined> {
 		const token = header === null ? null : BEARER_JWT.exec(header)?.[1];
 		if (!token) return undefined;
 		let payload: JWTPayload;
@@ -101,7 +101,9 @@ export function createZeroVerifier(options: ZeroVerifierOptions) {
 						])
 					: client.query(BROWSER_SESSION, [claims.sessionId, claims.userId]),
 		);
-		return result.rows.length === 1 ? { id: claims.userId } : undefined;
+		return result.rows.length === 1
+			? { id: claims.userId, kind: claims.kind }
+			: undefined;
 	};
 }
 
