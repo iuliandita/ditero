@@ -52,6 +52,7 @@ import {
 import { e2eEnabled } from "../config/e2e.ts";
 import { mailConfig } from "../config/mail.ts";
 import { notifyAllowedPrivateCIDRs } from "../config/notify-egress.ts";
+import { verifyPrivateWorkspaceConfig } from "../config/private-workspaces.ts";
 import { workerTiming } from "../config/worker.ts";
 import { db, pool } from "../db/client.ts";
 import { verifyRuntimeDatabaseRole } from "../db/runtime-role.ts";
@@ -117,6 +118,11 @@ import {
 	createPortabilityExporter,
 	portabilityRoutes,
 } from "./portability/routes.ts";
+import {
+	assertPrivateCall,
+	PRIVATE_MUTATORS,
+	PRIVATE_QUERIES,
+} from "./private-calls.ts";
 import {
 	calendarFeedRoutes,
 	personalAccessTokenRoutes,
@@ -647,11 +653,15 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	// Zero synced-query endpoint. zero-cache POSTs here; we authenticate and
 	// return filtered queries so only permitted rows sync.
 	.post("/api/zero/query", async ({ request }) => {
-		const ctx = await ctxFromAuthHeader(request.headers.get("Authorization"));
-		if (!ctx) return new Response("Unauthorized", { status: 401 });
+		const caller = await ctxFromAuthHeader(
+			request.headers.get("Authorization"),
+		);
+		if (!caller) return new Response("Unauthorized", { status: 401 });
+		const ctx = { id: caller.id };
 		const result = await handleQueryRequest({
 			handler: (name: string, args: unknown) => {
 				const q = mustGetQuery(queries, name);
+				assertPrivateCall(PRIVATE_QUERIES, q.queryName, name, caller.kind);
 				return q.fn({ args: args as never, ctx });
 			},
 			schema,
@@ -663,8 +673,11 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	// Zero mutate endpoint. Authentication is rejected here; authorization runs
 	// inside each mutator server-side.
 	.post("/api/zero/mutate", async ({ request }) => {
-		const ctx = await ctxFromAuthHeader(request.headers.get("Authorization"));
-		if (!ctx) return new Response("Unauthorized", { status: 401 });
+		const caller = await ctxFromAuthHeader(
+			request.headers.get("Authorization"),
+		);
+		if (!caller) return new Response("Unauthorized", { status: 401 });
+		const ctx = { id: caller.id };
 		const refusals = refusalRecorder(
 			zdb,
 			ctx.id,
@@ -678,6 +691,13 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					const known = getMutator(mutators, name);
 					// The generic missing-mutator error echoes the submitted name.
 					if (!known) rejectPrivateMutationId(mutation.args, true);
+					else
+						assertPrivateCall(
+							PRIVATE_MUTATORS,
+							known.mutatorName,
+							name,
+							caller.kind,
+						);
 					const m = (known ?? mustGetMutator(mutators, name)) as {
 						fn: (a: {
 							tx: unknown;
@@ -751,6 +771,7 @@ if (import.meta.main) {
 		await verifyRuntimeDatabaseRole(pool);
 		await verifyZeroShardAccess(pool, zeroShardSchema(process.env));
 	}
+	await verifyPrivateWorkspaceConfig(pool);
 	// Validated here so a malformed SMTP setting fails at boot rather than on the
 	// first reminder. Absent config is legal: it disables the email channel.
 	if (mailConfig(process.env) === null) {

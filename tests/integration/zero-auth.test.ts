@@ -1,11 +1,18 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
+import {
+	defineMutator,
+	defineMutators,
+	defineQueries,
+	defineQuery,
+} from "@rocicorp/zero";
 import { makeSignature } from "better-auth/crypto";
 import { createLocalJWKSet, type JWTPayload, jwtVerify } from "jose";
 import { Pool } from "pg";
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
 import { mutatorContentLimit } from "../../src/domain/mutator-error.ts";
+import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
 import { NativeGrantStore } from "../../src/server/native-auth/store.ts";
 import {
@@ -13,6 +20,46 @@ import {
 	ZERO_TOKEN_TTL_SECONDS,
 	zeroAuthConfig,
 } from "../../src/server/zero-auth.ts";
+import { type schema, zql } from "../../src/zero/schema.gen.ts";
+
+// No private name is registered yet, so add one of each and a release switch.
+const release = vi.hoisted(() => ({ open: false }));
+vi.mock("../../src/server/private-calls.ts", async (original) => ({
+	...(await original<typeof import("../../src/server/private-calls.ts")>()),
+	PRIVATE_QUERIES: new Set(["privateTest.read"]),
+	PRIVATE_MUTATORS: new Set(["privateTest.write"]),
+}));
+vi.mock("../../src/config/private-workspaces.ts", async (original) => {
+	const actual =
+		await original<typeof import("../../src/config/private-workspaces.ts")>();
+	return {
+		...actual,
+		privateWorkspacePolicy: () =>
+			actual.privateWorkspacePolicy(process.env, release.open),
+	};
+});
+vi.mock("../../src/zero/queries.ts", async (original) => {
+	const actual = await original<typeof import("../../src/zero/queries.ts")>();
+	return {
+		...actual,
+		queries: defineQueries(actual.queries, {
+			privateTest: { read: defineQuery(() => zql.task) },
+		}),
+	};
+});
+vi.mock("../../src/zero/mutators.ts", async (original) => {
+	const actual = await original<typeof import("../../src/zero/mutators.ts")>();
+	return {
+		...actual,
+		mutators: defineMutators(actual.mutators, {
+			privateTest: {
+				write: defineMutator<{ id: string; title: string }, typeof schema>(
+					({ tx, args }) => tx.mutate.task.update(args),
+				),
+			},
+		}),
+	};
+});
 
 const databaseURL = process.env.DATABASE_URL;
 if (!databaseURL) throw new Error("DATABASE_URL is required");
@@ -403,8 +450,8 @@ test.each([
 	expect((payload.exp ?? 0) - (payload.iat ?? 0)).toBeLessThanOrEqual(
 		ZERO_TOKEN_TTL_SECONDS,
 	);
-	expect(await verify(`Bearer ${token}`)).toEqual({ id: f.userId });
-	expect(await verify(`bearer ${token}`)).toEqual({ id: f.userId });
+	expect(await verify(`Bearer ${token}`)).toEqual({ id: f.userId, kind });
+	expect(await verify(`bearer ${token}`)).toEqual({ id: f.userId, kind });
 	const query = await request("query", token, f);
 	expect(query.status).toBe(200);
 	const transformed = (await query.json()) as {
@@ -429,6 +476,116 @@ test.each([
 	).toEqual([{ title: "Authorized mutation" }]);
 });
 
+async function callQuery(token: string, name: string) {
+	const response = await zeroRequest("query", token, [
+		"transform",
+		[{ id: randomUUID(), name, args: [{ id: "input-canary" }] }],
+	]);
+	expect(response.status).toBe(200);
+	const { queries } = (await response.json()) as {
+		queries: { ast?: unknown; error?: string; message?: string }[];
+	};
+	return queries[0];
+}
+async function callMutator(token: string, name: string, args: unknown) {
+	const clientID = randomUUID();
+	const response = await zeroRequest("mutate", token, {
+		clientGroupID: randomUUID(),
+		pushVersion: 1,
+		timestamp: Date.now(),
+		requestID: randomUUID(),
+		mutations: [
+			{ type: "custom", id: 1, clientID, name, args: [args], timestamp: 1 },
+		],
+	});
+	expect(response.status).toBe(200);
+	const { mutations } = (await response.json()) as {
+		mutations: { result: unknown }[];
+	};
+	const { rows } = await admin.query(
+		`select "lastMutationID" from "${upstream}".clients where "clientID"=$1`,
+		[clientID],
+	);
+	expect(rows).toEqual([{ lastMutationID: "1" }]);
+	return mutations[0].result;
+}
+const title = async (f: Fixture) =>
+	(await admin.query("select title from task where id=$1", [f.taskId])).rows[0]
+		.title;
+
+test.each([
+	{ kind: "browser", released: true, encryption: "true", setting: "true" },
+	// Turning the setting off must not close existing private data.
+	{ kind: "browser", released: true, encryption: "true", setting: "false" },
+	{ kind: "native", released: true, encryption: "true", setting: "true" },
+	{ kind: "browser", released: false, encryption: "true", setting: "true" },
+	{ kind: "browser", released: true, encryption: "false", setting: "false" },
+])("private names with %o", async ({ kind, released, encryption, setting }) => {
+	release.open = released;
+	vi.stubEnv("DITERO_E2E_ENABLED", encryption);
+	vi.stubEnv("DITERO_PRIVATE_WORKSPACES", setting);
+	try {
+		const f = await fixture();
+		const token =
+			kind === "browser" ? await browserToken(f) : await nativeToken(f);
+		const query = await callQuery(token, "privateTest.read");
+		const mutation = await callMutator(token, "privateTest.write", {
+			id: f.taskId,
+			title: "input-canary",
+		});
+		if (kind === "browser" && released && encryption === "true") {
+			expect(query).toHaveProperty("ast");
+			expect(mutation).toEqual({});
+			expect(await title(f)).toBe("input-canary");
+			const alias = await callQuery(token, "privateTest|read");
+			expect(alias).toMatchObject({ error: "app" });
+			expect(alias.message).toBe("access denied [code:denied]");
+		} else {
+			expect(query).toMatchObject({ error: "app" });
+			expect(query.message).toBe("access denied [code:denied]");
+			expect(mutation).toMatchObject({
+				error: "app",
+				message: "access denied [code:denied]",
+			});
+			expect(JSON.stringify([query, mutation])).not.toContain("input-canary");
+			expect(JSON.stringify(mutation)).not.toContain("privateTest");
+			expect(await title(f)).toBe("Original");
+			expect(
+				(
+					await admin.query("select 1 from refused_edit where user_id=$1", [
+						f.userId,
+					])
+				).rowCount,
+			).toBe(0);
+		}
+	} finally {
+		release.open = false;
+		vi.unstubAllEnvs();
+	}
+});
+
+test.each([
+	"browser",
+	"native",
+] as const)("standard names keep their aliases, errors and reserved ID refusal for a %s session", async (kind) => {
+	const f = await fixture();
+	const token =
+		kind === "browser" ? await browserToken(f) : await nativeToken(f);
+	expect(await callQuery(token, "tasks|mine")).toHaveProperty("ast");
+	expect(await callQuery(token, "unknown.query")).toMatchObject({
+		message: "Query not found: unknown.query",
+	});
+	expect(
+		await callMutator(token, "unknown.write", { id: f.taskId }),
+	).toMatchObject({ message: "Mutator not found: unknown.write" });
+	for (const name of ["task.update", "unknown.write"])
+		expect(
+			await callMutator(token, name, { id: `${PRIVATE_ID_PREFIX}task` }),
+		).toMatchObject({
+			message: "access denied: reserved ID [code:denied]",
+		});
+});
+
 test.each([
 	"device",
 	"session-deleted",
@@ -438,7 +595,10 @@ test.each([
 ] as const)("an already issued native JWT loses both ingress paths after %s revocation", async (change) => {
 	const f = await fixture();
 	const token = await nativeToken(f);
-	expect(await verify(`Bearer ${token}`)).toEqual({ id: f.userId });
+	expect(await verify(`Bearer ${token}`)).toEqual({
+		id: f.userId,
+		kind: "native",
+	});
 	if (change === "device")
 		await admin.query("update user_device set revoked_at=now() where id=$1", [
 			f.native.deviceId,
@@ -465,7 +625,10 @@ test.each([
 test("an already issued browser JWT is refused after its live session is deleted", async () => {
 	const f = await fixture();
 	const token = await browserToken(f);
-	expect(await verify(`Bearer ${token}`)).toEqual({ id: f.userId });
+	expect(await verify(`Bearer ${token}`)).toEqual({
+		id: f.userId,
+		kind: "browser",
+	});
 	await admin.query("delete from session where id=$1", [f.browser.id]);
 	await assertRefused(token, f);
 });
@@ -557,7 +720,10 @@ test("native token endpoint refuses browser and mixed credentials and caps expir
 	const { issuer, audience } = zeroAuthConfig();
 	const { payload } = await jwtVerify(token, keys, { issuer, audience });
 	expect(payload.exp).toBe(Math.floor(expiry.getTime() / 1000));
-	expect(await verify(`Bearer ${token}`)).toEqual({ id: f.userId });
+	expect(await verify(`Bearer ${token}`)).toEqual({
+		id: f.userId,
+		kind: "native",
+	});
 });
 
 test("browser token refresh retries session lookup outages but refuses revoked sessions", async () => {
@@ -596,8 +762,14 @@ test("a completed password reset ends every session and the Zero access issued f
 	);
 	const nativeJwt = await nativeToken(f);
 	const browserJwt = await browserToken(f);
-	expect(await verify(`Bearer ${nativeJwt}`)).toEqual({ id: f.userId });
-	expect(await verify(`Bearer ${browserJwt}`)).toEqual({ id: f.userId });
+	expect(await verify(`Bearer ${nativeJwt}`)).toEqual({
+		id: f.userId,
+		kind: "native",
+	});
+	expect(await verify(`Bearer ${browserJwt}`)).toEqual({
+		id: f.userId,
+		kind: "browser",
+	});
 
 	const resetToken = randomBytes(24).toString("hex");
 	await context.internalAdapter.createVerificationValue({

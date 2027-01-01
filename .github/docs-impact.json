@@ -11,9 +11,9 @@
 			"noImpact": "Workflow pins move to newer patch or minor versions of the signing, scanning, SBOM, registry login, Helm and CodeQL tools and the PostgreSQL 18 test image. Release steps, gates, published variants, artifact names and verification commands are unchanged."
 		},
 		"configuration": {
-			"sourceDigest": "77dfc1547d1f4229e3ecfee20826f02302c361183c49383063150f9ab33f1957",
+			"sourceDigest": "9d3494090ae5b6e2f8b3afdf417a34a189571ade2e1037568b9fc70399289b22",
 			"docs": ["docs/runbooks/deployment-settings.md"],
-			"note": "The app, relay and all-in-one images run Bun 1.4.5 on Alpine 3.24. Two pinned packages inside the Zero image move to current versions (gaxios 7.3.1, tinypool 2.2.0) and the image check expects them. The Compose image default moves to beta.6. No other setting, default or port changes. The Zero 1.11.6 security upgrade now requires the app to confirm user IDs. The single-node server generates its change-streamer secret in memory."
+			"note": "DITERO_PRIVATE_WORKSPACES is reserved for a later release and enables nothing. Startup stops when it is true without DITERO_E2E_ENABLED, when it is not a boolean, or when encryption is off and the database contains a private workspace. No other setting, default or port changes."
 		},
 		"deployment": {
 			"sourceDigest": "5917775393749cb1f84fd3e2fb0efc57e1b30067bff807ba401b814920ef7a75",
