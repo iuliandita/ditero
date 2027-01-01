@@ -8,7 +8,7 @@ patchedDependencies:
 overrides:
   '@grpc/grpc-js': 1.14.7
   fastify: 5.12.10
-  'gcp-metadata@8.1.4>gaxios': 7.1.4
+  'gcp-metadata@8.1.4>gaxios': 7.3.1
   'protobufjs@7': 7.6.6
   'semver@7': 7.8.6
   'cloudevents@10.0.0>uuid': 11.1.1
