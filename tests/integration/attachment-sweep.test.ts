@@ -302,6 +302,79 @@ describe("attachment garbage collection", () => {
 		expect(await attachmentExists("sweep-b-ok")).toBe(false);
 	});
 
+	test("keeps collecting after a deleted owner's workspace cannot be removed", async () => {
+		await pool.query(`
+			insert into "user" (id, name, email, deleted_at) values
+			 ('sweep-shared-seat-owner', 'Deleted', 'shared-seat@test.invalid', now()),
+			 ('sweep-stuck-owner', 'Deleted', 'stuck@test.invalid', now()),
+			 ('sweep-empty-owner', 'Deleted', 'empty@test.invalid', now());
+			insert into workspace (id, name, owner_id, kind) values
+			 ('sweep-personal-a-stuck', 'Stuck', 'sweep-stuck-owner', 'personal'),
+			 ('sweep-personal-b-occupied', 'Occupied', 'sweep-shared-seat-owner', 'personal'),
+			 ('sweep-personal-c-empty', 'Empty', 'sweep-empty-owner', 'personal');
+			insert into membership (id, user_id, workspace_id, role) values
+			 ('sweep-remaining-member', 'sweep-owner', 'sweep-personal-b-occupied', 'member');
+			create function fail_sweep_workspace() returns trigger language plpgsql as $$
+			begin raise exception 'test workspace delete failed'; end $$;
+			create trigger fail_sweep_workspace before delete on workspace
+			for each row when (old.id = 'sweep-personal-a-stuck')
+			execute function fail_sweep_workspace()
+		`);
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			for (const id of [
+				"sweep-expired-a",
+				"sweep-expired-b",
+				"sweep-expired-c",
+			]) {
+				await seedAttachment(id, "aborted", { reservationExpiresAt: NOW });
+			}
+			expect(await sweep({ batchSize: 2 })).toEqual({ deleted: 2, failed: 0 });
+			expect(await sweep({ batchSize: 2 })).toEqual({ deleted: 1, failed: 0 });
+			expect(store.objects.size).toBe(0);
+			expect(
+				(
+					await pool.query(
+						"select id from workspace where kind = 'personal' order by id",
+					)
+				).rows,
+			).toEqual([
+				{ id: "sweep-personal-a-stuck" },
+				{ id: "sweep-personal-b-occupied" },
+			]);
+			expect(
+				(
+					await pool.query(
+						"select id from membership where id = 'sweep-remaining-member'",
+					)
+				).rowCount,
+			).toBe(1);
+			expect(logged.mock.calls).toEqual([
+				[
+					"attachments: failed to remove deleted owner's workspace",
+					{
+						workspaceId: "sweep-personal-a-stuck",
+						ownerId: "sweep-stuck-owner",
+						code: "P0001",
+					},
+				],
+				[
+					"attachments: failed to remove deleted owner's workspace",
+					{
+						workspaceId: "sweep-personal-a-stuck",
+						ownerId: "sweep-stuck-owner",
+						code: "P0001",
+					},
+				],
+			]);
+		} finally {
+			logged.mockRestore();
+			await pool.query(
+				"drop trigger fail_sweep_workspace on workspace; drop function fail_sweep_workspace()",
+			);
+		}
+	});
+
 	test("bounds each pass to the configured batch size", async () => {
 		await seedAttachment("sweep-batch-a", "aborted", {
 			reservationExpiresAt: new Date(NOW.getTime() - 1),

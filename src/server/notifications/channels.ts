@@ -558,7 +558,7 @@ export async function testChannel(
 	}
 	const kind = requireKind(requireConfig(body).kind);
 	requireMailSupport(kind, env);
-	const run = async (database: ChannelDatabase) => {
+	const run = async () => {
 		const { view, config, ackUrl } = await database.transaction(async (tx) => {
 			await lockChannelOwner(tx, userId);
 			const channel = await upsertChannel(tx, userId, body, env);
@@ -640,7 +640,7 @@ export async function testChannel(
 	try {
 		return kind === "email"
 			? await withEmailBudget(database, userId, run)
-			: await run(database);
+			: await run();
 	} catch (error) {
 		if (error instanceof EmailBudgetExhausted)
 			throw new ChannelError(

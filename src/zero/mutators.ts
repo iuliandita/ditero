@@ -132,8 +132,7 @@ async function retireParentAttachments(
 		 or (a.parent_kind = 'comment' and a.parent_id in
 		   (select id from comment where task_id in (${tasks})))
 		 ${kind === "list" ? "or (a.parent_kind = 'list' and a.parent_id = $1)" : ""}`;
-	// Unfinalized transfers lock their attachment before the parent. Only retire
-	// committed rows here; parent loss already aborts those transfers.
+	// Unfinished transfers abort when they next validate the parent.
 	await tx.dbTransaction.query(
 		`update attachment a set state = 'deleting', deleted_at = now()
 		 where a.workspace_id = $2 and a.state = 'committed' and (${parents})`,
@@ -236,12 +235,13 @@ async function requireFolderInWorkspace(
 	tx: Transaction<Schema>,
 	workspaceId: string,
 	folderId: string | null | undefined,
+	options: { lock?: boolean } = {},
 ): Promise<void> {
 	if (folderId == null) return;
 	const folder = await tx.run(zql.folder.where("id", folderId).one());
 	if (!folder || folder.workspaceId !== workspaceId)
 		throw new Error("folder not in list workspace");
-	if (tx.location === "server") {
+	if (tx.location === "server" && options.lock !== false) {
 		const rows = await tx.dbTransaction.query(
 			"select id from folder where id=$1 and workspace_id=$2 for share",
 			[folderId, workspaceId],
@@ -278,18 +278,32 @@ async function requireFocusTask(
 ): Promise<void> {
 	const task = await tx.run(zql.task.where("id", taskId).related("list").one());
 	if (!task?.list) throw new Error("task not found");
-	if (!(await roleInWorkspace(tx, userId, task.list.workspaceId)))
-		throw new Error("access denied: need workspace membership");
-	if (tx.location !== "server") return;
-	const rows = await tx.dbTransaction.query(
-		`select t.id from task t join list l on l.id=t.list_id
-		 join membership m on m.workspace_id=l.workspace_id
-		 where t.id=$1 and l.workspace_id=$2 and m.user_id=$3
-		 for share of m,l,t`,
-		[taskId, task.list.workspaceId, userId],
+	const workspaceId = task.list.workspaceId;
+	const noMembership = () =>
+		new Error("access denied: need workspace membership");
+	if (tx.location !== "server") {
+		if (!(await roleInWorkspace(tx, userId, workspaceId))) throw noMembership();
+		return;
+	}
+	await tx.dbTransaction.query(
+		"select id from workspace where id=$1 for share",
+		[workspaceId],
 	);
-	if (Array.from(rows).length !== 1)
-		throw new Error("access denied: need workspace membership");
+	const seat = await tx.dbTransaction.query(
+		"select id from membership where user_id=$1 and workspace_id=$2 for share",
+		[userId, workspaceId],
+	);
+	if (Array.from(seat).length !== 1) throw noMembership();
+	const list = await tx.dbTransaction.query(
+		"select id from list where id=$1 and workspace_id=$2 for share",
+		[task.list.id, workspaceId],
+	);
+	if (Array.from(list).length !== 1) throw noMembership();
+	const current = await tx.dbTransaction.query(
+		"select id from task where id=$1 and list_id=$2 for share",
+		[taskId, task.list.id],
+	);
+	if (Array.from(current).length !== 1) throw noMembership();
 }
 
 // Shared creator-or-admin delete gate, used by list/template/comment/view/
@@ -1698,6 +1712,7 @@ export const mutatorDefinitions = {
 			z.object({ intervalId: z.uuid() }),
 			async ({ tx, ctx, args }) => {
 				if (tx.location !== "server") return;
+				await lockZeroPreferenceUser(tx, ctx.id);
 				await tx.dbTransaction.query(
 					"select pg_advisory_xact_lock(hashtextextended($1, 1164))",
 					[ctx.id],
@@ -1762,6 +1777,7 @@ export const mutatorDefinitions = {
 				const id = args.intervalId
 					? `${ctx.id}:${args.intervalId}`
 					: randomId();
+				await lockZeroPreferenceUser(tx, ctx.id);
 				if (tx.location === "server" && args.intervalId)
 					await tx.dbTransaction.query(
 						"select pg_advisory_xact_lock(hashtextextended($1, 1164))",
@@ -1864,7 +1880,9 @@ export const mutatorDefinitions = {
 				const list = await tx.run(zql.list.where("id", args.id).one());
 				if (!list) throw new Error("list not found");
 				await requireWrite(tx, ctx.id, list.workspaceId);
-				await requireFolderInWorkspace(tx, list.workspaceId, args.folderId);
+				await requireFolderInWorkspace(tx, list.workspaceId, args.folderId, {
+					lock: false,
+				});
 				await lockZeroContainerWrite(tx, ctx.id, {
 					listId: args.id,
 					targetFolderId: args.folderId,

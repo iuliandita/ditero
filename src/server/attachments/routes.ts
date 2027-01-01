@@ -3,7 +3,7 @@ import { Elysia } from "elysia";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { e2eEnabled } from "../../config/e2e.ts";
-import { withUserContext } from "../../db/user-context.ts";
+import { withLiveUserContext, withUserContext } from "../../db/user-context.ts";
 import {
 	ATTACHMENT_MIGRATION_ID_PREFIX,
 	storageKeyFor,
@@ -186,10 +186,16 @@ async function parseJson<T>(
 	}
 }
 
-async function attachmentForUpdate(
+async function readAttachment(
 	client: PoolClient,
 	id: string,
+	lock: "" | "for update" | { expiredBy: Date } = "",
 ): Promise<AttachmentRow | null> {
+	const expiredOnly = typeof lock !== "string";
+	const lockingClause = expiredOnly
+		? `and state in ('reserved', 'uploading', 'aborted')
+		 and reservation_expires_at <= $2 for update skip locked`
+		: lock;
 	const result = await client.query<{
 		id: string;
 		workspace_id: string;
@@ -214,8 +220,8 @@ async function attachmentForUpdate(
 		 thumbnail_declared_bytes, thumbnail_observed_bytes,
 		 thumbnail_ciphertext_sha256, storage_key, thumbnail_storage_key,
 		 uploaded_by, reservation_expires_at, upload_token
-		 from attachment where id = $1 for update`,
-		[id],
+		 from attachment where id = $1 ${lockingClause}`,
+		expiredOnly ? [id, lock.expiredBy] : [id],
 	);
 	const row = result.rows[0];
 	if (!row) return null;
@@ -259,6 +265,60 @@ async function attachmentForUpdate(
 		reservationExpiresAt: row.reservation_expires_at,
 		uploadToken: row.upload_token,
 	};
+}
+
+function sameAttachmentContext(
+	row: AttachmentRow | null,
+	observed: AttachmentRow,
+): row is AttachmentRow {
+	return (
+		row !== null &&
+		row.workspaceId === observed.workspaceId &&
+		row.parentKind === observed.parentKind &&
+		row.parentId === observed.parentId &&
+		row.keyVersion === observed.keyVersion &&
+		row.uploadedBy === observed.uploadedBy
+	);
+}
+
+function isExpiredReservation(row: AttachmentRow, now: Date): boolean {
+	return (
+		(row.state === "reserved" ||
+			row.state === "uploading" ||
+			row.state === "aborted") &&
+		row.reservationExpiresAt !== null &&
+		row.reservationExpiresAt <= now
+	);
+}
+
+async function lockAttachmentTransfer(
+	client: PoolClient,
+	id: string,
+	userId: string,
+	now: Date,
+) {
+	let observed = await readAttachment(client, id);
+	if (!observed || observed.uploadedBy !== userId) return null;
+	if (isExpiredReservation(observed, now)) {
+		// The sweep may hold the attachment while it waits on blob storage.
+		const row = await readAttachment(client, id, { expiredBy: now });
+		if (row)
+			return sameAttachmentContext(row, observed)
+				? { row, failure: null, skipped: false }
+				: null;
+		const current = await readAttachment(client, id);
+		if (!sameAttachmentContext(current, observed)) return null;
+		if (isExpiredReservation(current, now))
+			return { row: current, failure: null, skipped: true };
+		observed = current;
+	}
+	const failure = await validateAttachmentWrite(client, userId, observed, {
+		lockContext: true,
+	});
+	const row = await readAttachment(client, id, "for update");
+	return sameAttachmentContext(row, observed)
+		? { row, failure, skipped: false }
+		: null;
 }
 
 async function* requestBytes(
@@ -324,9 +384,11 @@ function storageKeys(row: AttachmentRow): string[] {
 async function validateTransfer(
 	client: PoolClient,
 	row: AttachmentRow,
-	userId: string,
+	failure: AttachmentAccessFailure | null,
 	now: () => Date,
+	skipped: boolean,
 ): Promise<RouteResult | null> {
+	if (skipped) return { response: new Response("Gone", { status: 410 }) };
 	if (!row.reservationExpiresAt || row.reservationExpiresAt <= now()) {
 		await abortAttachment(client, row);
 		return {
@@ -334,10 +396,9 @@ async function validateTransfer(
 			cleanupKeys: storageKeys(row),
 		};
 	}
-	const failure = await validateAttachmentWrite(client, userId, row, {
-		lockContext: true,
-	});
 	if (!failure) return null;
+	if (failure === "parent-moving")
+		return { response: errorForInvalidation(failure) };
 	await abortAttachment(client, row);
 	return {
 		response: errorForInvalidation(failure),
@@ -363,11 +424,12 @@ async function transferAttachment({
 	now: () => Date;
 }): Promise<Response | Record<string, unknown>> {
 	const token = `${now().getTime() + ATTACHMENT_UPLOAD_LEASE_MS}_${randomUUID()}`;
-	const claim = await withUserContext(pool, userId, async (client) => {
-		const row = await attachmentForUpdate(client, id);
-		if (!row || row.uploadedBy !== userId) {
+	const claim = await withLiveUserContext(pool, userId, async (client) => {
+		const locked = await lockAttachmentTransfer(client, id, userId, now());
+		if (!locked) {
 			return { response: new Response("Not Found", { status: 404 }) };
 		}
+		const { row, failure } = locked;
 		if (
 			(row.uploadToken !== null &&
 				Number(row.uploadToken.split("_")[0]) > now().getTime()) ||
@@ -380,7 +442,13 @@ async function transferAttachment({
 		) {
 			return { response: new Response("Conflict", { status: 409 }) };
 		}
-		const invalid = await validateTransfer(client, row, userId, now);
+		const invalid = await validateTransfer(
+			client,
+			row,
+			failure,
+			now,
+			locked.skipped,
+		);
 		if (invalid) return invalid;
 		// Storage keys have independent entropy; they never disclose the transfer token.
 		const key = storageKeyFor(row.workspaceId, randomUUID(), kind);
@@ -423,30 +491,43 @@ async function transferAttachment({
 	}
 	let result: RouteResult;
 	try {
-		result = await withUserContext(
+		result = await withLiveUserContext(
 			pool,
 			userId,
 			async (client): Promise<RouteResult> => {
-				const row = await attachmentForUpdate(client, id);
+				const locked = await lockAttachmentTransfer(client, id, userId, now());
 				if (
-					!row ||
-					row.uploadedBy !== userId ||
-					row.uploadToken !== token ||
+					!locked ||
+					locked.row.uploadToken !== token ||
 					(kind === "content"
-						? row.state !== "reserved"
-						: row.state !== "uploading")
+						? locked.row.state !== "reserved"
+						: locked.row.state !== "uploading")
 				) {
 					return {
 						response: new Response("Conflict", { status: 409 }),
 						cleanupKeys: [claim.key],
 					};
 				}
-				const invalid = await validateTransfer(client, row, userId, now);
-				if (invalid)
+				const { row, failure } = locked;
+				const invalid = await validateTransfer(
+					client,
+					row,
+					failure,
+					now,
+					locked.skipped,
+				);
+				if (invalid) {
+					if (failure === "parent-moving") {
+						await client.query(
+							"update attachment set upload_token = null where id = $1",
+							[id],
+						);
+					}
 					return {
 						...invalid,
 						cleanupKeys: [...(invalid.cleanupKeys ?? []), claim.key],
 					};
+				}
 				if (!transfer.ok) {
 					if (transfer.error instanceof UploadTooLargeError)
 						await abortAttachment(client, row);
@@ -501,7 +582,7 @@ async function transferAttachment({
 	} catch (error) {
 		try {
 			const canRemove = await withUserContext(pool, userId, async (client) => {
-				const row = await attachmentForUpdate(client, id);
+				const row = await readAttachment(client, id, "for update");
 				if (row?.uploadedBy === userId && row.uploadToken === token) {
 					await client.query(
 						"update attachment set upload_token = null where id = $1",
@@ -652,6 +733,11 @@ export function attachmentRoutes(
 				if (body instanceof Response) return body;
 				if (!body) return new Response("Bad Request", { status: 400 });
 				return await withUserContext(pool, session.user.id, async (client) => {
+					const uploader = await client.query(
+						'select id from "user" where id = $1 and deleted_at is null for key share',
+						[session.user.id],
+					);
+					if (uploader.rowCount !== 1) return errorForAccess("not-permitted");
 					const context: AttachmentContext = body;
 					const failure = await validateAttachmentWrite(
 						client,
@@ -778,21 +864,22 @@ export function attachmentRoutes(
 				);
 				if (body instanceof Response) return body;
 				if (!body) return new Response("Bad Request", { status: 400 });
-				const result = await withUserContext(
+				const result = await withLiveUserContext(
 					pool,
 					session.user.id,
 					async (client): Promise<RouteResult> => {
-						const row = await attachmentForUpdate(client, body.id);
-						if (!row) {
+						const locked = await lockAttachmentTransfer(
+							client,
+							body.id,
+							session.user.id,
+							now(),
+						);
+						if (!locked) {
 							return {
 								response: new Response("Not Found", { status: 404 }),
 							};
 						}
-						if (row.uploadedBy !== session.user.id) {
-							return {
-								response: new Response("Not Found", { status: 404 }),
-							};
-						}
+						const { row, failure } = locked;
 						const resultBody = () => ({
 							id: row.id,
 							state: "committed",
@@ -816,29 +903,14 @@ export function attachmentRoutes(
 								response: new Response("Conflict", { status: 409 }),
 							};
 						}
-						if (
-							!row.reservationExpiresAt ||
-							row.reservationExpiresAt.getTime() <= now().getTime()
-						) {
-							await abortAttachment(client, row);
-							return {
-								response: new Response("Gone", { status: 410 }),
-								cleanupKeys: storageKeys(row),
-							};
-						}
-						const failure = await validateAttachmentWrite(
+						const invalid = await validateTransfer(
 							client,
-							session.user.id,
 							row,
-							{ lockContext: true },
+							failure,
+							now,
+							locked.skipped,
 						);
-						if (failure) {
-							await abortAttachment(client, row);
-							return {
-								response: errorForInvalidation(failure),
-								cleanupKeys: storageKeys(row),
-							};
-						}
+						if (invalid) return invalid;
 						if (
 							row.observedBytes === null ||
 							row.observedBytes !== row.declaredBytes ||
@@ -885,7 +957,7 @@ export function attachmentRoutes(
 					pool,
 					session.user.id,
 					async (client): Promise<RouteResult> => {
-						const row = await attachmentForUpdate(client, body.id);
+						const row = await readAttachment(client, body.id, "for update");
 						if (!row || row.uploadedBy !== session.user.id) {
 							return {
 								response: new Response("Not Found", { status: 404 }),
@@ -923,13 +995,20 @@ export function attachmentRoutes(
 				if (body instanceof Response) return body;
 				if (!body) return new Response("Bad Request", { status: 400 });
 				return await withUserContext(pool, session.user.id, async (client) => {
-					const row = await attachmentForUpdate(client, body.id);
-					if (!row) return new Response("Not Found", { status: 404 });
+					const observed = await readAttachment(client, body.id);
+					if (!observed) return new Response("Not Found", { status: 404 });
 					const deletionFailure = await attachmentDeleteFailure(
 						client,
 						session.user.id,
-						row,
+						observed,
 					);
+					// The sweep may hold a deleting row while it waits on blob storage.
+					const row =
+						observed.state === "deleting"
+							? observed
+							: await readAttachment(client, body.id, "for update");
+					if (!sameAttachmentContext(row, observed))
+						return new Response("Not Found", { status: 404 });
 					if (deletionFailure)
 						return deletionFailure === "not-member"
 							? new Response("Not Found", { status: 404 })

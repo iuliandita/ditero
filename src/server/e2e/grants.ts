@@ -159,6 +159,18 @@ export async function requestWorkspaceKey(
 	keyVersion: number;
 	state: "pending" | "ready";
 } | null> {
+	const workspace = await client.query(
+		`select id from workspace where id = $1 and exists (
+		 select 1 from membership where workspace_id = $1 and user_id = $2
+		) for key share`,
+		[workspaceId, userId],
+	);
+	if (workspace.rowCount !== 1) return null;
+	const seat = await client.query(
+		"select id from membership where workspace_id = $1 and user_id = $2 for key share",
+		[workspaceId, userId],
+	);
+	if (seat.rowCount !== 1) return null;
 	await client.query(
 		`insert into key_grant_request (id, membership_id, user_id, workspace_id,
 		 requested_version)
@@ -317,13 +329,33 @@ export async function submitGrant(
 	const request = found.rows[0];
 	if (!request) return { ok: false, reason: "no-request" };
 
-	// Account deletion locks the user before memberships and identity keys.
-	// Take the same order before the key guard or any recipient write.
-	const recipient = await client.query(
-		'select id from "user" where id = $1 and deleted_at is null for key share',
-		[request.user_id],
+	const userIds = [...new Set([granterId, request.user_id])];
+	const users = await client.query(
+		`select id from "user" where id = any($1::text[]) and deleted_at is null
+		 order by id collate "C" for key share`,
+		[userIds],
 	);
-	if (recipient.rowCount !== 1) return { ok: false, reason: "no-request" };
+	if (users.rowCount !== userIds.length)
+		return { ok: false, reason: "no-request" };
+	const workspace = await client.query(
+		"select id from workspace where id = $1 for key share",
+		[request.workspace_id],
+	);
+	if (workspace.rowCount !== 1) return { ok: false, reason: "no-request" };
+	const seats = await client.query<{ id: string; user_id: string }>(
+		`select id, user_id from membership where workspace_id = $1
+		 and id = any($2::text[]) order by id collate "C" for key share`,
+		[
+			request.workspace_id,
+			[request.granter_membership_id, request.membership_id],
+		],
+	);
+	const seatOwners = new Map(seats.rows.map((seat) => [seat.id, seat.user_id]));
+	if (
+		seatOwners.get(request.granter_membership_id) !== granterId ||
+		seatOwners.get(request.membership_id) !== request.user_id
+	)
+		return { ok: false, reason: "no-request" };
 	await lockIdentityShared(client, [request.user_id]);
 
 	// The granter's own wrap for this version IS the evidence they hold the WDK.

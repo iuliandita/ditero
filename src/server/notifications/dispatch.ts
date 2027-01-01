@@ -48,8 +48,6 @@ import { createNativeDelivery } from "./native-delivery.ts";
 import type { OutboxRow, SendFn } from "./worker.ts";
 
 type Database = NodePgDatabase<typeof tables>;
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
-type ChannelDatabase = Database | Transaction;
 
 // The `kind` literal is what is load-bearing: unknown payloads fail closed as
 // permanently undeliverable rather than rendering an empty notification.
@@ -210,30 +208,34 @@ async function loadChannelConfig(
 // hash-only storage rule. A retry mints a fresh capability; earlier ones stay
 // valid until expiry, which is harmless because every one of them is bound to
 // the same reminder, recipient and action, so any of them acking is correct.
-function mintAck(
+async function mintAckUrl(
+	database: Database,
 	row: OutboxRow,
 	ackBaseUrl: string | null,
-): {
-	url: string;
-	store: (database: ChannelDatabase) => Promise<unknown>;
-} | null {
+): Promise<string | null> {
 	// ack_capability.reminder_state_id is notNull and event rows (Task 14) carry
 	// no reminder, so those get no ack action rather than a constraint violation.
 	if (row.reminderStateId === null || ackBaseUrl === null) return null;
 	const token = ackToken();
-	const capability = {
-		id: randomUUID(),
-		tokenHash: hashAckToken(token),
-		reminderStateId: row.reminderStateId,
-		recipientUserId: row.recipientUserId,
-		action: ACK_ACTION,
-		expiresAt: new Date(Date.now() + ACK_TTL_MS),
-	};
-	return {
-		url: `${ackBaseUrl.replace(/\/+$/, "")}${ACK_PATH}/${token}`,
-		store: (database) =>
-			database.insert(tables.ackCapability).values(capability),
-	};
+	await database.transaction(async (tx) => {
+		// The insert's foreign keys otherwise lock the reminder before the user.
+		const [recipient] = await tx
+			.select({ id: tables.user.id })
+			.from(tables.user)
+			.where(eq(tables.user.id, row.recipientUserId))
+			.for("key share");
+		if (!recipient)
+			throw new Error("acknowledgement recipient no longer exists");
+		await tx.insert(tables.ackCapability).values({
+			id: randomUUID(),
+			tokenHash: hashAckToken(token),
+			reminderStateId: row.reminderStateId,
+			recipientUserId: row.recipientUserId,
+			action: ACK_ACTION,
+			expiresAt: new Date(Date.now() + ACK_TTL_MS),
+		});
+	});
+	return `${ackBaseUrl.replace(/\/+$/, "")}${ACK_PATH}/${token}`;
 }
 
 export function createSendFn(deps: DispatchDeps): SendFn {
@@ -294,18 +296,13 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 					error:
 						"email: recipient confirmation required; queued mail discarded",
 				};
-			const send = async (database: ChannelDatabase) => {
-				const ack = mintAck(row, deps.ackBaseUrl);
-				// Mail runs inside the budget's transaction, where this insert would
-				// lock the recipient's user row until SMTP answers. The link works only
-				// after that commit either way, so mail stores it after the send.
-				const isMail = row.channelKind === "email";
-				if (!isMail) await ack?.store(database);
-				const refusal = await deliveryRefusal(database, row);
+			const send = async () => {
+				const ackUrl = await mintAckUrl(deps.database, row, deps.ackBaseUrl);
+				const refusal = await deliveryRefusal(deps.database, row);
 				if (refusal) return refusal;
-				const result = await adapter.send(
+				return await adapter.send(
 					channel.config,
-					{ ...payload, ackUrl: ack?.url ?? null },
+					{ ...payload, ackUrl },
 					{
 						allowedPrivateCIDRs: deps.allowedPrivateCIDRs,
 						deadlineMs: deps.deadlineMs,
@@ -313,12 +310,10 @@ export function createSendFn(deps: DispatchDeps): SendFn {
 						fetch: deps.fetch,
 					},
 				);
-				if (isMail) await ack?.store(database);
-				return result;
 			};
 			return row.channelKind === "email"
 				? await withEmailBudget(deps.database, row.recipientUserId, send)
-				: await send(deps.database);
+				: await send();
 		} catch (error) {
 			if (error instanceof EmailBudgetExhausted)
 				return {

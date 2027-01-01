@@ -190,15 +190,20 @@ export function createNativeDelivery(
 			if (!("send" in checked)) return checked;
 			const { target } = checked;
 			const outcome = await checked.send();
-			if (outcome.expired)
-				await database.transaction(async (tx) => {
-					await tx.execute(
-						sql`select set_config('ditero.user_id', ${row.recipientUserId}, true)`,
-					);
-					await tx.execute(
-						sql`delete from native_push_registration where id=${target.id} and config_ciphertext=${target.config_ciphertext}`,
-					);
-				});
+			if (outcome.expired) {
+				try {
+					await database.transaction(async (tx) => {
+						await tx.execute(
+							sql`select set_config('ditero.user_id', ${row.recipientUserId}, true)`,
+						);
+						await tx.execute(
+							sql`delete from native_push_registration where id=${target.id} and config_ciphertext=${target.config_ciphertext}`,
+						);
+					});
+				} catch {
+					console.error("native push: failed to remove expired registration");
+				}
+			}
 			return outcome.result;
 		} catch {
 			return { ok: false as const, error: "native push delivery failed" };

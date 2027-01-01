@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as tables from "../../src/db/schema.ts";
 import type { ChannelKind } from "../../src/domain/notification-channel.ts";
 import { MASKED } from "../../src/domain/notification-channel.ts";
@@ -1005,6 +1005,92 @@ describe("email recipient proof and mail budget", () => {
 
 	beforeEach(async () => {
 		queued = await claimedRow("email-queued", "email", "Task content");
+	});
+
+	it("allows user writes during SMTP and reserves the last token once", async () => {
+		await pool.query(
+			"insert into rate_bucket (key, tokens, refilled_at) values ($1, 1, now())",
+			[emailBudgetKey(USER)],
+		);
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		let calls = 0;
+		const adapter: ChannelAdapter = {
+			kind: "email",
+			async send() {
+				calls++;
+				entered.resolve();
+				await release.promise;
+				return { ok: true, status: 250 };
+			},
+		};
+		const testSend = () =>
+			testChannel(db, USER, body, { env, adapters: { email: adapter } });
+		const first = Promise.allSettled([testSend()]);
+		try {
+			await entered.promise;
+			await db.transaction(async (tx) => {
+				await tx.execute(sql`set local lock_timeout = '500ms'`);
+				await tx.execute(
+					sql`update "user" set name = 'Edited during SMTP' where id = ${USER}`,
+				);
+			});
+			await expect(testSend()).rejects.toMatchObject({ code: "email_budget" });
+		} finally {
+			release.resolve();
+			await first;
+		}
+		expect(await first).toEqual([
+			{ status: "fulfilled", value: expect.objectContaining({ ok: true }) },
+		]);
+		expect(calls).toBe(1);
+	});
+
+	it("preserves a mail refusal when refunding its send token fails", async () => {
+		const accepted = stubAdapter({ ok: true, status: 250 }, "email");
+		await testChannel(db, USER, body, {
+			env,
+			adapters: { email: accepted.adapter },
+		});
+		await redeemAckCapability(db, tokenFrom(accepted.ackUrls[0]), "capability");
+		const refusal = { ok: false, status: 422, error: "mailbox rejected" };
+		const refused = stubAdapter(refusal, "email");
+		const send = createSendFn({
+			database: db,
+			allowedPrivateCIDRs: [],
+			deadlineMs: 1000,
+			ackBaseUrl: null,
+			adapters: { email: refused.adapter },
+		});
+		await pool.query(`
+			create function fail_email_refund() returns trigger language plpgsql as $$
+			begin raise exception 'test refund failed'; end $$;
+			create trigger fail_email_refund before update on rate_bucket
+			for each row when (new.key = 'notification-email:ch-user' and new.tokens > old.tokens)
+			execute function fail_email_refund()
+		`);
+		const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			await expect(
+				testChannel(db, USER, body, {
+					env,
+					adapters: { email: refused.adapter },
+				}),
+			).resolves.toEqual({
+				ok: false,
+				reason: "Server rejected the request",
+			});
+			expect(await send(queued, new AbortController().signal)).toEqual(refusal);
+			expect(logged.mock.calls).toEqual([
+				["notifications: failed to refund an email send token"],
+				["notifications: failed to refund an email send token"],
+			]);
+		} finally {
+			logged.mockRestore();
+			await pool.query(
+				"drop trigger fail_email_refund on rate_bucket; drop function fail_email_refund()",
+			);
+		}
 	});
 
 	it("keeps mail pending until the recipient redeems verification and resets proof on address change", async () => {

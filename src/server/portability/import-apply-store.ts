@@ -144,10 +144,11 @@ export async function applyImportBatch(
 	};
 	let authority: V4ApplyAuthority | undefined;
 	let discoveredVersion: number | undefined;
+	const legacyAssigneeScope = new Set([ownerId]);
 	return importTransaction(
 		pool,
 		ownerId,
-		async (client) => {
+		async (client, liveUserIds) => {
 			const job = (
 				await client.query<{
 					source_id: string;
@@ -295,36 +296,49 @@ export async function applyImportBatch(
 				)
 					fail("invalid-plan-evidence");
 			}
-			// The v4 discovery callback already locked every authority user in ID order.
-			const assigneeIds = [
+			if (
+				!v4 &&
+				assignments.some(
+					(item) =>
+						!legacyAssigneeScope.has(
+							item.dependencyProof?.assignee?.targetUserId ?? "",
+						),
+				)
+			)
+				fail("import-concurrent-retry");
+			const workspaces = [
 				...new Set(
-					assignments.map(
-						(item) => item.dependencyProof?.assignee?.targetUserId,
-					),
+					supported.map((item) => item.dependencyProof?.workspace.targetId),
 				),
 			].sort();
-			const activeAssignees = new Set(
-				v4
-					? assigneeIds.filter(
-							(id): id is string =>
-								typeof id === "string" && !!authority?.userIds.has(id),
-						)
-					: assignments.length
-						? (
-								await client.query<{ id: string }>(
-									'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
-									[assigneeIds],
-								)
-							).rows.map((row) => row.id)
-						: [],
+			if (workspaces.includes(undefined)) fail("invalid-plan-evidence");
+			const membershipIds = assignments.map(
+				(item) => item.dependencyProof?.assignee?.membershipId,
 			);
-			const membershipIds = [
-				...new Set(
-					assignments.map(
-						(item) => item.dependencyProof?.assignee?.membershipId,
-					),
-				),
-			].sort();
+			let legacySeats: {
+				id: string;
+				user_id: string;
+				workspace_id: string;
+				role: Role;
+			}[] = [];
+			if (!v4) {
+				const locked = await client.query(
+					`select w.id from workspace w where w.id = any($1::text[]) and exists (
+					 select 1 from membership where workspace_id = w.id and user_id = $2
+					) order by w.id collate "C" for share`,
+					[workspaces, ownerId],
+				);
+				if (locked.rowCount === workspaces.length) {
+					legacySeats = (
+						await client.query<(typeof legacySeats)[number]>(
+							`select id, user_id, workspace_id, role from membership
+						 where workspace_id = any($2::text[]) and (user_id = $1 or id = any($3::text[]))
+						 order by id collate "C" for share`,
+							[ownerId, workspaces, membershipIds],
+						)
+					).rows;
+				}
+			}
 			let v4Seats: Awaited<ReturnType<typeof lockV4ApplyAuthority>> | undefined;
 			if (v4 && authority) {
 				try {
@@ -349,43 +363,20 @@ export async function applyImportBatch(
 			const assigneeSeats = new Map(
 				v4Seats
 					? [...v4Seats.values()].map((seat) => [seat.id, seat] as const)
-					: assignments.length
-						? (
-								await client.query<{
-									id: string;
-									user_id: string;
-									workspace_id: string;
-								}>(
-									'select id, user_id, workspace_id from membership where id = any($1::text[]) order by id collate "C" for share',
-									[membershipIds],
-								)
-							).rows.map((row) => [row.id, row] as const)
-						: [],
+					: legacySeats.map((row) => [row.id, row] as const),
 			);
-			const workspaces = [
-				...new Set(
-					supported.map((item) => item.dependencyProof?.workspace.targetId),
-				),
-			].sort();
-			if (workspaces.includes(undefined)) fail("invalid-plan-evidence");
 			const workspaceAuthority = v4
-				? {
-						rows: workspaces.flatMap((id) =>
-							[...(v4Seats?.values() ?? [])]
-								.filter(
-									(seat) =>
-										seat.workspace_id === id && seat.user_id === ownerId,
-								)
-								.map((seat) => ({ role: seat.role as Role })),
-						),
-					}
-				: await client.query<{ role: Role }>(
-						`select m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by w.id collate "C", m.id collate "C" for share of w, m`,
-						[ownerId, workspaces],
-					);
+				? workspaces.flatMap((id) =>
+						[...(v4Seats?.values() ?? [])]
+							.filter(
+								(seat) => seat.workspace_id === id && seat.user_id === ownerId,
+							)
+							.map((seat) => ({ role: seat.role as Role })),
+					)
+				: legacySeats.filter((seat) => seat.user_id === ownerId);
 			if (
-				workspaceAuthority.rows.length !== workspaces.length ||
-				workspaceAuthority.rows.some((row) => !WRITE_ROLES.has(row.role))
+				workspaceAuthority.length !== workspaces.length ||
+				workspaceAuthority.some((row) => !WRITE_ROLES.has(row.role))
 			) {
 				if (!run) fail("invalid-workspace-mapping", 403);
 				await client.query(
@@ -542,7 +533,7 @@ export async function applyImportBatch(
 						const seat = assignee && assigneeSeats.get(assignee.membershipId);
 						if (
 							!assignee ||
-							!activeAssignees.has(assignee.targetUserId) ||
+							!liveUserIds.has(assignee.targetUserId) ||
 							!seat ||
 							seat.user_id !== assignee.targetUserId ||
 							seat.workspace_id !== assignee.workspaceId
@@ -965,6 +956,22 @@ export async function applyImportBatch(
 					[jobId, ownerId],
 				)
 			).rows[0]?.planner_version;
+			if (discoveredVersion === 3) {
+				// The run may advance before the owner lock. Recheck the next
+				// batch's assignees before taking any workspace locks.
+				const batch = await client.query<{ user_id: string }>(
+					`select dependency_proof->'assignee'->>'targetUserId' as user_id from (
+					 select i.collection, i.disposition, i.dependency_proof from import_item i
+					 left join import_run r on r.job_id = i.job_id and r.owner_user_id = $2
+					 where i.job_id = $1 and i.ordinal >= coalesce(r.next_ordinal, 0)
+					 order by i.ordinal limit 100
+					) i where collection = 'assignments' and disposition = 'ensure'
+					and dependency_proof->'assignee'->>'targetUserId' is not null`,
+					[jobId, ownerId],
+				);
+				for (const { user_id } of batch.rows) legacyAssigneeScope.add(user_id);
+				return { optional: [...legacyAssigneeScope] };
+			}
 			if (discoveredVersion !== 4 && discoveredVersion !== 5) return [];
 			authority = await discoverV4ApplyAuthority(client, ownerId, jobId);
 			return [...authority.userIds];

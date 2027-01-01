@@ -324,6 +324,53 @@ test("each device has independent idempotency, retry, opaque encrypted requests,
 		[user],
 	);
 });
+test("expired push stays permanent when removing the registration fails", async () => {
+	await pool.query("delete from native_push_registration where user_id=$1", [
+		user,
+	]);
+	const target = await device();
+	await enqueue();
+	const [row] = await claimBatch(db, 100, "native-fixture");
+	expect(row.nativeRegistrationId).toBe(target.id);
+	const send = createSendFn({
+		database: db,
+		allowedPrivateCIDRs: [],
+		deadlineMs: 2000,
+		ackBaseUrl: null,
+		nativeConfiguration: configuration,
+		fetch: async () => new Response("", { status: 410 }),
+	});
+	await pool.query(`
+		create function reject_push_cleanup() returns trigger language plpgsql as $$
+		begin raise exception 'test registration delete failed'; end $$;
+		create trigger reject_push_cleanup before delete on native_push_registration
+		for each row execute function reject_push_cleanup()
+	`);
+	try {
+		const result = await send(row, ctx.signal);
+		await completeDelivery(db, row, result, "native-fixture");
+		expect(
+			(
+				await pool.query("select status from notification_outbox where id=$1", [
+					row.id,
+				])
+			).rows,
+		).toEqual([{ status: "failed" }]);
+		expect(
+			(
+				await pool.query(
+					"select id from native_push_registration where id=$1",
+					[target.id],
+				)
+			).rowCount,
+		).toBe(1);
+	} finally {
+		await pool.query(
+			"drop trigger reject_push_cleanup on native_push_registration; drop function reject_push_cleanup()",
+		);
+		await pool.query("delete from notification_outbox where id=$1", [row.id]);
+	}
+});
 test("quiet hours defer native rows; revoke, replacement, expiration and membership loss prevent dispatch", async () => {
 	await pool.query("delete from native_push_registration where user_id=$1", [
 		user,
