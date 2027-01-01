@@ -722,6 +722,13 @@
       "when": 1798808339095,
       "tag": "0102_reserve_private_workspace_ids",
       "breakpoints": true
+    },
+    {
+      "idx": 103,
+      "version": "7",
+      "when": 1798829324809,
+      "tag": "0103_allow_private_workspace_rows",
+      "breakpoints": true
     }
   ]
 }

@@ -499,8 +499,11 @@ test("native revocation removes only its own session and invalidates already iss
 		keys: createLocalJWKSet(await jwks.json()),
 		...zeroAuthConfig(),
 	});
-	for (const token of [issued, otherIssued, browserIssued])
-		expect(await verify(`Bearer ${token}`)).toEqual({ id: subject.id });
+	const native = { id: subject.id, kind: "native" };
+	const browser = { id: subject.id, kind: "browser" };
+	expect(await verify(`Bearer ${issued}`)).toEqual(native);
+	expect(await verify(`Bearer ${otherIssued}`)).toEqual(native);
+	expect(await verify(`Bearer ${browserIssued}`)).toEqual(browser);
 
 	const response = expectPrivate(await revoke(bearer(subject.token)), 200);
 	expect(await response.json()).toEqual({ revoked: true });
@@ -515,8 +518,8 @@ test("native revocation removes only its own session and invalidates already iss
 	);
 	expectPrivate(await revoke(bearer(subject.token)), 401);
 	expect(await verify(`Bearer ${issued}`)).toBeUndefined();
-	for (const token of [otherIssued, browserIssued])
-		expect(await verify(`Bearer ${token}`)).toEqual({ id: subject.id });
+	expect(await verify(`Bearer ${otherIssued}`)).toEqual(native);
+	expect(await verify(`Bearer ${browserIssued}`)).toEqual(browser);
 	expectPrivate(await profile(bearer(other.token)), 200);
 	expectPrivate(await profile(bearer(foreign.token)), 200);
 	expect(

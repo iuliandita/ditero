@@ -67,6 +67,14 @@ unknown addresses. Origin, body and per-IP checks run before charging it. Budget
 checks and mail delivery remain detached from the request; recipient keys are
 normalized and hashed.
 
+## Reserved: private workspaces
+
+`DITERO_PRIVATE_WORKSPACES` is reserved for a later release and does nothing yet.
+Leave it unset. Startup stops if it is `true` while `DITERO_E2E_ENABLED` is not,
+or if it is neither `true` nor `false`. Startup also stops if encryption is off
+and the database already contains a private workspace. In that case, set
+`DITERO_E2E_ENABLED=true` and restart.
+
 ## Email invitation confirmation
 
 Configure `DITERO_SMTP_HOST` and a public URL before requiring mailbox confirmation

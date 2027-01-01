@@ -26,7 +26,8 @@ const password = randomBytes(24).toString("hex");
 const migrationsFolder = fileURLToPath(
 	new URL("../../drizzle", import.meta.url),
 );
-const tag = "0102_reserve_private_workspace_ids";
+const reservationTag = "0102_reserve_private_workspace_ids";
+const scopeTag = "0103_allow_private_workspace_rows";
 
 function connect(role?: string) {
 	const url = new URL(databaseURL as string);
@@ -42,17 +43,7 @@ const owner = connect(ownerRole);
 const runtime = connect(runtimeRole);
 const reserved = `${PRIVATE_ID_PREFIX}reserved`;
 
-beforeAll(async () => {
-	for (const role of [ownerRole, runtimeRole])
-		await server.query(
-			`create role "${role}" login password '${password}' nosuperuser nocreatedb nocreaterole noinherit nobypassrls`,
-		);
-	await server.query(`create database "${database}" owner "${ownerRole}"`);
-	await owner.query(`grant usage on schema public to "${runtimeRole}"`);
-	await owner.query(
-		`alter default privileges in schema public grant select, insert, update, delete on tables to "${runtimeRole}"`,
-	);
-
+async function migrateTo(tag: string, inclusive = true) {
 	const journal = JSON.parse(
 		readFileSync(join(migrationsFolder, "meta/_journal.json"), "utf8"),
 	) as {
@@ -63,7 +54,7 @@ beforeAll(async () => {
 	const baseline = mkdtempSync(join(tmpdir(), "ditero-private-ids-"));
 	try {
 		mkdirSync(join(baseline, "meta"));
-		const entries = journal.entries.slice(0, index);
+		const entries = journal.entries.slice(0, index + Number(inclusive));
 		writeFileSync(
 			join(baseline, "meta/_journal.json"),
 			JSON.stringify({ ...journal, entries }),
@@ -77,6 +68,19 @@ beforeAll(async () => {
 	} finally {
 		rmSync(baseline, { recursive: true, force: true });
 	}
+}
+
+beforeAll(async () => {
+	for (const role of [ownerRole, runtimeRole])
+		await server.query(
+			`create role "${role}" login password '${password}' nosuperuser nocreatedb nocreaterole noinherit nobypassrls`,
+		);
+	await server.query(`create database "${database}" owner "${ownerRole}"`);
+	await owner.query(`grant usage on schema public to "${runtimeRole}"`);
+	await owner.query(
+		`alter default privileges in schema public grant select, insert, update, delete on tables to "${runtimeRole}"`,
+	);
+	await migrateTo(reservationTag, false);
 	await runtime.query(`
 		insert into "user" (id, name, email) values ('owner', 'Owner', 'owner@example.test');
 		insert into workspace (id, name, owner_id) values ('legacy-space', 'Shared', 'owner');
@@ -85,6 +89,10 @@ beforeAll(async () => {
 		values ('legacy-list', 'legacy-space', 'owner', 'List', 'a0');
 		insert into task (id, list_id, title, quantity, sort_key)
 		values ('legacy-task', 'legacy-list', 'Standard task', 'half a bottle', 'a0');
+		insert into habit_log (id, habit_id, date, status, completed_by)
+		values ('legacy-log', 'legacy-task', '2026-01-01', 'done', 'owner');
+		insert into karma_event (id, task_id, user_id, date, delta, reason)
+		values ('legacy-karma', null, 'owner', '2026-01-01', 1, 'legacy award');
 	`);
 }, 60_000);
 
@@ -125,9 +133,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 		"update workspace_access_scope set workspace_id = $1 where id = 'legacy-seat'",
 		[reserved],
 	);
-	await expect(
-		migrate(drizzle(owner), { migrationsFolder }),
-	).rejects.toMatchObject({
+	await expect(migrateTo(reservationTag)).rejects.toMatchObject({
 		cause: {
 			message: expect.stringContaining(
 				"existing IDs in public.workspace_access_scope",
@@ -142,7 +148,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 		"update workspace_access_scope set workspace_id = 'legacy-space' where id = 'legacy-seat'",
 	);
 
-	await migrate(drizzle(owner), { migrationsFolder });
+	await migrateTo(reservationTag);
 	const count = await constraintCount();
 	expect(count).toBe(19);
 	const journal = async () =>
@@ -152,7 +158,7 @@ test("the upgrade refuses an existing reserved ID without modifying data, and re
 			)
 		).rows;
 	const applied = await journal();
-	await migrate(drizzle(owner), { migrationsFolder });
+	await migrateTo(reservationTag);
 	expect(await constraintCount()).toBe(count);
 	expect(await journal()).toEqual(applied);
 	expect(await data()).toEqual(legacyTask);
@@ -213,3 +219,125 @@ test("plain SQL cannot write a reserved ID under the runtime role", async () => 
 		},
 	]);
 });
+
+test("the scope upgrade times out on a writer, rolls back, and preserves legacy writes", async () => {
+	const migrateScope = () => migrateTo(scopeTag);
+	const beforePublication = await publication();
+	const checkState = async () =>
+		(
+			await owner.query(`
+			select conname, convalidated, pg_get_constraintdef(oid) as definition from pg_constraint
+			where conname like '%#_standard#_ids' escape '#'
+			   or conname like '%#_scope#_ids' escape '#'
+			order by conname
+		`)
+		).rows;
+	const migrationState = async () =>
+		(
+			await owner.query(
+				"select * from drizzle.__drizzle_migrations order by id",
+			)
+		).rows;
+	const tables = [
+		"habit_log",
+		"karma_event",
+		"list",
+		"membership",
+		"task",
+		"workspace",
+		"workspace_access_scope",
+	];
+	const standardRows = () =>
+		Promise.all(
+			tables.map(
+				async (table) =>
+					(await owner.query(`select * from ${table} order by id`)).rows,
+			),
+		);
+	const oldChecks = await checkState();
+	const oldJournal = await migrationState();
+	const legacy = await standardRows();
+	expect(oldChecks).toHaveLength(19);
+	expect(legacy.every((rows) => rows.length === 1)).toBe(true);
+
+	const writer = await runtime.connect();
+	try {
+		await writer.query("begin");
+		expect(
+			(
+				await writer.query(
+					"update task set title = title where id = 'legacy-task'",
+				)
+			).rowCount,
+		).toBe(1);
+		await owner.query("set statement_timeout = '8s'");
+		await expect(migrateScope()).rejects.toMatchObject({
+			query: expect.stringMatching(/^\s*LOCK TABLE\b/),
+			cause: { code: "55P03" },
+		});
+	} finally {
+		await writer.query("rollback");
+		writer.release();
+		await owner.query("reset statement_timeout");
+	}
+	expect(await checkState()).toEqual(oldChecks);
+	expect(await migrationState()).toEqual(oldJournal);
+
+	// An absent old check must also roll back changes made to earlier tables.
+	await owner.query(
+		"alter table workspace_access_scope rename constraint workspace_access_scope_standard_ids to drifted_check",
+	);
+	try {
+		await expect(migrateScope()).rejects.toMatchObject({
+			cause: { code: "42704" },
+		});
+		expect(await checkState()).toEqual(
+			oldChecks.filter(
+				({ conname }) => conname !== "workspace_access_scope_standard_ids",
+			),
+		);
+		expect(await migrationState()).toEqual(oldJournal);
+	} finally {
+		await owner.query(
+			"alter table workspace_access_scope rename constraint drifted_check to workspace_access_scope_standard_ids",
+		);
+	}
+
+	await migrateScope();
+	const migratedChecks = await checkState();
+	expect(migratedChecks).toHaveLength(19);
+	expect(
+		migratedChecks.filter(({ conname }) => conname.endsWith("_standard_ids")),
+	).toEqual(
+		oldChecks.filter(({ conname }) =>
+			tables.every((table) => conname !== `${table}_standard_ids`),
+		),
+	);
+	expect(
+		migratedChecks
+			.filter(({ conname }) => conname.endsWith("_scope_ids"))
+			.map(({ conname, convalidated }) => ({ conname, convalidated })),
+	).toEqual(
+		expect.arrayContaining(
+			tables.map((table) => ({
+				conname: `${table}_scope_ids`,
+				convalidated: false,
+			})),
+		),
+	);
+	expect(await migrationState()).toHaveLength(oldJournal.length + 1);
+	expect(await publication()).toEqual(beforePublication);
+	expect(await standardRows()).toEqual(legacy);
+
+	await runtime.query(`
+		update workspace set name = 'dtxt1.1.fake' where id = 'legacy-space';
+		update membership set role = 'admin' where id = 'legacy-seat';
+		update task set notes = 'Plain notes', priority = 4, urgent = true where id = 'legacy-task';
+	`);
+	expect(
+		(await owner.query("select * from workspace_access_scope")).rows,
+	).toEqual(legacy[6]);
+	expect(
+		(await runtime.query("select notes, priority, urgent from task")).rows,
+	).toEqual([{ notes: "Plain notes", priority: 4, urgent: true }]);
+}, 20_000);

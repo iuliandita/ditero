@@ -1,7 +1,9 @@
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { Pool } from "pg";
 import { afterAll, expect, test } from "vitest";
+import { deriveTextKey, sealText } from "../../src/domain/e2e/text.ts";
 import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
+import { newPrivateId } from "../../src/domain/private-workspace.ts";
 import { queries } from "../../src/zero/queries.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 
@@ -10,6 +12,9 @@ if (!databaseURL) throw new Error("DATABASE_URL is required");
 const pool = new Pool({ connectionString: databaseURL });
 afterAll(() => pool.end());
 const p = PRIVATE_ID_PREFIX;
+const privateWorkspace = newPrivateId();
+const privateList = newPrivateId();
+const privateTask = newPrivateId();
 const eventId = "00000000-0000-4000-8000-000000000001";
 
 test("standard sync hides reserved rows and related rows even when the caller belongs to both workspaces", async () => {
@@ -17,13 +22,56 @@ test("standard sync hides reserved rows and related rows even when the caller be
 	try {
 		await client.query("begin");
 		await client.query("set local statement_timeout = '5s'");
-		// Model an upgraded database with private data. The migration's own
-		// test covers the constraints that prohibit this in the current release.
-		const constraints = await client.query<{ ddl: string }>(`
+		// Keep the read guards exercised against both valid private content and
+		// deliberately mixed rows. Roll back the fixture and DDL together.
+		const malformedChecks = [
+			"attachment_standard_ids",
+			"comment_standard_ids",
+			"dashboard_standard_ids",
+			"focus_session_standard_ids",
+			"folder_standard_ids",
+			"habit_log_scope_ids",
+			"invite_standard_ids",
+			"karma_event_scope_ids",
+			"label_standard_ids",
+			"list_scope_ids",
+			"membership_scope_ids",
+			"reminder_state_standard_ids",
+			"task_scope_ids",
+			"task_assignee_standard_ids",
+			"task_label_standard_ids",
+			"template_standard_ids",
+			"view_standard_ids",
+			"workspace_access_scope_scope_ids",
+		];
+		const constraints = await client.query<{ ddl: string }>(
+			`
 			select format('alter table %s drop constraint %I', conrelid::regclass, conname) as ddl
-			from pg_constraint where conname like '%#_standard#_ids' escape '#'
-		`);
+			from pg_constraint where connamespace = 'public'::regnamespace and conname = any($1)
+		`,
+			[malformedChecks],
+		);
+		expect(constraints.rowCount).toBe(malformedChecks.length);
 		for (const { ddl } of constraints.rows) await client.query(ddl);
+		const key = await deriveTextKey(new Uint8Array(32), privateWorkspace, 1);
+		const sealedName = await sealText(
+			"Hidden workspace",
+			key,
+			"workspace.name",
+			privateWorkspace,
+		);
+		const sealedList = await sealText(
+			"Hidden list",
+			key,
+			"list.title",
+			privateList,
+		);
+		const sealedTask = await sealText(
+			"Hidden task",
+			key,
+			"task.title",
+			privateTask,
+		);
 		await client.query(`
 			insert into "user" (id, name, email) values
 				('a1-actor', 'Actor', 'a1-actor@example.test'),
@@ -32,12 +80,12 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				('a1-other', 'Other', 'a1-other@example.test');
 			insert into workspace (id, name, owner_id) values
 				('a1-workspace', 'Standard', 'a1-actor'),
-				('${p}workspace', 'Hidden', 'a1-actor'),
+				('${privateWorkspace}', '${sealedName}', 'a1-actor'),
 				('a1-no-standard-seat', 'Hidden', 'a1-other');
 			insert into membership (id, workspace_id, user_id, role) values
 				('a1-seat', 'a1-workspace', 'a1-actor', 'owner'),
-				('a1-hidden-seat', '${p}workspace', 'a1-actor', 'owner'),
-				('a1-kid-seat', '${p}workspace', 'a1-kid', 'member'),
+				('${privateWorkspace}', '${privateWorkspace}', 'a1-actor', 'owner'),
+				('a1-kid-seat', '${privateWorkspace}', 'a1-kid', 'member'),
 				('${p}seat', 'a1-no-standard-seat', 'a1-actor', 'admin'),
 				('${p}other-seat', 'a1-workspace', 'a1-other', 'member');
 			insert into managed_account (id, user_id, guardian_id) values
@@ -46,14 +94,16 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			insert into folder (id, workspace_id, name, sort_key) values
 				('a1-folder', 'a1-workspace', 'Standard', 'a0'),
 				('${p}folder', 'a1-workspace', 'Hidden', 'a1'),
-				('a1-hidden-folder', '${p}workspace', 'Hidden', 'a0');
+				('a1-hidden-folder', '${privateWorkspace}', 'Hidden', 'a0');
 			insert into list (id, workspace_id, folder_id, owner_id, title, sort_key) values
 				('a1-list', 'a1-workspace', null, 'a1-actor', 'Standard', 'a0'),
+				('${privateList}', '${privateWorkspace}', null, 'a1-actor', '${sealedList}', 'a0'),
 				('${p}list', 'a1-workspace', null, 'a1-actor', 'Hidden', 'a1'),
-				('a1-hidden-list', '${p}workspace', null, 'a1-actor', 'Hidden', 'a0'),
+				('a1-hidden-list', '${privateWorkspace}', null, 'a1-actor', 'Hidden', 'a0'),
 				('a1-private-folder-list', 'a1-workspace', '${p}folder', 'a1-actor', 'Hidden', 'a2');
 			insert into task (id, list_id, title, parent_id, sort_key) values
 				('a1-task', 'a1-list', 'Standard', null, 'a0'),
+				('${privateTask}', '${privateList}', '${sealedTask}', null, 'a0'),
 				('${p}task', 'a1-list', 'Hidden', null, 'a1'),
 				('a1-hidden-task', 'a1-hidden-list', 'Hidden', null, 'a0'),
 				('a1-private-list-task', '${p}list', 'Hidden', null, 'a0'),
@@ -61,7 +111,7 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			insert into label (id, workspace_id, name) values
 				('a1-label', 'a1-workspace', 'Standard'),
 				('${p}label', 'a1-workspace', 'Hidden'),
-				('a1-hidden-label', '${p}workspace', 'Hidden');
+				('a1-hidden-label', '${privateWorkspace}', 'Hidden');
 			insert into task_label (id, task_id, label_id) values
 				('a1-edge', 'a1-task', 'a1-label'),
 				('a1-hidden-label-edge', 'a1-task', '${p}label'),
@@ -77,11 +127,11 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				('${p}comment', 'a1-task', 'a1-actor', 'Hidden');
 			insert into template (id, workspace_id, kind, name, content, created_by) values
 				('a1-template', 'a1-workspace', 'list', 'Standard', '{}', 'a1-actor'),
-				('a1-hidden-template', '${p}workspace', 'list', 'Hidden', '{}', 'a1-actor'),
+				('a1-hidden-template', '${privateWorkspace}', 'list', 'Hidden', '{}', 'a1-actor'),
 				('${p}template', 'a1-workspace', 'list', 'Hidden', '{}', 'a1-actor');
 			insert into invite (id, workspace_id, token, created_by, attach_task_id) values
 				('a1-invite', 'a1-workspace', 'a1-token-a', 'a1-actor', null),
-				('a1-hidden-invite', '${p}workspace', 'a1-token-b', 'a1-actor', null),
+				('a1-hidden-invite', '${privateWorkspace}', 'a1-token-b', 'a1-actor', null),
 				('a1-private-task-invite', 'a1-workspace', 'a1-token-c', 'a1-actor', '${p}task'),
 				('${p}invite', 'a1-workspace', 'a1-token-d', 'a1-actor', null),
 				('a1-private-seat-invite', 'a1-no-standard-seat', 'a1-token-e', 'a1-other', null);
@@ -90,21 +140,21 @@ test("standard sync hides reserved rows and related rows even when the caller be
 			select id, workspace_id, 'task', task_id, 1, 'committed', 'a', 'b', 'c', 10, id, 'a1-actor'
 			from (values
 				('a1-attachment', 'a1-workspace', 'a1-task'),
-				('a1-hidden-attachment', '${p}workspace', 'a1-hidden-task'),
+				('a1-hidden-attachment', '${privateWorkspace}', 'a1-hidden-task'),
 				('a1-private-parent-attachment', 'a1-workspace', '${p}task'),
 				('${p}attachment', 'a1-workspace', 'a1-task')
 			) as fixtures(id, workspace_id, task_id);
 			insert into view (id, workspace_id, owner_id, name, filter, display, sort_key, scope) values
 				('a1-view', null, 'a1-actor', 'Standard', '{}', '{}', 'a0', 'personal'),
 				('a1-shared-view', 'a1-workspace', 'a1-actor', 'Standard', '{}', '{}', 'a1', 'workspace'),
-				('a1-hidden-view', '${p}workspace', 'a1-actor', 'Hidden', '{}', '{}', 'a0', 'workspace'),
-				('a1-private-scope-view', '${p}workspace', 'a1-actor', 'Hidden', '{}', '{}', 'a1', 'personal'),
+				('a1-hidden-view', '${privateWorkspace}', 'a1-actor', 'Hidden', '{}', '{}', 'a0', 'workspace'),
+				('a1-private-scope-view', '${privateWorkspace}', 'a1-actor', 'Hidden', '{}', '{}', 'a1', 'personal'),
 				('${p}view', null, 'a1-actor', 'Hidden', '{}', '{}', 'a2', 'personal');
 			insert into dashboard (id, workspace_id, owner_id, name, sort_key, scope) values
 				('a1-dashboard', null, 'a1-actor', 'Standard', 'a0', 'personal'),
 				('a1-shared-dashboard', 'a1-workspace', 'a1-actor', 'Standard', 'a1', 'workspace'),
-				('a1-hidden-dashboard', '${p}workspace', 'a1-actor', 'Hidden', 'a0', 'workspace'),
-				('a1-private-scope-dashboard', '${p}workspace', 'a1-actor', 'Hidden', 'a1', 'personal'),
+				('a1-hidden-dashboard', '${privateWorkspace}', 'a1-actor', 'Hidden', 'a0', 'workspace'),
+				('a1-private-scope-dashboard', '${privateWorkspace}', 'a1-actor', 'Hidden', 'a1', 'personal'),
 				('${p}dashboard', null, 'a1-actor', 'Hidden', 'a2', 'personal');
 			insert into habit_log (id, habit_id, date, status, completed_by) values
 				('a1-log', 'a1-task', '2026-01-01', 'done', 'a1-actor'),
@@ -202,7 +252,7 @@ test("standard sync hides reserved rows and related rows even when the caller be
 				db.run(
 					queries.dashboards.mine.fn({
 						ctx,
-						args: { workspaceIds: [`${p}workspace`] },
+						args: { workspaceIds: [privateWorkspace] },
 					}),
 				),
 				["a1-dashboard"],
