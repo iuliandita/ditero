@@ -361,12 +361,18 @@ A lost connection, including one that interrupts the response body, can use the 
 if the last identity check did not refuse access.
 A temporary workspace-key list failure also leaves the verified identity eligible for offline
 unlock when the connection drops. The app backs off until it can finish reconciling workspace keys.
+During provisioning backoff, unlocking opens the workspace wraps from the last successful key list.
 An HTTP 401, 403, or 404 from the identity or workspace-key list endpoint locks the browser.
 A 401 while checking pending grants also locks it. A passphrase change keeps the remembered key.
 The tab making a confirmed change stays unlocked and other tabs lock when they see the new wrap.
 During invite enrollment and native sign-in approval, the browser pauses account actions while
 it checks the signed-in account. It shows the check and retries failed requests. The invite
-recovery code stays visible, and confirmation resumes once the check succeeds.
+recovery code stays visible, and confirmation resumes once the check succeeds. A session check
+times out after 15 seconds, including time spent waiting for the response body.
+
+If the recovery save reply is lost or unclear, the browser checks the server before finishing.
+It keeps showing the replacement recovery code while the server is unreachable. When the
+previous code still works, the browser explains this and returns to the reset form.
 
 An HTTP 401 from one of these key endpoints, including one sent by a sign-in proxy, disables
 offline unlock until the browser verifies the account's session or identity again. A confirmed

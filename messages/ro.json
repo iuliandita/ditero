@@ -2172,6 +2172,7 @@
 	"e2e_regenerate_done": "Cod de recuperare nou salvat. Codul vechi nu mai funcționează.",
 	"e2e_rewrap_conflict": "Setările tale de criptare s-au schimbat în altă parte. Reîncarcă și încearcă din nou.",
 	"e2e_rewrap_failed": "Nu s-a putut salva. Încearcă din nou.",
+	"e2e_recovery_save_refused": "Noul cod de recuperare nu funcționează. Codul anterior încă funcționează.",
 	"e2e_recovery_save_unconfirmed": "E posibil ca noua ta frază de acces și noul cod de recuperare să fi fost salvate. Păstrează și codul vechi până verifici care funcționează.",
 	"e2e_rewrap_unconfirmed": "E posibil ca noua ta frază de acces să fi fost salvată. Încearc-o data viitoare când deblochezi.",
 	"e2e_grant_who_overflow": [

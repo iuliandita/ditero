@@ -2,8 +2,39 @@ export class ConnectionRequiredError extends Error {}
 
 const SESSION_CHECK_TIMEOUT_MS = 15_000;
 
-// Only fetch rejection is transport failure. A received HTTP response keeps its
-// existing status/body handling, even if the browser goes offline afterwards.
+async function fetchSession(
+	input: RequestInfo | URL,
+	init?: RequestInit,
+): Promise<Response> {
+	const controller = new AbortController();
+	const caller =
+		init?.signal ?? (input instanceof Request ? input.signal : null);
+	const forwardAbort = () => controller.abort(caller?.reason);
+	if (caller?.aborted) forwardAbort();
+	else caller?.addEventListener("abort", forwardAbort, { once: true });
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		if (controller.signal.aborted) return;
+		timedOut = true;
+		controller.abort();
+	}, SESSION_CHECK_TIMEOUT_MS);
+	try {
+		const response = await fetch(input, { ...init, signal: controller.signal });
+		// Better Auth reads the body after this function returns. Buffer the small
+		// session response within the deadline while preserving its HTTP metadata.
+		if (response.body) await response.clone().arrayBuffer();
+		return response;
+	} catch (error) {
+		if (!timedOut && caller?.aborted) throw caller.reason ?? error;
+		throw new ConnectionRequiredError("Server connection unavailable", {
+			cause: error,
+		});
+	} finally {
+		clearTimeout(timer);
+		caller?.removeEventListener("abort", forwardAbort);
+	}
+}
+
 export async function fetchWithConnectionCheck(
 	input: RequestInfo | URL,
 	init?: RequestInit,
@@ -15,15 +46,8 @@ export async function fetchWithConnectionCheck(
 				: input instanceof URL
 					? input.href
 					: input.url;
-		if (new URL(url, "http://localhost").pathname === "/api/auth/get-session") {
-			const limit = AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS);
-			const signal =
-				init?.signal ?? (input instanceof Request ? input.signal : null);
-			return await fetch(input, {
-				...init,
-				signal: signal ? AbortSignal.any([signal, limit]) : limit,
-			});
-		}
+		if (new URL(url, "http://localhost").pathname === "/api/auth/get-session")
+			return fetchSession(input, init);
 		return await fetch(input, init);
 	} catch (error) {
 		if (error instanceof Error && error.name === "AbortError") throw error;

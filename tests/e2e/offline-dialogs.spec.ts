@@ -125,10 +125,7 @@ test("a newly issued recovery code stays visible and confirmation can retry", as
 	);
 });
 
-test("recovery keeps the replacement code when the save reply is lost", async ({
-	page,
-}) => {
-	test.setTimeout(90_000);
+async function beginRecoveryReset(page: Page) {
 	const code = await beginEnrollment(page);
 	await finishEnrollment(page, code);
 	await page.getByTestId("e2e-lock-now").click();
@@ -138,6 +135,14 @@ test("recovery keeps the replacement code when the save reply is lost", async ({
 	await page.getByTestId("e2e-recover-submit").click();
 	await page.getByTestId("e2e-recover-passphrase").fill(NEW_PASSPHRASE);
 	await page.getByTestId("e2e-recover-passphrase-confirm").fill(NEW_PASSPHRASE);
+	return code;
+}
+
+test("recovery keeps the replacement code when the save reply is lost", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	const code = await beginRecoveryReset(page);
 	const releaseReply = Promise.withResolvers<void>();
 	await page.route("**/api/e2e/identity", async (route) =>
 		route.fulfill({ response: await route.fetch() }),
@@ -179,6 +184,80 @@ test("recovery keeps the replacement code when the save reply is lost", async ({
 			}, latest.passphraseWrapped),
 		)
 		.toBe(true);
+
+	// An inaccessible identity cannot establish which code is current yet.
+	await page.route("**/api/e2e/identity", (route) => route.abort(), {
+		times: 1,
+	});
+	await page.getByTestId("e2e-recover-confirm").fill(issued);
+	await Promise.all([
+		page.waitForEvent("requestfailed", {
+			predicate: (request) =>
+				new URL(request.url()).pathname === "/api/e2e/identity",
+		}),
+		page.getByTestId("e2e-recover-confirm-submit").click(),
+	]);
+	await expect(page.getByTestId("e2e-recover-confirm-submit")).toBeEnabled();
+	await page.keyboard.press("Escape");
+	expect(await readCode(page)).toBe(issued);
+	await page.getByTestId("e2e-recover-confirm-submit").click();
+	await expect(page.getByTestId("e2e-unlock-dialog")).toHaveCount(0, {
+		timeout: DERIVE_TIMEOUT,
+	});
+});
+
+for (const status of [503, 400, 409]) {
+	test(`recovery explains which code works when the server does not save it (${status})`, async ({
+		page,
+	}) => {
+		test.setTimeout(90_000);
+		const previous = await beginRecoveryReset(page);
+		const releaseReply = Promise.withResolvers<void>();
+		await page.route(
+			"**/api/e2e/rewrap",
+			async (route) => {
+				await releaseReply.promise;
+				await route.fulfill({ status });
+			},
+			{ times: 1 },
+		);
+		let issued: string;
+		try {
+			await page.getByTestId("e2e-recover-reset-submit").click();
+			issued = await readCode(page);
+			expect(issued === previous).toBe(false);
+		} finally {
+			releaseReply.resolve();
+		}
+		if (status === 503) {
+			await page.getByTestId("e2e-recover-confirm").fill(issued);
+			await page.getByTestId("e2e-recover-confirm-submit").click();
+		}
+		await expect(page.getByTestId("e2e-recover-reset-error")).toHaveText(
+			"The new recovery code does not work. Your previous code still works.",
+		);
+		await expect(page.getByTestId("e2e-recover-reset-submit")).toBeEnabled();
+	});
+}
+
+test("recovery keeps a saved code when a repeated save returns 409", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	const previous = await beginRecoveryReset(page);
+	await page.route(
+		"**/api/e2e/rewrap",
+		async (route) => {
+			expect((await route.fetch()).ok()).toBe(true);
+			const repeated = await route.fetch();
+			expect(repeated.status()).toBe(409);
+			await route.fulfill({ response: repeated });
+		},
+		{ times: 1 },
+	);
+	await page.getByTestId("e2e-recover-reset-submit").click();
+	const issued = await readCode(page);
+	expect(issued === previous).toBe(false);
 	await page.getByTestId("e2e-recover-confirm").fill(issued);
 	await page.getByTestId("e2e-recover-confirm-submit").click();
 	await expect(page.getByTestId("e2e-unlock-dialog")).toHaveCount(0, {

@@ -2172,6 +2172,7 @@
 	"e2e_regenerate_done": "Nuevo código de recuperación guardado. El código anterior ya no funciona.",
 	"e2e_rewrap_conflict": "Tu configuración de cifrado cambió en otro lugar. Recarga e inténtalo de nuevo.",
 	"e2e_rewrap_failed": "No se pudo guardar. Inténtalo de nuevo.",
+	"e2e_recovery_save_refused": "El nuevo código de recuperación no funciona. Tu código anterior sigue funcionando.",
 	"e2e_recovery_save_unconfirmed": "Puede que se hayan guardado tu nueva frase de contraseña y tu nuevo código de recuperación. Conserva también el código anterior hasta comprobar cuál funciona.",
 	"e2e_rewrap_unconfirmed": "Puede que se haya guardado tu nueva frase de contraseña. Pruébala la próxima vez que desbloquees.",
 	"e2e_grant_who_overflow": [

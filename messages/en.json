@@ -2125,6 +2125,7 @@
 	"e2e_regenerate_done": "New recovery code saved. The old code no longer works.",
 	"e2e_rewrap_conflict": "Your encryption settings changed somewhere else. Reload and try again.",
 	"e2e_rewrap_failed": "That could not be saved. Try again.",
+	"e2e_recovery_save_refused": "The new recovery code does not work. Your previous code still works.",
 	"e2e_recovery_save_unconfirmed": "Your new passphrase and recovery code may have been saved. Keep your previous code too until you verify which one works.",
 	"e2e_rewrap_unconfirmed": "Your new passphrase may have been saved. Try it the next time you unlock.",
 	"e2e_grant_who_overflow": [

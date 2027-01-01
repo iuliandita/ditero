@@ -12,10 +12,12 @@ import {
 	normaliseRecoveryCode,
 	RecoveryCodeError,
 } from "../../../domain/e2e/recovery-code.ts";
+import { E2E_ACCOUNT_HEADER } from "../../../domain/e2e/wire.ts";
 import { m } from "../../../paraglide/messages.js";
 import { createDeriver } from "../../lib/e2e/derive.ts";
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
 import { KeyringError } from "../../lib/e2e/keyring.ts";
+import { readSavedIdentity } from "../../lib/e2e/offline-store.ts";
 import {
 	buildReplacement,
 	fetchRecoveryIdentity,
@@ -27,6 +29,12 @@ import { MIN_PASSPHRASE_LENGTH } from "./EnrollmentWizard.tsx";
 import { RecoveryCodeCard } from "./RecoveryCodeCard.tsx";
 
 type Pane = "code" | "reset" | "display";
+type IssuedCode = {
+	display: string;
+	canonical: string;
+	passphraseWrapped: string;
+	recoveryWrapped: string;
+};
 
 // Shell flow 3. Panes, not a dialog of its own: a user who has just failed a
 // passphrase must not lose the surface they were on, so this renders inside
@@ -46,7 +54,7 @@ export function RecoverDialog({
 }) {
 	const { adoptPrivateKey, identity, refresh, runtime } = useKeyring();
 	// This is the compare-and-set input at the time recovery was opened.
-	const [identityAtOpen] = useState(identity);
+	const [identityAtOpen, setIdentityAtOpen] = useState(identity);
 	const [pane, setPane] = useState<Pane>("code");
 	const [code, setCode] = useState("");
 	const [codeError, setCodeError] = useState<string | null>(null);
@@ -64,10 +72,7 @@ export function RecoverDialog({
 	// would fetch whatever the row holds now, which is what the check exists
 	// to notice has changed.
 	const [previousRecovery, setPreviousRecovery] = useState<string | null>(null);
-	const [issued, setIssued] = useState<{
-		display: string;
-		canonical: string;
-	} | null>(null);
+	const [issued, setIssued] = useState<IssuedCode | null>(null);
 
 	const codeId = useId();
 	const passphraseId = useId();
@@ -80,6 +85,41 @@ export function RecoverDialog({
 	useEffect(() => {
 		onDismissable(pane === "display" ? codeSaved : pane !== "reset" || !busy);
 	}, [pane, busy, codeSaved, onDismissable]);
+
+	async function verifyIssuedSave(pending: IssuedCode): Promise<boolean> {
+		try {
+			const response = await runtime.fetcher("/api/e2e/identity", {
+				credentials: "include",
+				cache: "no-store",
+				headers: { [E2E_ACCOUNT_HEADER]: userId },
+			});
+			const current = response.ok
+				? readSavedIdentity(await response.json())
+				: null;
+			if (!current) return false;
+			if (current.publicKey === identityAtOpen?.publicKey) {
+				if (current.passphraseWrapped === pending.passphraseWrapped)
+					return true;
+				// A later passphrase-only change can leave either recovery code intact.
+				const recovery = await fetchRecoveryIdentity((input, init) =>
+					runtime.fetcher(input, { ...init, cache: "no-store" }),
+				);
+				if (!recovery.enrolled || !recovery.recoveryWrapped) return false;
+				if (recovery.recoveryWrapped === pending.recoveryWrapped) return true;
+				if (recovery.recoveryWrapped === previousRecovery) {
+					setIdentityAtOpen(current);
+					setResetError(m.e2e_recovery_save_refused());
+				} else setResetError(m.e2e_rewrap_conflict());
+			} else setResetError(m.e2e_rewrap_conflict());
+			setIssued(null);
+			setTyped("");
+			setSaveUnconfirmed(false);
+			setPane("reset");
+		} catch {
+			// The server might already hold this code. Leave it on screen.
+		}
+		return false;
+	}
 
 	async function submitCode(): Promise<void> {
 		if (busy || !code) return;
@@ -130,7 +170,7 @@ export function RecoverDialog({
 		onDismissable(false);
 		setBusy(true);
 		setResetError(null);
-		let submitted = false;
+		let pending: IssuedCode | null = null;
 		try {
 			// Both secrets are replaced, mandatorily. Someone here has just
 			// demonstrated they do not know their passphrase, and the code they
@@ -162,28 +202,29 @@ export function RecoverDialog({
 				}),
 				formatVersion: version,
 			};
-			setIssued({ display: recovery.display, canonical: recovery.canonical });
+			pending = {
+				display: recovery.display,
+				canonical: recovery.canonical,
+				passphraseWrapped: replacement.passphrase.wrapped,
+				recoveryWrapped: replacement.recovery.wrapped,
+			};
+			setIssued(pending);
 			setPane("display");
-			submitted = true;
 			await postRewrap(replacement, runtime.fetcher);
 		} catch (error) {
-			if (
-				submitted &&
-				(!(error instanceof RewrapError) ||
-					!error.status ||
-					error.status >= 500)
-			) {
+			if (pending) {
 				setSaveUnconfirmed(true);
 				void refresh();
+				if (
+					error instanceof RewrapError &&
+					error.status &&
+					error.status < 500 &&
+					(await verifyIssuedSave(pending))
+				)
+					setSaveUnconfirmed(false);
 				return;
 			}
-			setIssued(null);
-			setPane("reset");
-			setResetError(
-				error instanceof RewrapError && error.reason === "conflict"
-					? m.e2e_rewrap_conflict()
-					: m.e2e_rewrap_failed(),
-			);
+			setResetError(m.e2e_rewrap_failed());
 		} finally {
 			setBusy(false);
 		}
@@ -206,13 +247,11 @@ export function RecoverDialog({
 			setConfirmError(m.e2e_recovery_confirm_mismatch());
 			return;
 		}
-		setCodeSaved(true);
 		setBusy(true);
 		setConfirmError(null);
-		// The key is in hand and the wraps are already the new ones, so the
-		// device ends unlocked rather than prompting for the passphrase that
-		// was typed one pane ago.
 		try {
+			if (saveUnconfirmed && !(await verifyIssuedSave(issued))) return;
+			setCodeSaved(true);
 			await adoptPrivateKey(privateKey, true);
 		} catch {
 			setConfirmError(m.e2e_identity_unavailable());

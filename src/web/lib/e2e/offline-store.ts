@@ -95,6 +95,21 @@ type ReadResult =
 	| { kind: "saved"; value: SavedKeys }
 	| { kind: "absent" | "invalid" | "forgotten" | "unavailable" };
 
+function parseSavedKeys(raw: string): SavedKeys | null {
+	try {
+		const parsed = savedKeysSchema.safeParse(JSON.parse(raw));
+		if (!parsed.success) return null;
+		const { identity, keys } = parsed.data;
+		return readSavedIdentity(identity) &&
+			(keys === null ||
+				keys.every((row) => isSavedKey(row, identity.publicKey)))
+			? parsed.data
+			: null;
+	} catch {
+		return null;
+	}
+}
+
 // localStorage scopes the browser to the server's origin. The account ID
 // further scopes the copy inside a profile that has used multiple accounts.
 export function createOfflineKeyStore(userId: string) {
@@ -110,22 +125,8 @@ export function createOfflineKeyStore(userId: string) {
 			}
 			if (raw === null) return { kind: "absent" };
 			if (raw === FORGOTTEN) return { kind: "forgotten" };
-			try {
-				const parsed = savedKeysSchema.safeParse(JSON.parse(raw));
-				if (parsed.success) {
-					const { identity, keys } = parsed.data;
-					if (
-						readSavedIdentity(identity) &&
-						(keys === null ||
-							keys.every((row) => isSavedKey(row, identity.publicKey)))
-					) {
-						return { kind: "saved", value: parsed.data };
-					}
-				}
-			} catch {
-				// A damaged or newer copy must never be treated as an enrollment.
-			}
-			return { kind: "invalid" };
+			const value = parseSavedKeys(raw);
+			return value ? { kind: "saved", value } : { kind: "invalid" };
 		},
 		write(
 			identity: SavedIdentity,
@@ -135,13 +136,19 @@ export function createOfflineKeyStore(userId: string) {
 			try {
 				const previous = localStorage.getItem(key);
 				if (previous === FORGOTTEN && !afterUnlock) return true;
+				// A missing list carries no information about workspace access.
+				const saved =
+					keys === null && previous ? parseSavedKeys(previous) : null;
 				const value: SavedKeys = {
 					version: 1,
 					identity: savedIdentitySchema.parse(identity),
 					keys:
 						keys
 							?.map((row) => ownWorkspaceKeySchema.parse(row))
-							.filter((row) => isSavedKey(row, identity.publicKey)) ?? null,
+							.filter((row) => isSavedKey(row, identity.publicKey)) ??
+						(saved?.identity.publicKey === identity.publicKey
+							? saved.keys
+							: null),
 				};
 				const raw = JSON.stringify(value);
 				if (raw !== previous) localStorage.setItem(key, raw);

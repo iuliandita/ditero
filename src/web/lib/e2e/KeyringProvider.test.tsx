@@ -1040,6 +1040,22 @@ it.each([
 	expect(value.offlineKeyCount).toBe(1);
 });
 
+it("browser: unlock opens known keys during provisioning backoff", async () => {
+	await browserSetup();
+	await browserMount();
+	provisionStatus = 503;
+	await browserUnlock();
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	value.lockNow();
+	await settle();
+	expect(await value.workspaceKey("ws_1")).toBeNull();
+	fixture.browserFetcher.mockClear();
+	await browserUnlock();
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
 it("browser: a successful key list cannot reset backoff when provisioning still fails", async () => {
 	await browserSetup();
 	await browserMount();
@@ -1560,18 +1576,22 @@ it("browser: a failed sign-out locks without deleting either copy", async () => 
 	expect(readOfflineAccount()?.userId).toBe(BROWSER_USER);
 });
 
-it("browser: unlocking after a failed sign-out and key-list failure preserves offline workspace wraps", async () => {
+it("browser: unlocking before a failed sign-out refresh returns preserves offline workspace wraps", async () => {
 	await browserSetup();
 	await browserMount();
 	await browserUnlock();
 	const cached = browserStore.read();
 	keysStatus = 503;
+	const identityRead = Promise.withResolvers<Response>();
+	fixture.browserFetcher.mockReturnValueOnce(identityRead.promise);
 	fixture.browserSignOut.mockRejectedValueOnce(new Error("Sign-out failed"));
 	await expect(value.signOut()).rejects.toThrow("Sign-out failed");
 	await settle();
-	expect(value.workspaceKeysUnavailable).toBe(true);
 	await browserUnlock();
 	expect(browserStore.read()).toEqual(cached);
+	identityRead.resolve(Response.json(serverIdentity));
+	await settle();
+	expect(value.workspaceKeysUnavailable).toBe(true);
 	browserUnmount();
 	browserOnline = false;
 	await browserMount(true);

@@ -121,7 +121,12 @@ const GRANT_POLL_MAX_MS = 5 * 60_000;
 const GRANT_PASS_TIMEOUT_MS = 20_000;
 const CLOCK_ROLLBACK_TOLERANCE_MS = 5_000;
 
-type WorkspaceKeyRead = "pending" | "ready" | "offline" | "unavailable";
+type WorkspaceKeyRead =
+	| "pending"
+	| "ready"
+	| "offline"
+	| "unavailable"
+	| "reconciliation-failed";
 
 function isKeyAccessRefusal(error: unknown): error is OwnWorkspaceKeysError {
 	return (
@@ -398,7 +403,9 @@ export function KeyringProvider({
 					let offline =
 						offlineIdentity.current ||
 						(!refreshWhileLocked && keyRead.current === "offline");
-					if (!offline) {
+					const useKnownWraps =
+						!refreshWhileLocked && keyRead.current === "reconciliation-failed";
+					if (!offline && !useKnownWraps) {
 						try {
 							const rows = await fetchOwnWorkspaceKeys(request);
 							assertCurrent();
@@ -452,14 +459,14 @@ export function KeyringProvider({
 						userId,
 						publicKey,
 						ownWraps.current ?? [],
-						offline ? undefined : request,
+						offline || useKnownWraps ? undefined : request,
 					);
 					assertCurrent();
 					if (keyring.privateKey() !== openedWith) return;
 					keyring.retainWdks(loaded);
 					workspaceKeys.current = loaded;
 					setOfflineKeyCount(loaded.length);
-					if (offline) {
+					if (offline || useKnownWraps) {
 						offlineHydrated.current = true;
 						return;
 					}
@@ -491,7 +498,7 @@ export function KeyringProvider({
 						updateKeyRead(
 							error instanceof ConnectionRequiredError
 								? "offline"
-								: "unavailable",
+								: "reconciliation-failed",
 						);
 						return;
 					}
@@ -645,12 +652,6 @@ export function KeyringProvider({
 			}
 			if (offline && saved?.keys && sameIdentity(saved.identity, next))
 				applyOwnWraps(saved.keys);
-			// A failed sign-out retires memory before the server decides.
-			if (
-				ownWraps.current === null &&
-				saved?.identity.publicKey === next.publicKey
-			)
-				ownWraps.current = saved.keys;
 			offlineIdentity.current = offline;
 			sync();
 			setIdentityMode(offline ? "offline" : "online");
@@ -923,7 +924,9 @@ export function KeyringProvider({
 			lockedByTimeout,
 			offline: offlineOnly || identityMode === "offline",
 			offlineKeyCount: state === "ready" ? offlineKeyCount : 0,
-			workspaceKeysUnavailable: workspaceRead === "unavailable",
+			workspaceKeysUnavailable:
+				workspaceRead === "unavailable" ||
+				workspaceRead === "reconciliation-failed",
 			hasSavedCopy,
 			storageUnavailable,
 			forgetDevice: offlineStore

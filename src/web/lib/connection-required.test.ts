@@ -53,36 +53,85 @@ test("session decisions preserve HTTP errors and response parsing errors even wh
 	expect(isConnectionFailure(new ConnectionRequiredError())).toBe(true);
 });
 
-test("a hung browser session check has a time limit", async () => {
+test("session checks work without AbortSignal.any or AbortSignal.timeout", async () => {
 	vi.useFakeTimers();
-	const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-		const controller = new AbortController();
-		setTimeout(
-			() => controller.abort(new DOMException("timed out", "TimeoutError")),
-			ms,
-		);
-		return controller.signal;
-	});
+	vi.stubGlobal("AbortSignal", { any: undefined, timeout: undefined });
+	const caller = new AbortController();
+	const remove = vi.spyOn(caller.signal, "removeEventListener");
 	vi.stubGlobal(
 		"fetch",
-		(_input: RequestInfo | URL, init?: RequestInit) =>
-			new Promise<Response>((_resolve, reject) => {
-				init?.signal?.addEventListener("abort", () =>
-					reject(init.signal?.reason),
-				);
-			}),
+		vi.fn().mockResolvedValue(Response.json({ user: "signed in" })),
 	);
-	try {
-		const pending = fetchWithConnectionCheck("/api/auth/get-session");
-		expect(timeout).toHaveBeenCalledWith(15_000);
-		const failure = expect(pending).rejects.toBeInstanceOf(
-			ConnectionRequiredError,
+
+	const response = await fetchWithConnectionCheck("/api/auth/get-session", {
+		signal: caller.signal,
+	});
+	expect(await response.json()).toEqual({ user: "signed in" });
+	expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+test.each([
+	"headers",
+	"body",
+] as const)("a session deadline while waiting for %s counts as a lost connection", async (phase) => {
+	vi.useFakeTimers();
+	vi.stubGlobal("fetch", (_input: RequestInfo | URL, init: RequestInit) => {
+		const error = new DOMException("Aborted", "AbortError");
+		if (phase === "headers") {
+			return new Promise<Response>((_resolve, reject) => {
+				init.signal?.addEventListener("abort", () => reject(error));
+			});
+		}
+		return Promise.resolve(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						init.signal?.addEventListener("abort", () =>
+							controller.error(error),
+						);
+					},
+				}),
+			),
 		);
-		await vi.advanceTimersByTimeAsync(15_000);
-		await failure;
-	} finally {
-		timeout.mockRestore();
-	}
+	});
+
+	const pending = fetchWithConnectionCheck("/api/auth/get-session");
+	const failure = expect(pending).rejects.toBeInstanceOf(
+		ConnectionRequiredError,
+	);
+	await vi.advanceTimersByTimeAsync(15_000);
+	await failure;
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+test("aborting the caller stays an abort and cancels the session timer", async () => {
+	vi.useFakeTimers();
+	vi.stubGlobal("fetch", (_input: RequestInfo | URL, init: RequestInit) =>
+		Promise.resolve(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						init.signal?.addEventListener("abort", () =>
+							controller.error(init.signal?.reason),
+						);
+					},
+				}),
+			),
+		),
+	);
+	const caller = new AbortController();
+	const reason = new DOMException("Superseded", "AbortError");
+	const remove = vi.spyOn(caller.signal, "removeEventListener");
+	const pending = fetchWithConnectionCheck("/api/auth/get-session", {
+		signal: caller.signal,
+	});
+	const failure = expect(pending).rejects.toBe(reason);
+	await vi.advanceTimersByTimeAsync(1);
+	caller.abort(reason);
+	await failure;
+	expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
+	expect(vi.getTimerCount()).toBe(0);
 });
 
 test("retries online and manually, coalesces pending attempts, caps backoff and stops on disposal", async () => {
