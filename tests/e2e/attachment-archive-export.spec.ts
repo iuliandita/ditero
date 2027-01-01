@@ -766,6 +766,12 @@ test("archive export: accepted writes wait and closing cancels a real content re
 		release();
 		await page.unroute("**/api/portability/export?version=2");
 	}
+	// Another read of this account holds the one admitted slot.
+	await page.route(
+		"**/api/portability/export?version=2",
+		(route) => route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
+		{ times: 1 },
+	);
 	await page
 		.getByRole("button", { name: "Export data and attachments", exact: true })
 		.click();

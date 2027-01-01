@@ -2,7 +2,7 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "a390eaeafd10de292370aa16b73a6c697c59a317c8b0b494a9f6112bf09ecec3",
+			"sourceDigest": "ec9cf168c393b37738226784cf4e73d041a07f5ba070fd491452d7972f64bb5c",
 			"docs": ["docs/security.md"],
 			"note": "Documents what sign-out, account switching and account deletion remove from the browser, and what keeping unsynced edits leaves behind."
 		},
