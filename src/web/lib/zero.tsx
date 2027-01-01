@@ -21,6 +21,7 @@ import {
 	withoutCopies,
 } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
+import { createRefusedEdits, type RefusedEdits } from "./refused-edits.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
 	createSyncTracker,
@@ -61,6 +62,12 @@ export function useExportBoundary() {
 	return boundary;
 }
 
+const RefusedEditsContext = createContext<RefusedEdits | null>(null);
+// Null where the host cannot reach the list; see ZeroRuntime.
+export function useRefusedEditsStore(): RefusedEdits | null {
+	return useContext(RefusedEditsContext);
+}
+
 export function useSyncTracker(): SyncTracker {
 	const tracker = useContext(SyncTrackerContext);
 	if (!tracker) throw new Error("useSyncTracker outside AppZeroProvider");
@@ -80,6 +87,7 @@ export function AppZeroProvider({
 		zero: ZeroClient;
 		endpoint: string;
 		tracker: SyncTracker;
+		refusedEdits: RefusedEdits | null;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
 	} | null>(null);
 	const [earlierEdits, setEarlierEdits] = useState<{
@@ -123,6 +131,7 @@ export function AppZeroProvider({
 		let stopConnectionWatch: (() => void) | undefined;
 		let stopQueueWatch: (() => void) | undefined;
 		let stopExportWatch: (() => void) | undefined;
+		let stopRefusedWatch: (() => void) | undefined;
 		let exportBoundary: ReturnType<typeof createExportBoundary> | undefined;
 		let cancelled = false;
 		const stopAnswering = answerReplicaRemoval(userID, () => {
@@ -142,6 +151,8 @@ export function AppZeroProvider({
 				userID,
 				() => {
 					const tracker = createSyncTracker();
+					const source = runtime.refusedEdits?.(userID);
+					const refusedEdits = source ? createRefusedEdits(source) : null;
 					let storageFailure: { inMemory: boolean } | undefined;
 					const instance = createZeroClient({
 						userID,
@@ -162,6 +173,7 @@ export function AppZeroProvider({
 							stopConnectionWatch?.();
 							stopQueueWatch?.();
 							stopExportWatch?.();
+							stopRefusedWatch?.();
 							exportBoundary?.dispose();
 						},
 						() => cancelled,
@@ -206,17 +218,35 @@ export function AppZeroProvider({
 						window.removeEventListener("storage", refreshExport);
 						window.removeEventListener("offline", refreshExport);
 					};
-					const queue = watchQueuedEdits(
-						instance,
-						tracker,
-						() => instance.connection.state.current.name === "connected",
-					);
+					const isConnected = () =>
+						instance.connection.state.current.name === "connected";
+					const queue = watchQueuedEdits(instance, tracker, isConnected, () => {
+						if (isConnected()) void refusedEdits?.load();
+					});
+					if (refusedEdits) {
+						tracker.onTextRefused(() => {
+							void refusedEdits.load().then(() => {
+								const { edits, failed } = refusedEdits.getSnapshot();
+								if (!failed && edits?.length) tracker.textRefusalListed();
+							});
+						});
+						const onVisible = () => {
+							if (document.visibilityState === "visible" && isConnected())
+								refusedEdits.loadIfStale();
+						};
+						document.addEventListener("visibilitychange", onVisible);
+						stopRefusedWatch = () => {
+							document.removeEventListener("visibilitychange", onVisible);
+							refusedEdits.stop();
+						};
+					}
 					queue.check();
 					stopQueueWatch = queue.stop;
 					stopConnectionWatch = instance.connection.state.subscribe((state) => {
 						if (state.name === "connected") {
 							tracker.connected();
 							queue.check();
+							void refusedEdits?.load();
 						}
 						boundary.connectionChanged();
 					});
@@ -233,6 +263,7 @@ export function AppZeroProvider({
 						zero: instance,
 						storageFailure: () => storageFailure,
 						tracker,
+						refusedEdits,
 						exportBoundary: boundary,
 						endpoint: config.zeroURL,
 					};
@@ -335,7 +366,9 @@ export function AppZeroProvider({
 			<SyncTrackerContext.Provider value={client.tracker}>
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>
-						{children}
+						<RefusedEditsContext.Provider value={client.refusedEdits}>
+							{children}
+						</RefusedEditsContext.Provider>
 					</SyncEndpointContext.Provider>
 				</ExportBoundaryContext.Provider>
 			</SyncTrackerContext.Provider>

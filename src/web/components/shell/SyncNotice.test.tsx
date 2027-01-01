@@ -31,6 +31,7 @@ const QUIET: SyncPhase[] = [
 	"auth-rejected",
 	"stopped",
 	"rejected",
+	"unchecked",
 ];
 
 describe("SyncNotice", () => {

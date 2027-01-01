@@ -1,12 +1,13 @@
 import { useConnectionState } from "@rocicorp/zero/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
+import { NO_REFUSED_EDITS } from "../lib/refused-edits.ts";
 import {
 	deriveSyncPhase,
 	OFFLINE_GRACE_MS,
 	SYNCING_DELAY_MS,
 	type SyncPhase,
 } from "../lib/sync-status.ts";
-import { useSyncTracker } from "../lib/zero.tsx";
+import { useRefusedEditsStore, useSyncTracker } from "../lib/zero.tsx";
 
 function subscribeOnline(onChange: () => void) {
 	window.addEventListener("online", onChange);
@@ -20,6 +21,17 @@ function subscribeOnline(onChange: () => void) {
 function subscribeVisibility(onChange: () => void) {
 	document.addEventListener("visibilitychange", onChange);
 	return () => document.removeEventListener("visibilitychange", onChange);
+}
+
+const noSubscription = () => () => {};
+
+export function useRefusedEdits() {
+	const store = useRefusedEditsStore();
+	const { edits, failed } = useSyncExternalStore(
+		store?.subscribe ?? noSubscription,
+		() => store?.getSnapshot() ?? NO_REFUSED_EDITS,
+	);
+	return { store, edits, failed };
 }
 
 // True once `active` has held for `delayMs`; drops back immediately.
@@ -38,10 +50,12 @@ export function useSyncStatus(): {
 	phase: SyncPhase;
 	pending: number;
 	sessionExpired: boolean;
+	rejected: boolean;
 	dismissRejection: () => void;
 } {
 	const connection = useConnectionState();
 	const tracker = useSyncTracker();
+	const refused = useRefusedEdits();
 	const { pending, rejected, sessionExpired, authRejected, storageFailed } =
 		useSyncExternalStore(tracker.subscribe, tracker.getSnapshot);
 	const browserOnline = useSyncExternalStore(
@@ -67,6 +81,11 @@ export function useSyncStatus(): {
 			tabHidden,
 			pending: pendingShown,
 			rejected,
+			refusals: refused.edits?.length
+				? "kept"
+				: refused.failed
+					? "unknown"
+					: "none",
 			sessionExpired,
 			authRejected,
 			offlineSettled: graceElapsed || !browserOnline,
@@ -74,6 +93,7 @@ export function useSyncStatus(): {
 		}),
 		pending: pendingShown,
 		sessionExpired,
+		rejected,
 		dismissRejection: tracker.dismissRejection,
 	};
 }

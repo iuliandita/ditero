@@ -9,6 +9,7 @@ type RuntimeRole = {
 	privilegedRoles: string[];
 	ownedTables: string[];
 	canPruneFocusIntervals: boolean;
+	canPruneRefusedEdits: boolean;
 };
 
 export function assertRuntimeRole(role: RuntimeRole): void {
@@ -33,10 +34,14 @@ export function assertRuntimeRole(role: RuntimeRole): void {
 			`Runtime database role ${role.role} owns or belongs to the owner of RLS tables: ${role.ownedTables.join(", ")}`,
 		);
 	}
-	if (!role.canPruneFocusIntervals) {
-		throw new Error(
-			`Runtime database role ${role.role} lacks EXECUTE on public.prune_focus_intervals(). Run as the migration owner: GRANT EXECUTE ON FUNCTION public.prune_focus_intervals() TO "${role.role.replaceAll('"', '""')}";`,
-		);
+	for (const [allowed, name] of [
+		[role.canPruneFocusIntervals, "prune_focus_intervals"],
+		[role.canPruneRefusedEdits, "prune_refused_edits"],
+	] as const) {
+		if (!allowed)
+			throw new Error(
+				`Runtime database role ${role.role} lacks EXECUTE on public.${name}(). Run as the migration owner: GRANT EXECUTE ON FUNCTION public.${name}() TO "${role.role.replaceAll('"', '""')}";`,
+			);
 	}
 }
 
@@ -50,6 +55,7 @@ export async function verifyRuntimeDatabaseRole(pool: Pool): Promise<void> {
 		privileged_roles: string[];
 		owned_tables: string[];
 		can_prune_focus_intervals: boolean;
+		can_prune_refused_edits: boolean;
 	}>(
 		`select current_user as role,
           role.rolsuper as superuser,
@@ -79,7 +85,9 @@ export async function verifyRuntimeDatabaseRole(pool: Pool): Promise<void> {
             order by n.nspname, protected_table.relname
           ) as owned_tables,
           has_function_privilege(current_user, 'public.prune_focus_intervals()', 'EXECUTE')
-            as can_prune_focus_intervals
+            as can_prune_focus_intervals,
+          has_function_privilege(current_user, 'public.prune_refused_edits()', 'EXECUTE')
+            as can_prune_refused_edits
    from pg_roles role
    where role.rolname = current_user`,
 	);
@@ -94,5 +102,6 @@ export async function verifyRuntimeDatabaseRole(pool: Pool): Promise<void> {
 		privilegedRoles: role.privileged_roles,
 		ownedTables: role.owned_tables,
 		canPruneFocusIntervals: role.can_prune_focus_intervals,
+		canPruneRefusedEdits: role.can_prune_refused_edits,
 	});
 }

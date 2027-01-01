@@ -133,6 +133,13 @@ async function seed() {
 		[deletedUser],
 	);
 	await admin.query(
+		`insert into refused_edit
+		(id,user_id,client_id,mutation_id,mutator,args,args_bytes,reason)
+		values ('deleted-refusal',$1,'client',1,'task.update','{"title":"Kept"}',16,'denied'),
+		('other-refusal',$2,'client',1,'task.update','{"title":"Kept"}',16,'denied')`,
+		[deletedUser, owner],
+	);
+	await admin.query(
 		`insert into task_notification_activation
 		(task_id,status,generation,import_occurrence_cutoff,recipient_generation_cutoff,
 		completion_mode,owning_source_id,owning_owner_user_id,manual_review_digest)
@@ -271,6 +278,9 @@ test("account deletion blocks affected guards and retains recovery evidence", as
 		(await admin.query("select 1 from import_source where id='deleted-source'"))
 			.rowCount,
 	).toBe(0);
+	expect((await admin.query("select id from refused_edit")).rows).toEqual([
+		{ id: "other-refusal" },
+	]);
 	expect(
 		(await admin.query("select 1 from task where id='private'")).rowCount,
 	).toBe(0);

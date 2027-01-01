@@ -236,6 +236,7 @@ export default drizzleZeroConfig(schema, {
 		// started_at stays server-side: the client only learns that a start exists.
 		focusIntervalStart: { userId: true, intervalId: true },
 		focusIntervalClock: false,
+		refusedEdit: false,
 		notificationChannel: {
 			id: true,
 			userId: true,

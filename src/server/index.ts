@@ -3,7 +3,12 @@
 // permission runs inside each mutator, driven by /api/zero/mutate.
 import { join } from "node:path";
 import { cors } from "@elysiajs/cors";
-import { mustGetMutator, mustGetQuery, type Transaction } from "@rocicorp/zero";
+import {
+	getMutator,
+	mustGetMutator,
+	mustGetQuery,
+	type Transaction,
+} from "@rocicorp/zero";
 import { handleMutateRequest, handleQueryRequest } from "@rocicorp/zero/server";
 import { zeroNodePg } from "@rocicorp/zero/server/adapters/pg";
 import { APIError } from "better-auth";
@@ -117,6 +122,11 @@ import {
 	publicApiRoutes,
 } from "./public-api/routes.ts";
 import { publicConfig } from "./public-config.ts";
+import {
+	refusalRecorder,
+	refusedEditRoutes,
+	startRefusedEditSweep,
+} from "./refused-edits.ts";
 import { retryMutations } from "./retry-mutations.ts";
 import { handleServerError } from "./server-error.ts";
 import { createShutdown } from "./shutdown.ts";
@@ -278,6 +288,14 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 		}),
 	)
 	.use(taskHistoryRoutes(pool, { guardedPost, guardedGet, foreignOrigin }))
+	.use(
+		refusedEditRoutes(
+			pool,
+			{ guardedPost, guardedGet, foreignOrigin },
+			(key, burst, perSecond) =>
+				takeRateToken(db, `refused-edits:${key}`, burst, perSecond),
+		),
+	)
 	.use(
 		portabilityRoutes(
 			pool,
@@ -646,10 +664,16 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.post("/api/zero/mutate", async ({ request }) => {
 		const ctx = await ctxFromAuthHeader(request.headers.get("Authorization"));
 		if (!ctx) return new Response("Unauthorized", { status: 401 });
+		const refusals = refusalRecorder(
+			zdb,
+			ctx.id,
+			(name) => getMutator(mutators, name) !== undefined,
+		);
 		const result = await handleMutateRequest({
-			dbProvider: retryMutations(zdb),
-			handler: (transact) =>
-				transact(async (tx, name, args) => {
+			dbProvider: retryMutations(refusals.provider),
+			handler: (transact, mutation) => {
+				refusals.note(mutation);
+				return transact(async (tx, name, args) => {
 					const m = mustGetMutator(mutators, name) as {
 						fn: (a: {
 							tx: unknown;
@@ -662,7 +686,8 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 							m.fn({ tx, ctx, args }),
 						),
 					);
-				}),
+				});
+			},
 			request,
 			userID: ctx.id,
 		});
@@ -743,6 +768,7 @@ if (import.meta.main) {
 		// Leader-elected like the scan: a periodic table sweep, not a
 		// request-driven event.
 		jobs.push(startOverdueSweep(db, pool));
+		jobs.push(startRefusedEditSweep(pool));
 		jobs.push(startGrantNoticeRetry(db));
 		// Leader-elected too, under its own key: Telegram hands an update to
 		// whichever poller asks first, so a second one consumes acks away. In

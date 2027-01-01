@@ -8,6 +8,7 @@ import {
 	foreignKey,
 	index,
 	integer,
+	json,
 	jsonb,
 	pgEnum,
 	pgPolicy,
@@ -1937,6 +1938,55 @@ export const keyGrantNotice = pgTable(
 	},
 	(t) => [index("key_grant_notice_due").on(t.nextAttemptAt)],
 );
+
+// Text of an edit the server refused, kept for its author. Server-only: read and
+// dismissed through /api/refused-edits. A synced table would change the client
+// schema and strand unsent offline edits.
+export const refusedEdit = pgTable(
+	"refused_edit",
+	{
+		id: text("id").primaryKey(),
+		userId: text("user_id")
+			.notNull()
+			.references(() => user.id, { onDelete: "cascade" }),
+		clientId: text("client_id").notNull(),
+		mutationId: bigint("mutation_id", { mode: "number" }).notNull(),
+		mutator: text("mutator").notNull(),
+		// json, not jsonb: jsonb rejects the NUL characters that can be the very
+		// reason an edit was refused. Null when a size limit left no room for it.
+		args: json("args"),
+		argsBytes: integer("args_bytes").notNull(),
+		reason: text("reason").notNull(),
+		limitUnit: text("limit_unit"),
+		limitCount: integer("limit_count"),
+		createdAt: timestamp("created_at", { withTimezone: true })
+			.defaultNow()
+			.notNull(),
+	},
+	(t) => [
+		unique("refused_edit_mutation_unique").on(
+			t.userId,
+			t.clientId,
+			t.mutationId,
+		),
+		index("refused_edit_created_at").on(t.createdAt),
+		pgPolicy("refused_edit_owner_select", {
+			for: "select",
+			to: "public",
+			using: sql`${t.userId} = current_setting('ditero.user_id', true)`,
+		}),
+		pgPolicy("refused_edit_owner_insert", {
+			for: "insert",
+			to: "public",
+			withCheck: sql`${t.userId} = current_setting('ditero.user_id', true)`,
+		}),
+		pgPolicy("refused_edit_owner_delete", {
+			for: "delete",
+			to: "public",
+			using: sql`${t.userId} = current_setting('ditero.user_id', true)`,
+		}),
+	],
+).enableRLS();
 
 export const userDevice = pgTable("user_device", {
 	id: text("id").primaryKey(),

@@ -1,11 +1,18 @@
 import type { PublicConfig } from "../../server/public-config.ts";
 import { fetchWithConnectionCheck } from "./connection-required.ts";
 import { fetchPublicConfig } from "./public-config.ts";
+import {
+	browserRefusedEdits,
+	type RefusedEditSource,
+} from "./refused-edits.ts";
 import { fetchZeroToken } from "./zero-auth.ts";
 
 type ZeroRuntimeOperations = {
 	bootstrap(): Promise<void>;
 	fetchConfig(): Promise<PublicConfig>;
+	// Absent on native hosts, which have no operation for these routes yet. A
+	// refused edit is then only announced.
+	refusedEdits?(userID: string): RefusedEditSource;
 };
 
 export type BrowserZeroRuntime = ZeroRuntimeOperations & {
@@ -37,6 +44,7 @@ export const browserZeroRuntime: BrowserZeroRuntime = {
 	bootstrap: repairAccountBootstrap,
 	fetchConfig: fetchPublicConfig,
 	getAuth: fetchZeroToken,
+	refusedEdits: browserRefusedEdits,
 };
 
 // Browser storage stays keyed by the canonical userID alone.

@@ -21,7 +21,7 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { m } from "../../../paraglide/messages.js";
-import { useSyncStatus } from "../../hooks/useSyncStatus.ts";
+import { useRefusedEdits, useSyncStatus } from "../../hooks/useSyncStatus.ts";
 import { syncEndpointDetail } from "../../lib/sync-endpoint.ts";
 import type { SyncPhase } from "../../lib/sync-status.ts";
 import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
@@ -31,6 +31,7 @@ import {
 	retireZeroClients,
 } from "../../lib/zero-lifecycle.ts";
 import { useConfirm } from "../ui/confirm.tsx";
+import { RefusedEditsDialog } from "./RefusedEditsDialog.tsx";
 
 // Distinct shapes per state so color is never the only carrier.
 export const PHASE: Record<
@@ -92,6 +93,13 @@ export const PHASE: Record<
 		detail: m.sync_rejected_detail,
 		announce: true,
 	},
+	unchecked: {
+		icon: CloudAlert,
+		tone: "text-warning",
+		title: m.sync_unchecked_title,
+		detail: m.sync_unchecked_detail,
+		announce: true,
+	},
 	"storage-failed": {
 		icon: HardDrive,
 		tone: "text-warning",
@@ -132,7 +140,12 @@ export function SyncIndicator({
 }: {
 	placement: "sidebar" | "header";
 }) {
-	const { phase, pending, sessionExpired, dismissRejection } = useSyncStatus();
+	const { phase, pending, sessionExpired, rejected, dismissRejection } =
+		useSyncStatus();
+	const { store: refusedStore, edits, failed } = useRefusedEdits();
+	const refused = edits?.length ?? 0;
+	const [listOpen, setListOpen] = useState(false);
+	const trigger = useRef<HTMLButtonElement>(null);
 	const confirm = useConfirm();
 	const endpoint = useSyncEndpoint();
 	const endpointDetail = endpoint
@@ -144,7 +157,14 @@ export function SyncIndicator({
 	const [saveFailed, setSaveFailed] = useState<string | null>(null);
 	const signInPending = useRef(false);
 	const closeTimer = useRef<number | undefined>(undefined);
-	const state = PHASE[phase];
+	const state =
+		phase === "rejected" && refused > 0
+			? {
+					...PHASE.rejected,
+					title: () => m.sync_refused_title({ count: refused }),
+					detail: m.sync_refused_detail,
+				}
+			: PHASE[phase];
 	const Icon = state.icon;
 	const showCount = pending > 0 && phase !== "synced";
 
@@ -208,6 +228,7 @@ export function SyncIndicator({
 			>
 				<PopoverTrigger asChild>
 					<Button
+						ref={trigger}
 						variant="ghost"
 						size={placement === "header" ? "default" : "sm"}
 						data-testid="sync-indicator"
@@ -294,7 +315,37 @@ export function SyncIndicator({
 						</Button>
 					)}
 					{saveFailed && <p role="alert">{saveFailed}</p>}
-					{phase === "rejected" && (
+					{phase !== "unchecked" && failed && (
+						<p className="text-xs text-muted-foreground">
+							{m.refused_edits_load_failed()}
+						</p>
+					)}
+					{refused > 0 && (
+						<Button
+							size="sm"
+							className="self-start"
+							data-testid="sync-refused-show"
+							onClick={() => {
+								setOpen(false);
+								setPinned(false);
+								setListOpen(true);
+							}}
+						>
+							{m.sync_refused_show()}
+						</Button>
+					)}
+					{failed && (
+						<Button
+							variant="outline"
+							size="sm"
+							className="self-start"
+							data-testid="sync-refused-retry"
+							onClick={() => void refusedStore?.load()}
+						>
+							{m.action_retry()}
+						</Button>
+					)}
+					{phase === "rejected" && rejected && (
 						<Button
 							variant="outline"
 							size="sm"
@@ -309,6 +360,11 @@ export function SyncIndicator({
 					)}
 				</PopoverContent>
 			</Popover>
+			<RefusedEditsDialog
+				open={listOpen}
+				onOpenChange={setListOpen}
+				onClosed={() => trigger.current?.focus()}
+			/>
 		</>
 	);
 }

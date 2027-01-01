@@ -1,3 +1,4 @@
+import { authoredText, isKeptMutator } from "../../domain/refused-edit.ts";
 import { mutationResultFailure } from "./run-mutation.ts";
 
 // Zero refuses every mutation on the client once it has spent this long trying
@@ -36,7 +37,8 @@ export type ConnectionName =
 // synced: nothing waiting. syncing: edits on their way, or (re)connecting
 // briefly. offline: the server is unreachable but edits are still accepted.
 // reauth: the session expired, edits wait for a new sign-in. stopped: Zero
-// refuses new edits. rejected: the server refused a write. storage-failed:
+// refuses new edits. rejected: the server refused a write. unchecked: connected,
+// but the list of refused edits could not be loaded. storage-failed:
 // this device cannot store edits, so they are kept only once the server has
 // them. storage-offline: the same, while the server is unreachable; new edits
 // are refused (see refuseUnsavedOfflineEdits).
@@ -48,6 +50,7 @@ export type SyncPhase =
 	| "auth-rejected"
 	| "stopped"
 	| "rejected"
+	| "unchecked"
 	| "storage-failed"
 	| "storage-offline"
 	| "storage-reauth";
@@ -58,6 +61,7 @@ export function deriveSyncPhase({
 	tabHidden,
 	pending,
 	rejected,
+	refusals = "none",
 	sessionExpired,
 	authRejected,
 	offlineSettled,
@@ -68,6 +72,9 @@ export function deriveSyncPhase({
 	tabHidden: boolean;
 	pending: number;
 	rejected: boolean;
+	// What the server keeps of refused edits. Unlike `rejected`, it can stay for
+	// weeks, so it must not hide that the server is unreachable.
+	refusals?: "none" | "kept" | "unknown";
 	sessionExpired: boolean;
 	authRejected: boolean;
 	// The browser reports no network, or a reconnect has outlasted the grace.
@@ -93,7 +100,9 @@ export function deriveSyncPhase({
 	if (rejected) return "rejected";
 	if (connection !== "connected" && authRejected) return "auth-rejected";
 	if (connection !== "connected") return offlineSettled ? "offline" : "syncing";
-	return pending > 0 ? "syncing" : "synced";
+	if (refusals === "kept") return "rejected";
+	if (pending > 0) return "syncing";
+	return refusals === "unknown" ? "unchecked" : "synced";
 }
 
 type TrackedMutation = { client: Promise<unknown>; server: Promise<unknown> };
@@ -113,6 +122,9 @@ export type SyncSnapshot = {
 // counted until the next connect, when Zero pushes the queue. From then on,
 // and for writes queued before this page loaded, `watchQueuedEdits` counts them.
 export function createSyncTracker() {
+	let onTextRefused: (() => void) | undefined;
+	// A refused edit with text, until it shows up in the list of kept edits.
+	let textRejected = false;
 	let inFlight = 0;
 	let awaitingReconnect = 0;
 	let queued = 0;
@@ -132,7 +144,7 @@ export function createSyncTracker() {
 	function publish() {
 		const next = {
 			pending: inFlight + awaitingReconnect + queued,
-			rejected,
+			rejected: rejected || textRejected,
 			sessionExpired,
 			authRejected,
 			storageFailed,
@@ -149,7 +161,7 @@ export function createSyncTracker() {
 		for (const listener of listeners) listener();
 	}
 
-	async function settle(mutation: TrackedMutation) {
+	async function settle(mutation: TrackedMutation, hasText: boolean) {
 		if (mutationResultFailure(await mutation.client) !== null) {
 			inFlight--;
 			publish();
@@ -158,15 +170,26 @@ export function createSyncTracker() {
 		const failure = mutationResultFailure(await mutation.server);
 		inFlight--;
 		if (failure?.kind === "zero") awaitingReconnect++;
-		else if (failure?.kind === "app") rejected = true;
+		else if (failure?.kind === "app") {
+			if (hasText) textRejected = true;
+			else rejected = true;
+		}
 		publish();
+		if (failure?.kind === "app" && hasText) onTextRefused?.();
 	}
 
 	return {
-		track(mutation: TrackedMutation) {
+		track(mutation: TrackedMutation, hasText = false) {
 			inFlight++;
 			publish();
-			void settle(mutation);
+			void settle(mutation, hasText);
+		},
+		onTextRefused(listener: () => void) {
+			onTextRefused = listener;
+		},
+		textRefusalListed() {
+			textRejected = false;
+			publish();
 		},
 		connected() {
 			awaitingReconnect = 0;
@@ -180,6 +203,7 @@ export function createSyncTracker() {
 		},
 		dismissRejection() {
 			rejected = false;
+			textRejected = false;
 			publish();
 		},
 		setAuthRejected(value: boolean) {
@@ -207,6 +231,19 @@ export function createSyncTracker() {
 
 export type SyncTracker = ReturnType<typeof createSyncTracker>;
 
+function carriesText(request: unknown): boolean {
+	const { mutator, args } = (request ?? {}) as {
+		mutator?: { mutatorName?: unknown };
+		args?: unknown;
+	};
+	const name = mutator?.mutatorName;
+	return (
+		typeof name === "string" &&
+		isKeptMutator(name) &&
+		authoredText(name, args).length > 0
+	);
+}
+
 // Every write in the app goes through `zero.mutate(request)`, so wrapping it
 // once where the client is built counts all of them, including call sites
 // added later, without touching each one.
@@ -217,7 +254,7 @@ export function trackMutations<Z extends { mutate: unknown }>(
 	const mutate = zero.mutate as (...args: unknown[]) => TrackedMutation;
 	const tracked = (...args: unknown[]) => {
 		const result = mutate(...args);
-		tracker.track(result);
+		tracker.track(result, carriesText(args[0]));
 		return result;
 	};
 	Object.assign(tracked, mutate);
@@ -232,8 +269,12 @@ export function watchQueuedEdits(
 	zero: { pendingMutations(): Promise<number> },
 	tracker: SyncTracker,
 	isConnected: () => boolean,
+	// The server has answered every edit that was waiting here. Whether it
+	// refused one is not reported: that answer went to the page that made it.
+	onDrained: () => void = () => {},
 ): { check: () => void; stop: () => void } {
 	let timer: ReturnType<typeof setTimeout> | undefined;
+	let waiting = false;
 	let latest = 0;
 	const check = () => {
 		clearTimeout(timer);
@@ -241,8 +282,10 @@ export function watchQueuedEdits(
 		zero.pendingMutations().then(
 			(total) => {
 				if (current !== latest) return;
-				if (tracker.setQueueLength(total) > 0 && isConnected())
-					timer = setTimeout(check, QUEUE_CHECK_MS);
+				const queued = tracker.setQueueLength(total) > 0;
+				if (queued && isConnected()) timer = setTimeout(check, QUEUE_CHECK_MS);
+				if (waiting && !queued) onDrained();
+				waiting = queued;
 			},
 			(error: unknown) => {
 				if (current === latest)

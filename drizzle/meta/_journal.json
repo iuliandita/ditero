@@ -708,6 +708,13 @@
       "when": 1798778390662,
       "tag": "0100_karma_task_award",
       "breakpoints": true
+    },
+    {
+      "idx": 101,
+      "version": "7",
+      "when": 1798783715982,
+      "tag": "0101_refused_edit",
+      "breakpoints": true
     }
   ]
 }

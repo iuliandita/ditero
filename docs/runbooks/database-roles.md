@@ -79,7 +79,11 @@ grant update (state, granted_at, failure_reason)
 grant update (enc, ciphertext, recipient_public_key)
   on public.membership_key to ditero_runtime;
 grant execute on function public.prune_focus_intervals() to ditero_runtime;
+grant execute on function public.prune_refused_edits() to ditero_runtime;
 ```
+
+The last function exists from migration 0101 on, which grants it to every
+non-superuser role that can already run `prune_focus_intervals`.
 
 Do not restore blanket UPDATE grants over existing tables. Check inherited and
 PUBLIC grants too; PostgreSQL privileges are additive. Startup verifies cleanup

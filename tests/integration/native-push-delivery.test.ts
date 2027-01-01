@@ -150,7 +150,7 @@ beforeAll(async () => {
 		notification_channel, task_notification_activation, task_notification_recipient
 		to ditero_native_delivery_runtime_test`);
 	await pool.query(
-		"grant execute on function public.prune_focus_intervals() to ditero_native_delivery_runtime_test",
+		"grant execute on function public.prune_focus_intervals(), public.prune_refused_edits() to ditero_native_delivery_runtime_test",
 	);
 	await verifyRuntimeDatabaseRole(runtimePool);
 	await pool.query(
