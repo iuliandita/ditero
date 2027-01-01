@@ -275,29 +275,25 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 				} catch {
 					return new Response("Bad Request", { status: 400 });
 				}
-				return await withLiveUserContext(
-					pool,
-					session.user.id,
-					async (client) => {
-						const result = await rotateWorkspace(
-							client,
-							session.user.id,
-							workspaceId,
-							parsed,
-						);
-						if (!result.ok) {
-							return new Response(result.reason, {
-								status: WORKSPACE_ROTATION_STATUS[result.reason],
-							});
-						}
-						return {
-							workspaceId: result.workspaceId,
-							version: result.version,
-							commitment: result.commitment,
-							outcome: result.outcome,
-						};
-					},
-				);
+				return await withUserContext(pool, session.user.id, async (client) => {
+					const result = await rotateWorkspace(
+						client,
+						session.user.id,
+						workspaceId,
+						parsed,
+					);
+					if (!result.ok) {
+						return new Response(result.reason, {
+							status: WORKSPACE_ROTATION_STATUS[result.reason],
+						});
+					}
+					return {
+						workspaceId: result.workspaceId,
+						version: result.version,
+						commitment: result.commitment,
+						outcome: result.outcome,
+					};
+				});
 			}),
 		)
 		.get(
@@ -686,7 +682,7 @@ export function e2eRoutes<const BasePath extends E2EBasePath>(
 				}
 
 				const userId = session.user.id;
-				return await withLiveUserContext(pool, userId, async (client) => {
+				return await withUserContext(pool, userId, async (client) => {
 					const result = await submitGrant(client, userId, parsed);
 					if (!result.ok) {
 						return new Response(result.reason, {

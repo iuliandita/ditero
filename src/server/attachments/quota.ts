@@ -20,34 +20,83 @@ export type AttachmentAccessFailure =
 	| "not-permitted"
 	| "rotation-required"
 	| "key-unavailable"
+	| "parent-moving"
 	| "parent-mismatch";
 
-type WorkspaceSeat = {
-	rotation_required: boolean;
-	membership_id: string;
-	role: Role;
-};
+async function findAttachmentParent(
+	client: PoolClient,
+	context: AttachmentContext,
+) {
+	const discovered = await client.query<{
+		list_id: string;
+		task_id: string | null;
+	}>(
+		context.parentKind === "list"
+			? "select id as list_id, null as task_id from list where id = $1 and workspace_id = $2"
+			: context.parentKind === "task"
+				? `select l.id as list_id, t.id as task_id from task t join list l on l.id = t.list_id
+				   where t.id = $1 and l.workspace_id = $2`
+				: `select l.id as list_id, t.id as task_id from comment c
+				   join task t on t.id = c.task_id
+				   join list l on l.id = t.list_id
+				   where c.id = $1 and l.workspace_id = $2`,
+		[context.parentId, context.workspaceId],
+	);
+	return discovered.rows[0];
+}
 
 async function parentBelongsToWorkspace(
 	client: PoolClient,
 	context: AttachmentContext,
 	lock: boolean,
-): Promise<boolean> {
-	const query =
-		context.parentKind === "list"
-			? "select 1 from list where id = $1 and workspace_id = $2"
-			: context.parentKind === "task"
-				? `select 1 from task t join list l on l.id = t.list_id
-				   where t.id = $1 and l.workspace_id = $2`
-				: `select 1 from comment c
-				   join task t on t.id = c.task_id
-				   join list l on l.id = t.list_id
-				   where c.id = $1 and l.workspace_id = $2`;
-	const result = await client.query(`${query}${lock ? " for key share" : ""}`, [
-		context.parentId,
-		context.workspaceId,
-	]);
-	return result.rowCount === 1;
+): Promise<boolean | "parent-moving"> {
+	let parent = await findAttachmentParent(client, context);
+	if (!parent) return false;
+	if (!lock) return true;
+	const lockList = (id: string) =>
+		client.query(
+			"select id from list where id = $1 and workspace_id = $2 for key share",
+			[id, context.workspaceId],
+		);
+	if (parent.task_id === null)
+		return (await lockList(parent.list_id)).rowCount === 1;
+
+	await client.query("savepoint attachment_parent");
+	let valid: boolean | "parent-moving" = "parent-moving";
+	for (let attempt = 0; attempt < 3; attempt++) {
+		const list = await lockList(parent.list_id);
+		if (list.rowCount === 1) {
+			const task = await client.query<{ list_id: string }>(
+				"select list_id from task where id = $1 for key share",
+				[parent.task_id],
+			);
+			if (task.rows[0]?.list_id === parent.list_id) {
+				valid =
+					context.parentKind !== "comment" ||
+					(
+						await client.query(
+							"select id from comment where id = $1 and task_id = $2 for key share",
+							[context.parentId, parent.task_id],
+						)
+					).rowCount === 1;
+				break;
+			}
+		}
+		const moved = await findAttachmentParent(client, context);
+		if (
+			!moved ||
+			moved.task_id !== parent.task_id ||
+			moved.list_id === parent.list_id
+		) {
+			valid = false;
+			break;
+		}
+		// Drop the old list lock before entering the lock order for the new list.
+		await client.query("rollback to savepoint attachment_parent");
+		parent = moved;
+	}
+	await client.query("release savepoint attachment_parent");
+	return valid;
 }
 
 export async function validateAttachmentWrite(
@@ -57,21 +106,33 @@ export async function validateAttachmentWrite(
 	options: { lockWorkspace?: boolean; lockContext?: boolean } = {},
 ): Promise<AttachmentAccessFailure | null> {
 	const lockContext = options.lockContext || options.lockWorkspace;
-	const locked = options.lockWorkspace
-		? " for update of w, m"
+	const workspaceLock = options.lockWorkspace
+		? " for update"
 		: lockContext
-			? " for key share of w, m"
+			? " for key share"
 			: "";
-	const seats = await client.query<WorkspaceSeat>(
-		`select w.rotation_required, m.id as membership_id, m.role
-		 from workspace w
-		 join membership m on m.workspace_id = w.id and m.user_id = $2
-		 where w.id = $1${locked}`,
+	const workspace = await client.query<{ rotation_required: boolean }>(
+		`select rotation_required from workspace where id = $1 and exists (
+		 select 1 from membership where workspace_id = $1 and user_id = $2
+		)${workspaceLock}`,
+		[context.workspaceId, userId],
+	);
+	if (!workspace.rows[0]) return "not-permitted";
+	const seats = await client.query<{ id: string; role: Role }>(
+		`select id, role from membership where workspace_id = $1 and user_id = $2
+		 ${lockContext ? "for share" : ""}`,
 		[context.workspaceId, userId],
 	);
 	const seat = seats.rows[0];
 	if (!seat || !WRITE_ROLES.has(seat.role)) return "not-permitted";
-	if (seat.rotation_required) return "rotation-required";
+	if (workspace.rows[0].rotation_required) return "rotation-required";
+
+	// Keep the key-unavailable response ahead of parent errors.
+	const parentValid = await parentBelongsToWorkspace(
+		client,
+		context,
+		Boolean(lockContext),
+	);
 
 	const key = await client.query(
 		`select 1 from workspace_key wk
@@ -82,16 +143,11 @@ export async function validateAttachmentWrite(
 		  and mk.user_id = $4
 		 where wk.workspace_id = $1 and wk.version = $3 and wk.active
 		 ${lockContext ? "for key share of wk, mk" : ""}`,
-		[context.workspaceId, seat.membership_id, context.keyVersion, userId],
+		[context.workspaceId, seat.id, context.keyVersion, userId],
 	);
 	if (key.rowCount !== 1) return "key-unavailable";
-
-	if (
-		!(await parentBelongsToWorkspace(client, context, Boolean(lockContext)))
-	) {
-		return "parent-mismatch";
-	}
-	return null;
+	if (parentValid === "parent-moving") return parentValid;
+	return parentValid ? null : "parent-mismatch";
 }
 
 export async function hasAttachmentWriteRole(

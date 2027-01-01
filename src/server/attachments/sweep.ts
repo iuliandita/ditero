@@ -116,6 +116,35 @@ async function deleteBlobs(store: BlobStore, row: SweepRow): Promise<void> {
 	if (row.thumbnailStorageKey) await store.delete(row.thumbnailStorageKey);
 }
 
+const EMPTY_DELETED_PERSONAL_WORKSPACE = `w.kind = 'personal'
+	and exists (select 1 from "user" u where u.id = w.owner_id and u.deleted_at is not null)
+	and not exists (select 1 from attachment a where a.workspace_id = w.id)
+	and not exists (select 1 from membership m where m.workspace_id = w.id)`;
+
+async function pruneDeletedWorkspaces(db: Pool | PoolClient): Promise<void> {
+	const candidates = await db.query<{ id: string; owner_id: string }>(
+		`select w.id, w.owner_id from workspace w
+		 where ${EMPTY_DELETED_PERSONAL_WORKSPACE} order by w.id`,
+	);
+	for (const workspace of candidates.rows) {
+		try {
+			await db.query(
+				`delete from workspace where id = (
+				 select w.id from workspace w where w.id = $1
+				 and ${EMPTY_DELETED_PERSONAL_WORKSPACE} for update skip locked
+				)`,
+				[workspace.id],
+			);
+		} catch (error) {
+			console.error("attachments: failed to remove deleted owner's workspace", {
+				workspaceId: workspace.id,
+				ownerId: workspace.owner_id,
+				code: storageErrorCode(error),
+			});
+		}
+	}
+}
+
 export async function attachmentSweep(
 	pool: Pool,
 	store: BlobStore,
@@ -181,17 +210,6 @@ export async function attachmentSweep(
 
 				await options.onAfterBlobDelete?.(row);
 				await client.query("delete from attachment where id = $1", [row.id]);
-				await client.query(
-					`delete from workspace w
-				 using "user" owner_user
-				 where w.owner_id = owner_user.id
-				   and w.kind = 'personal'
-				   and owner_user.deleted_at is not null
-				   and not exists (
-				     select 1 from attachment remaining
-				     where remaining.workspace_id = w.id
-				   )`,
-				);
 				await client.query("commit");
 				summary.deleted++;
 			} catch (error) {
@@ -201,6 +219,8 @@ export async function attachmentSweep(
 				if (!lockClient) client.release();
 			}
 		}
+		// A failed workspace delete cannot roll back a row whose blob is gone.
+		await pruneDeletedWorkspaces(lockClient ?? pool);
 	} finally {
 		const deferred = await (lockClient ?? pool)
 			.query<{ count: number }>(

@@ -224,6 +224,60 @@ afterAll(async () => {
 });
 
 describe("dispatch", () => {
+	it("locks the recipient before the reminder when minting an acknowledgement", async () => {
+		await seedChannel(OWNER, "ntfy");
+		const reminderId = await seedReminder("dp-rs-ack-order", OWNER);
+		const id = await seedOutbox("dp-ack-order", {
+			reminderStateId: reminderId,
+		});
+		const { adapter, sent } = stubAdapter("ntfy", async () => ({
+			ok: true,
+			status: 200,
+		}));
+		const account = await pool.connect();
+		let tick:
+			| Promise<PromiseSettledResult<Awaited<ReturnType<typeof workerTick>>>[]>
+			| undefined;
+		try {
+			await account.query("begin");
+			await account.query("set local deadlock_timeout = '100ms'");
+			const { pid } = (await account.query("select pg_backend_pid() as pid"))
+				.rows[0];
+			await account.query('select id from "user" where id = $1 for update', [
+				OWNER,
+			]);
+			tick = Promise.allSettled([
+				workerTick(db, {
+					send: createSendFn({ ...deps, adapters: { ntfy: adapter } }),
+					timing,
+					replicaId: REPLICA,
+				}),
+			]);
+			await expect
+				.poll(
+					async () =>
+						(
+							await pool.query(
+								"select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+								[pid],
+							)
+						).rowCount,
+				)
+				.toBe(1);
+			await account.query(
+				"select id from reminder_state where id = $1 for update",
+				[reminderId],
+			);
+			await account.query("commit");
+		} finally {
+			await account.query("rollback");
+			account.release();
+			await tick;
+		}
+		expect((await outbox(id)).status).toBe("sent");
+		expect(sent[0]?.payload.ackUrl).toContain(ACK_PATH);
+	});
+
 	it("does not make the recipient's edits wait for a slow mail server", async () => {
 		await seedChannel(OWNER, "email", { address: "owner@example.test" });
 		await seedReminder("dp-rs-mail", OWNER);
@@ -235,7 +289,14 @@ describe("dispatch", () => {
 			connectionString: databaseURL,
 			options: "-c lock_timeout=2000",
 		});
-		const { adapter, sent } = stubAdapter("email", async () => {
+		const { adapter } = stubAdapter("email", async ({ ackUrl }) => {
+			const token = ackUrl?.split("/").at(-1) ?? "";
+			expect(
+				await db
+					.select({ recipient: tables.ackCapability.recipientUserId })
+					.from(tables.ackCapability)
+					.where(eq(tables.ackCapability.tokenHash, hashAckToken(token))),
+			).toEqual([{ recipient: OWNER }]);
 			await zeroNodePg(schema, impatient).transaction((tx) =>
 				mutators.list.update.fn({
 					tx,
@@ -258,13 +319,43 @@ describe("dispatch", () => {
 			retryClass: "ok",
 			error: null,
 		});
-		const token = sent[0].payload.ackUrl?.split("/").at(-1) ?? "";
-		expect(
-			await db
-				.select({ recipient: tables.ackCapability.recipientUserId })
-				.from(tables.ackCapability)
-				.where(eq(tables.ackCapability.tokenHash, hashAckToken(token))),
-		).toEqual([{ recipient: OWNER }]);
+	});
+
+	it("retries before SMTP when storing the acknowledgement link fails", async () => {
+		await seedChannel(OWNER, "email", { address: "owner@example.test" });
+		const reminderId = await seedReminder("dp-rs-ack", OWNER);
+		const id = await seedOutbox("dp-mail-ack", {
+			reminderStateId: reminderId,
+			channelKind: "email",
+		});
+		const { adapter, sent } = stubAdapter("email", async () => ({
+			ok: true,
+			status: 250,
+		}));
+		const send = createSendFn({ ...deps, adapters: { email: adapter } });
+		await pool.query(`
+			create function reject_mail_ack() returns trigger language plpgsql as $$
+			begin raise exception 'test capability insert failed'; end $$;
+			create trigger reject_mail_ack before insert on ack_capability
+			for each row when (new.reminder_state_id = 'dp-rs-ack')
+			execute function reject_mail_ack()
+		`);
+		try {
+			await workerTick(db, { send, timing, replicaId: REPLICA });
+			expect((await outbox(id)).status).toBe("queued");
+			expect(sent).toHaveLength(0);
+		} finally {
+			await pool.query(
+				"drop trigger reject_mail_ack on ack_capability; drop function reject_mail_ack()",
+			);
+		}
+		await db
+			.update(tables.notificationOutbox)
+			.set({ nextAttemptAt: new Date(Date.now() - 1_000) })
+			.where(eq(tables.notificationOutbox.id, id));
+		await workerTick(db, { send, timing, replicaId: REPLICA });
+		expect((await outbox(id)).status).toBe("sent");
+		expect(sent).toHaveLength(1);
 	});
 
 	it("mints an ack capability and passes its URL to the adapter", async () => {
@@ -591,9 +682,8 @@ describe("dispatch", () => {
 		});
 	});
 
-	// Mail is excluded: its budget transaction spans the SMTP call on purpose.
 	it.each(
-		channelKinds.filter((kind) => kind !== "email"),
+		channelKinds,
 	)("%s holds no database connection while the provider answers", async (kind) => {
 		await seedChannel(OWNER, kind, {});
 		const id = await seedOutbox("dp-free", { channelKind: kind });

@@ -684,6 +684,32 @@ describe("attachment delete", () => {
 		expect((await remove("att-delete-twice")).status).toBe(200);
 	});
 
+	test("repeats a delete without waiting for the sweep's row lock", async () => {
+		await committed("att-delete-swept");
+		expect((await remove("att-delete-swept")).status).toBe(200);
+		const sweeper = await pool.connect();
+		try {
+			await sweeper.query("begin");
+			await sweeper.query(
+				"select id from attachment where id = $1 for update",
+				["att-delete-swept"],
+			);
+			const repeat = async (user?: string) =>
+				await Promise.race([
+					remove("att-delete-swept", user).then((response) => response.status),
+					new Promise<string>((resolve) =>
+						setTimeout(() => resolve("blocked"), 2_000),
+					),
+				]);
+			expect(await repeat()).toBe(200);
+			expect(await repeat("upload-viewer")).toBe(403);
+			expect(await repeat("upload-outsider")).toBe(404);
+		} finally {
+			await sweeper.query("rollback");
+			sweeper.release();
+		}
+	});
+
 	test("re-derives the current write role without revealing rows to outsiders", async () => {
 		await committed("att-delete-role");
 
@@ -1204,6 +1230,126 @@ describe("attachment upload and finalize", () => {
 			state: "aborted",
 		});
 		expect(await store.exists(storageKey)).toBe(false);
+	});
+
+	test("rejects expired transfers while the sweep is still deleting the blob", async () => {
+		const id = "att-expired-sweep";
+		await reserve(id, { declaredBytes: 4, thumbnailDeclaredBytes: 4 });
+		await upload(id, new Uint8Array(4));
+		currentNow = new Date(NOW.getTime() + 600_001);
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const pause = vi
+			.spyOn(store, "delete")
+			.mockImplementationOnce(async (key) => {
+				entered.resolve();
+				await release.promise;
+				store.objects.delete(key);
+			});
+		const sweeper = await pool.connect();
+		const { pid } = (await sweeper.query("select pg_backend_pid() as pid"))
+			.rows[0];
+		const sweeping = Promise.allSettled([
+			attachmentSweep(pool, store, { now: currentNow }, sweeper),
+		]);
+		let finalizing: Promise<PromiseSettledResult<Response>[]> | undefined;
+		try {
+			await entered.promise;
+			let status: number | undefined;
+			finalizing = Promise.allSettled([
+				finalize(id).then((response) => {
+					status = response.status;
+					return response;
+				}),
+			]);
+			await expect
+				.poll(
+					async () =>
+						status !== undefined ||
+						Boolean(
+							(
+								await pool.query(
+									"select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+									[pid],
+								)
+							).rowCount,
+						),
+				)
+				.toBe(true);
+			await pool.query(
+				'select id from "user" where id = $1 for update nowait',
+				["upload-owner"],
+			);
+			await pool.query("select id from task where id = $1 for update nowait", [
+				TASK,
+			]);
+			expect(status).toBe(410);
+			expect((await uploadThumbnail(id, new Uint8Array(4))).status).toBe(410);
+		} finally {
+			release.resolve();
+			await sweeping;
+			sweeper.release();
+			await finalizing;
+			pause.mockRestore();
+		}
+		expect(await sweeping).toEqual([
+			{ status: "fulfilled", value: { deleted: 1, failed: 0 } },
+		]);
+	});
+
+	test("keeps the uploaded blob when finalize races a move within the workspace", async () => {
+		const id = "att-finalize-moved";
+		await pool.query(
+			`insert into list (id, workspace_id, owner_id, title, sort_key)
+			 values ('upload-move-target', $1, 'upload-owner', 'Target', 'b')`,
+			[WORKSPACE],
+		);
+		await reserve(id, { declaredBytes: 4 });
+		await upload(id, new Uint8Array(4));
+		const before = await row(id);
+		const mover = await pool.connect();
+		let finalizing: Promise<PromiseSettledResult<Response>[]> | undefined;
+		try {
+			await mover.query("begin");
+			const { pid } = (await mover.query("select pg_backend_pid() as pid"))
+				.rows[0];
+			await mover.query(
+				"select id from list where id in ('upload-list', 'upload-move-target') order by id for share",
+			);
+			await mover.query("select id from task where id = $1 for update", [TASK]);
+			await mover.query(
+				"update task set list_id = 'upload-move-target' where id = $1",
+				[TASK],
+			);
+			finalizing = Promise.allSettled([finalize(id)]);
+			await expect
+				.poll(
+					async () =>
+						(
+							await pool.query(
+								"select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid))",
+								[pid],
+							)
+						).rowCount,
+				)
+				.toBe(1);
+			await mover.query("commit");
+			expect(await finalizing).toEqual([
+				{
+					status: "fulfilled",
+					value: expect.objectContaining({ status: 200 }),
+				},
+			]);
+		} finally {
+			await mover.query("rollback");
+			mover.release();
+			await finalizing;
+		}
+		expect(await row(id)).toMatchObject({
+			state: "committed",
+			storage_key: before?.storage_key,
+		});
+		expect(await store.exists(before?.storage_key ?? "")).toBe(true);
 	});
 
 	test("leaves an uploaded, unfinalized row discoverable by the sweep index", async () => {

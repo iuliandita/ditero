@@ -88,8 +88,9 @@ it just before can still reach the provider, up to the notification deadline
 already accepted can still arrive. Such a push contains only the identifiers
 described below; opening it requires a live session and current membership.
 
-Confirmed expired subscriptions retire exactly that registration; a replacement
-is preserved. The existing quiet-hours, producer activation, and escalation rules
+Confirmed expired subscriptions retire exactly that registration and preserve any
+replacement. If removal fails, the server logs the failure and closes that delivery.
+The existing quiet-hours, producer activation, and escalation rules
 also apply to native targets. Native pushes carry no acknowledgement capability;
 the authenticated app handles acknowledgement after opening.
 

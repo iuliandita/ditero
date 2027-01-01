@@ -104,10 +104,12 @@ const sourceSchema = z.discriminatedUnion("mode", [
 export async function importTransaction<T>(
 	pool: Pool,
 	ownerId: string,
-	run: (client: PoolClient) => Promise<T>,
+	run: (client: PoolClient, liveUserIds: ReadonlySet<string>) => Promise<T>,
 	signal?: AbortSignal,
 	deadline = performance.now() + 15_000,
-	beforeOwnerLock?: (client: PoolClient) => Promise<readonly string[]>,
+	beforeOwnerLock?: (
+		client: PoolClient,
+	) => Promise<readonly string[] | { optional: readonly string[] }>,
 ): Promise<T> {
 	const acquisitionBudget = Math.ceil(deadline - performance.now());
 	if (signal?.aborted) fail("import-cancelled", 408);
@@ -193,36 +195,32 @@ export async function importTransaction<T>(
 				};
 			},
 		});
-		if (beforeOwnerLock) {
-			const ids = [
-				...new Set([ownerId, ...(await beforeOwnerLock(bounded))]),
-			].sort();
-			async function lockOthers(userIds: string[]) {
-				for (let offset = 0; offset < userIds.length; offset += 256) {
-					const batch = userIds.slice(offset, offset + 256);
-					const live = await bounded.query(
-						'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
-						[batch],
-					);
-					if (live.rowCount !== batch.length)
-						fail("invalid-principal-mapping", 403);
-				}
+		const discovered = (await beforeOwnerLock?.(bounded)) ?? [];
+		const mayBeInactive = "optional" in discovered;
+		const ids = [
+			...new Set(mayBeInactive ? discovered.optional : discovered),
+		].sort();
+		const liveUserIds = new Set([ownerId]);
+		async function lockOthers(userIds: string[]) {
+			for (let offset = 0; offset < userIds.length; offset += 256) {
+				const batch = userIds.slice(offset, offset + 256);
+				const live = await bounded.query<{ id: string }>(
+					'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
+					[batch],
+				);
+				if (!mayBeInactive && live.rowCount !== batch.length)
+					fail("invalid-principal-mapping", 403);
+				for (const { id } of live.rows) liveUserIds.add(id);
 			}
-			await lockOthers(ids.filter((id) => id < ownerId));
-			const live = await bounded.query(
-				'select id from "user" where id = $1 and deleted_at is null for update',
-				[ownerId],
-			);
-			if (live.rowCount !== 1) fail("inactive-user", 403);
-			await lockOthers(ids.filter((id) => id > ownerId));
-		} else {
-			const live = await bounded.query(
-				'select id from "user" where id = $1 and deleted_at is null for update',
-				[ownerId],
-			);
-			if (live.rowCount !== 1) fail("inactive-user", 403);
 		}
-		const result = await run(bounded);
+		await lockOthers(ids.filter((id) => id < ownerId));
+		const live = await bounded.query(
+			'select id from "user" where id = $1 and deleted_at is null for update',
+			[ownerId],
+		);
+		if (live.rowCount !== 1) fail("inactive-user", 403);
+		await lockOthers(ids.filter((id) => id > ownerId));
+		const result = await run(bounded, liveUserIds);
 		await bounded.query("commit");
 		return result;
 	} catch (error) {
@@ -273,15 +271,16 @@ async function authorizeMappings(
 	if (mappings.principals[document.sourceUserId] !== ownerId)
 		fail("invalid-principal-mapping", 400);
 	const workspaceIds = [...new Set(Object.values(mappings.workspaces))].sort();
-	const callers = await client.query<{ workspace_id: string; role: Role }>(
-		`select m.workspace_id, m.role from membership m join workspace w on w.id = m.workspace_id where m.user_id = $1 and m.workspace_id = any($2::text[]) order by w.id collate "C", m.id collate "C" ${v4 ? "" : "for share of w, m"}`,
-		[ownerId, workspaceIds],
-	);
-	if (
-		callers.rows.length !== workspaceIds.length ||
-		callers.rows.some((row) => !WRITE_ROLES.has(row.role))
-	)
-		fail("invalid-workspace-mapping", 403);
+	if (!v4) {
+		const locked = await client.query(
+			`select w.id from workspace w where w.id = any($1::text[]) and exists (
+			 select 1 from membership where workspace_id = w.id and user_id = $2
+			) order by w.id collate "C" for share`,
+			[workspaceIds, ownerId],
+		);
+		if (locked.rowCount !== workspaceIds.length)
+			fail("invalid-workspace-mapping", 403);
+	}
 	const principals = [
 		...new Set(
 			Object.values(mappings.principals).filter(
@@ -290,15 +289,25 @@ async function authorizeMappings(
 		),
 	].sort();
 	const live = await client.query(
-		`select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" ${v4 ? "" : "for key share"}`,
+		'select id from "user" where id = any($1::text[]) and deleted_at is null',
 		[principals],
 	);
 	if (live.rowCount !== principals.length)
 		fail("invalid-principal-mapping", 403);
-	const seats = await client.query<{ user_id: string; workspace_id: string }>(
-		`select user_id, workspace_id from membership where user_id = any($1::text[]) and workspace_id = any($2::text[]) order by id collate "C" ${v4 ? "" : "for share"}`,
+	const seats = await client.query<{
+		user_id: string;
+		workspace_id: string;
+		role: Role;
+	}>(
+		`select user_id, workspace_id, role from membership where user_id = any($1::text[]) and workspace_id = any($2::text[]) order by id collate "C" ${v4 ? "" : "for share"}`,
 		[principals, workspaceIds],
 	);
+	const callers = seats.rows.filter((row) => row.user_id === ownerId);
+	if (
+		callers.length !== workspaceIds.length ||
+		callers.some((row) => !WRITE_ROLES.has(row.role))
+	)
+		fail("invalid-workspace-mapping", 403);
 	const existing = new Set(
 		seats.rows.map((row) => JSON.stringify([row.user_id, row.workspace_id])),
 	);
@@ -443,22 +452,6 @@ export async function saveImportPlan(
 		ownerId,
 		async (client) => {
 			if (v4Authority) await lockV4Authority(client, v4Authority);
-			if (options.plannerVersion === 3) {
-				// Account deletion locks users before workspace memberships.
-				const assignees = [
-					...new Set(
-						document.data.assignments
-							.map((row) => mappings.principals[row.userId])
-							.filter((id): id is string => typeof id === "string"),
-					),
-				].sort();
-				const live = await client.query(
-					'select id from "user" where id = any($1::text[]) and deleted_at is null order by id collate "C" for share',
-					[assignees],
-				);
-				if (live.rowCount !== assignees.length)
-					fail("invalid-principal-mapping", 403);
-			}
 			await authorizeMappings(
 				client,
 				ownerId,
@@ -690,7 +683,10 @@ export async function saveImportPlan(
 					);
 					return v4Authority.userIds;
 				}
-			: undefined,
+			: async () =>
+					Object.values(mappings.principals).filter(
+						(id): id is string => id !== null,
+					),
 	).catch((error: unknown) => {
 		if (error instanceof HistoricalTargetError)
 			fail(

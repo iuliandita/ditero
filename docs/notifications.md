@@ -105,12 +105,15 @@ how to confirm the address, even if another channel is working.
 
 Verification and scheduled email share a persistent per-user budget: a burst of
 20 sends, refilling one per minute. The separate test-send budget still applies.
-Changing addresses or restarting a replica does not reset it. Failed SMTP sends do
-not consume this budget. Sends for one owner are serialized across replicas, and
-charges commit only after SMTP acceptance. A depleted budget defers queued mail
-for 60 seconds without consuming a delivery attempt; provider failures still use
-the normal retry ladder. Test sends report the exhausted mail budget before
-changing the stored destination or creating a verification link.
+Changing addresses or restarting a replica does not reset it. Each send reserves
+a token before contacting SMTP, and a failed send refunds it. If a server stops
+before refunding a reservation, the token refills on the usual schedule.
+A depleted budget defers queued mail for 60 seconds without consuming a delivery
+attempt. Provider failures still use the normal retry ladder. Test sends report
+the exhausted mail budget before changing the stored destination or creating a
+verification link. Verification and acknowledgement links are stored before
+sending the message. Unused links expire, and the server releases database locks
+before waiting for SMTP.
 
 The stricter HTTPS/port policy above applies to notification channels. Native
 UnifiedPush endpoints and the operator-configured relay retain their existing

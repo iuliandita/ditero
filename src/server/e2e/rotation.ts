@@ -107,21 +107,6 @@ async function activeKeyFor(
 	return rows.rows[0] ?? null;
 }
 
-async function lockRecipientIdentities(
-	client: PoolClient,
-	workspaceId: string,
-): Promise<void> {
-	const members = await client.query<{ user_id: string }>(
-		"select user_id from membership where workspace_id = $1",
-		[workspaceId],
-	);
-	// Include unenrolled members so first enrollment cannot escape serialization.
-	await lockIdentityShared(
-		client,
-		members.rows.map((member) => member.user_id),
-	);
-}
-
 export async function workspaceRotationPlan(
 	client: PoolClient,
 	userId: string,
@@ -186,22 +171,38 @@ export async function rotateWorkspace(
 	workspaceId: string,
 	input: WorkspaceRotationInput,
 ): Promise<WorkspaceRotationResult> {
-	const seats = await client.query<WorkspaceSeat>(
-		`select w.rotation_required, m.role
-		 from workspace w
-		 join membership m on m.workspace_id = w.id and m.user_id = $2
-		 where w.id = $1
-		 for update of w, m`,
+	const observed = await client.query<{ user_id: string; role: string }>(
+		"select user_id, role from membership where workspace_id = $1",
+		[workspaceId],
+	);
+	const observedSeat = observed.rows.find((row) => row.user_id === userId);
+	if (!observedSeat) return { ok: false, reason: "not-found" };
+	if (!MINT_ROLES.has(observedSeat.role))
+		return { ok: false, reason: "not-permitted" };
+	// Both wraps and pending requests have user FKs, including unenrolled members.
+	const locked = await client.query<{ id: string }>(
+		`select id from "user" where id = any($1::text[]) and deleted_at is null
+		 order by id collate "C" for key share`,
+		[observed.rows.map((row) => row.user_id)],
+	);
+	const lockedUsers = new Set(locked.rows.map((row) => row.id));
+	if (!lockedUsers.has(userId)) return { ok: false, reason: "not-found" };
+	const workspace = await client.query<{ rotation_required: boolean }>(
+		"select rotation_required from workspace where id = $1 for update",
+		[workspaceId],
+	);
+	const seats = await client.query<{ role: string }>(
+		"select role from membership where workspace_id = $1 and user_id = $2 for update",
 		[workspaceId, userId],
 	);
 	const seat = seats.rows[0];
-	if (!seat) return { ok: false, reason: "not-found" };
+	if (!workspace.rows[0] || !seat) return { ok: false, reason: "not-found" };
 	if (!MINT_ROLES.has(seat.role)) {
 		return { ok: false, reason: "not-permitted" };
 	}
 
 	const active = await activeKeyFor(client, workspaceId);
-	if (!seat.rotation_required) {
+	if (!workspace.rows[0].rotation_required) {
 		if (active && active.version > input.previousVersion) {
 			return {
 				ok: true,
@@ -218,10 +219,17 @@ export async function rotateWorkspace(
 		return { ok: false, reason: "stale-version" };
 	}
 
+	const recipients = await client.query<{ user_id: string }>(
+		"select user_id from membership where workspace_id = $1",
+		[workspaceId],
+	);
+	const recipientIds = recipients.rows.map((row) => row.user_id);
+	if (recipientIds.some((id) => !lockedUsers.has(id)))
+		return { ok: false, reason: "incomplete-grants" };
 	// An identity rotation that starts after these wraps are written cannot see
 	// their uncommitted rows to rewrap them. Hold each recipient identity stable
 	// through commit; the identity rotation then runs second and includes v(n+1).
-	await lockRecipientIdentities(client, workspaceId);
+	await lockIdentityShared(client, recipientIds);
 	const members = await membersFor(client, workspaceId);
 	const caller = members.find((member) => member.userId === userId);
 	if (!caller?.recipientPublicKey) {

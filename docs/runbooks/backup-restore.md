@@ -131,6 +131,14 @@ the additive column, which the preceding server ignores. Let unfinished reservat
 expire before accepting new uploads on the older server. Restore a complete matching
 backup set if a database rollback is required; it discards subsequent writes.
 
+The server update that changes the lock order for attachment writes uses the
+same transfer rows and blobs. Keep the existing coordinated backup procedure.
+This fix works with existing clients and requires no migration, attachment
+rewrite or additional rollback step.
+
+Garbage collection retries failed personal workspace removals separately from
+blob deletion. It leaves workspaces with remaining members in place.
+
 ## Habit completion attribution upgrade
 
 Migration `0091_habit_completed_by` adds a nullable user reference to each habit

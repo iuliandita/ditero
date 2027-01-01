@@ -86,19 +86,28 @@ export class NativePushStore {
 		return this.owned(
 			owner,
 			async (client) => {
-				const registration = await client.query(
-					"select id from native_push_registration where id=$1 and session_id=$2 and user_id=$3 and device_id=$4 for share",
-					[input.registrationId, owner.sessionId, owner.userId, owner.deviceId],
+				const registrationScope = [
+					input.registrationId,
+					owner.sessionId,
+					owner.userId,
+					owner.deviceId,
+				];
+				const notifications = await client.query<{
+					payload: unknown;
+					payload_text: string;
+				}>(
+					`select o.payload, o.payload::text as payload_text from native_push_registration r
+					 join notification_outbox o on o.native_registration_id=r.id and o.recipient_user_id=r.user_id
+					 where r.id=$1 and r.session_id=$2 and r.user_id=$3 and r.device_id=$4
+					 and o.id=$5 and o.channel_kind='nativepush'`,
+					[...registrationScope, input.notificationId],
 				);
-				if (registration.rowCount !== 1) return null;
-				const notification = await client.query<{ payload: unknown }>(
-					"select payload from notification_outbox where id=$1 and recipient_user_id=$2 and native_registration_id=$3 and channel_kind='nativepush' for share",
-					[input.notificationId, owner.userId, input.registrationId],
-				);
-				const payload = notification.rows[0]?.payload;
+				const notification = notifications.rows[0];
+				const payload = notification?.payload;
 				if (!payload || typeof payload !== "object" || Array.isArray(payload))
 					return null;
 				const raw = payload as Record<string, unknown>;
+				let destination: PushOpenTarget | null;
 				if (typeof raw.taskId === "string" && raw.taskId) {
 					const target = await client.query<{
 						task_id: string;
@@ -113,7 +122,7 @@ export class NativePushStore {
 						[raw.taskId, owner.userId],
 					);
 					const row = target.rows[0];
-					return row
+					destination = row
 						? {
 								kind: "task",
 								workspaceId: row.workspace_id,
@@ -121,21 +130,40 @@ export class NativePushStore {
 								taskId: row.task_id,
 							}
 						: null;
+				} else {
+					if (
+						Object.hasOwn(raw, "taskId") ||
+						raw.kind !== "key_grant" ||
+						typeof raw.workspaceId !== "string" ||
+						!raw.workspaceId
+					)
+						return null;
+					const target = await client.query<{ workspace_id: string }>(
+						"select w.id as workspace_id from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2 where w.id=$1 for share of w,m",
+						[raw.workspaceId, owner.userId],
+					);
+					destination = target.rows[0]
+						? { kind: "workspace", workspaceId: target.rows[0].workspace_id }
+						: null;
 				}
-				if (
-					Object.hasOwn(raw, "taskId") ||
-					raw.kind !== "key_grant" ||
-					typeof raw.workspaceId !== "string" ||
-					!raw.workspaceId
-				)
-					return null;
-				const target = await client.query<{ workspace_id: string }>(
-					"select w.id as workspace_id from workspace w join membership m on m.workspace_id=w.id and m.user_id=$2 where w.id=$1 for share of w,m",
-					[raw.workspaceId, owner.userId],
+				if (!destination) return null;
+				// Task deletion cascades through reminders to their outbox rows.
+				const registration = await client.query(
+					"select id from native_push_registration where id=$1 and session_id=$2 and user_id=$3 and device_id=$4 for share",
+					registrationScope,
 				);
-				return target.rows[0]
-					? { kind: "workspace", workspaceId: target.rows[0].workspace_id }
-					: null;
+				if (registration.rowCount !== 1) return null;
+				const current = await client.query(
+					`select id from notification_outbox where id=$1 and recipient_user_id=$2
+					 and native_registration_id=$3 and channel_kind='nativepush' and payload=$4::jsonb for share`,
+					[
+						input.notificationId,
+						owner.userId,
+						input.registrationId,
+						notification.payload_text,
+					],
+				);
+				return current.rowCount === 1 ? destination : null;
 			},
 			true,
 		);

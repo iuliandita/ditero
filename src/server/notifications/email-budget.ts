@@ -1,10 +1,9 @@
 import { sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type * as tables from "../../db/schema.ts";
-import { ACK_RATE_IDLE_RESET_MS, takeRateToken } from "./capability.ts";
+import { takeRateToken } from "./capability.ts";
 
 type Database = NodePgDatabase<typeof tables>;
-type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 
 // Shared by verification and scheduled mail, across replicas and address changes.
 export const EMAIL_SEND_CAPACITY = 20;
@@ -16,34 +15,37 @@ export function emailBudgetKey(userId: string): string {
 
 export class EmailBudgetExhausted extends Error {}
 
-// Serialize sends for one owner. The charge commits only after SMTP acceptance;
-// failed sends leave the budget intact, and exhausted callers never edit config.
+// Commit the reservation before preparing or sending mail so competing sends
+// cannot spend it. Refund failures without holding a connection across SMTP.
 export async function withEmailBudget<T extends { ok: boolean }>(
 	database: Database,
 	userId: string,
-	send: (tx: Transaction) => Promise<T>,
+	send: () => Promise<T>,
 ): Promise<T> {
-	return database.transaction(async (tx) => {
-		const key = emailBudgetKey(userId);
-		await tx.execute(sql`insert into rate_bucket (key, tokens, refilled_at)
-   values (${key}, ${EMAIL_SEND_CAPACITY}, now()) on conflict (key) do nothing`);
-		const { rows } = await tx.execute<{ available: boolean }>(sql`
-   select (refilled_at < now() - make_interval(secs => ${ACK_RATE_IDLE_RESET_MS / 1000}::double precision)
-    or least(${EMAIL_SEND_CAPACITY}, tokens + floor(extract(epoch from now() - refilled_at) * ${EMAIL_SEND_REFILL_PER_SEC}::double precision)) > 0) as available
-   from rate_bucket where key=${key} for update`);
-		if (!rows[0]?.available)
-			throw new EmailBudgetExhausted("notification mail budget exhausted");
-		const result = await send(tx);
-		if (
-			result.ok &&
-			!(await takeRateToken(
-				tx,
-				key,
-				EMAIL_SEND_CAPACITY,
-				EMAIL_SEND_REFILL_PER_SEC,
-			))
-		)
-			throw new Error("Locked notification mail budget changed during send");
+	const key = emailBudgetKey(userId);
+	const reserved = await takeRateToken(
+		database,
+		key,
+		EMAIL_SEND_CAPACITY,
+		EMAIL_SEND_REFILL_PER_SEC,
+	);
+	if (!reserved)
+		throw new EmailBudgetExhausted("notification mail budget exhausted");
+	let accepted = false;
+	try {
+		const result = await send();
+		accepted = result.ok;
 		return result;
-	});
+	} finally {
+		if (!accepted) {
+			try {
+				await database.execute(sql`
+					update rate_bucket set tokens = least(${EMAIL_SEND_CAPACITY}, tokens + 1)
+					where key = ${key}
+				`);
+			} catch {
+				console.error("notifications: failed to refund an email send token");
+			}
+		}
+	}
 }
