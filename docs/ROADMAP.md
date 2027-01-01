@@ -44,8 +44,9 @@ qualification notes. Native delivery remains open in issue #346.
 Development happens on `develop`. Betas remain `0.x` prereleases with breaking
 changes possible, not stable releases. The first published release was
 `0.0.1-alpha.1`; the latest published prerelease is
-[`0.1.0-beta.5`](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.5),
-published November 7, 2026.
+[`0.1.0-beta.6`](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.6),
+published January 1, 2027. It updates Zero, Elysia and Bun for security, runs Zero
+without a database superuser and keeps unsent offline edits across updates.
 Beta 4 carries the beta 3 changes, whose tag never published: it reworks task
 detail, quick add, task rows and the workspace shell, and fixes mixed-direction
 text in Arabic.
@@ -184,13 +185,16 @@ discussion.
 
 Good ideas with no timeline yet.
 
-- **Broader operator-blind encryption.** The v1 envelope-key foundation and encrypted
-  attachments can later cover additional opt-in sensitive fields. Blanket task encryption
-  remains incompatible with server-side reminders and reactive queries.
+- **Private workspaces (in progress).** An opt-in workspace whose task titles, notes,
+  shopping details and list names are encrypted on your device before they sync. The
+  first version is for one person in the browser. The server still sees due dates,
+  repeat rules, priorities and completion, reminders do not name the task, and the
+  API, calendar feeds, webhooks, templates and import do not cover it. Losing the
+  passphrase, the recovery code and every remembered device makes the text
+  unreadable for good. Sharing, comments and native apps come later.
 - **Managed hosting.** A "we run it for you" offering alongside the free self-host, with
   strong per-tenant isolation (shared-DB row-tenancy first, dedicated DB per tenant for
-  customers paying for isolation) and the zero-knowledge story above as a genuine guarantee
-  for hosted, sensitive data.
+  customers paying for isolation).
 - **Standalone terminal client binaries.** Single-file CLI, MCP and TUI executables that embed
   the Bun runtime, so no Bun install is needed. They wait on complete embedded-runtime
   license and source notices; until then the clients ship as JavaScript bundles for an
@@ -216,12 +220,11 @@ Security is a first-class goal, not an afterthought.
   validated and DNS-pinned outbound HTTP, non-root signed container images, and a recurring automated security-audit
   pipeline.
 
-Honest scope: on a self-hosted install you are the operator and own the box, so the server can
-read the task content it needs to run sync, filters, and reminders. True "even the admin cannot
-read it" zero-knowledge encryption for all content is fundamentally incompatible with server-
-side reminders and reactive queries; it is reserved for sensitive opt-in data (attachments now,
-encrypted notes later) and for the managed-hosting offering, where it is a genuine and honest
-guarantee. Reminders are not medical-grade: on non-highly-available home infrastructure a server
+Honest scope: whoever runs the server can read task titles, notes and comments today. Private
+workspaces, listed above, are meant to change that for the content you put in them. The server
+will still need dates, repeat rules and membership to run reminders and sync, and you will still
+have to trust the server that delivers the web app: an operator who changes it could capture a
+passphrase. Reminders are not medical-grade: on non-highly-available home infrastructure a server
 that is down will not fire a reminder, and ditero is never marketed otherwise.
 
 ## Shipped Highlights

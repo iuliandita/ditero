@@ -208,8 +208,8 @@ Those runtime checks remain part of #346.
 
 ## Signed release APK and app bundle
 
-The [beta.5 downloads](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.5)
-include the signed independent APK and AAB, published November 7, 2026.
+The [beta.6 downloads](https://github.com/iuliandita/ditero/releases/tag/v0.1.0-beta.6)
+include the signed independent APK and AAB, published January 1, 2027.
 
 The tagged beta pipeline builds the independent signed APK and AAB from the
 validated release commit and publishes versioned downloads with checksums. It

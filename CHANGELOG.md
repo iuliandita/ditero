@@ -7,7 +7,7 @@ Back up your database and attachments before upgrading, and retain the original
 encryption keys and service secrets. Breaking changes remain possible throughout
 the `0.x` prereleases.
 
-## 0.1.0-beta.6
+## 0.1.0-beta.6 - 2027-01-01
 
 This release fixes security issues in Zero, Elysia and Bun. Upgrade soon, and
 upgrade the app and Zero images together.
