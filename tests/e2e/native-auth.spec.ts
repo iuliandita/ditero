@@ -354,20 +354,30 @@ test("switching browser accounts preserves the native request and requires repla
 		);
 		const sessionPath = "**/api/auth/get-session*";
 		const releaseSessionCheck = Promise.withResolvers<void>();
-		await page.route(
-			sessionPath,
-			async (route) => {
-				await releaseSessionCheck.promise;
-				await route.continue();
-			},
-			{ times: 1 },
-		);
+		let firstCheck = true;
+		await page.route(sessionPath, async (route) => {
+			if (firstCheck) {
+				firstCheck = false;
+				await route.fulfill({ status: 503 });
+				return;
+			}
+			await releaseSessionCheck.promise;
+			await route.fulfill({ response: await route.fetch() });
+		});
 		try {
 			await Promise.all([
 				page.waitForRequest(sessionPath),
 				page.getByTestId("native-authorize-switch-account").click(),
 			]);
 			await expect(page.getByTestId("native-authorize-allow")).toBeDisabled();
+			await expect(
+				page.getByTestId("native-authorize-switch-account"),
+			).toBeDisabled();
+			await expect(
+				page
+					.getByRole("status")
+					.filter({ hasText: "Checking which account is signed in…" }),
+			).toBeVisible();
 			await expect(page.getByRole("alert")).toContainText("Could not sign out");
 			expect(
 				await page.evaluate((key) => localStorage.getItem(key), savedWrap),

@@ -354,17 +354,24 @@ The browser locks keys after 15 minutes of inactivity by default and counts acti
 tabs for the same account where the browser supports cross-tab messaging. Confirmed sign-out,
 account deletion, switching accounts, and **Forget this device** clear the local wraps and the
 remembered key. A valid identity response with a new public key also discards the old copy and
-requires a new unlock. Refused or unreadable identity responses lock the browser and keep the
-saved keys. With a verified identity, a workspace-key read failure keeps the identity unlocked and
-the app retries. A 401, 403, or 404 from either key endpoint locks the browser. A passphrase
-change keeps the remembered key. The tab making a confirmed change stays unlocked and other tabs
-lock when they see the new wrap. During invite enrollment, the recovery code stays visible while
-the browser rechecks the signed-in account. Confirm the code once the check succeeds.
+requires a new unlock. Refused or invalid identity responses lock the browser and keep the
+saved keys. If an identity error locks an unlocked tab, that tab asks for the passphrase again
+after it reconnects, even on a remembered device. Reloading can restore the remembered key.
+A lost connection, including one that interrupts the response body, can use the saved copy
+if the last identity check did not refuse access.
+A temporary workspace-key list failure also leaves the verified identity eligible for offline
+unlock when the connection drops. The app backs off until it can finish reconciling workspace keys.
+An HTTP 401, 403, or 404 from the identity or workspace-key list endpoint locks the browser.
+A 401 while checking pending grants also locks it. A passphrase change keeps the remembered key.
+The tab making a confirmed change stays unlocked and other tabs lock when they see the new wrap.
+During invite enrollment and native sign-in approval, the browser pauses account actions while
+it checks the signed-in account. It shows the check and retries failed requests. The invite
+recovery code stays visible, and confirmation resumes once the check succeeds.
 
-An HTTP 401 from a key endpoint, including one sent by a sign-in proxy, disables offline unlock
-until the browser verifies the account's session or identity again. A confirmed missing session
-also disables offline unlock. Both cases keep the saved wraps and remembered key. A valid
-workspace-key list replaces the saved workspace wraps, even when the list is empty. This removes
+An HTTP 401 from one of these key endpoints, including one sent by a sign-in proxy, disables
+offline unlock until the browser verifies the account's session or identity again. A confirmed
+missing session also disables offline unlock. Both cases keep the saved wraps and remembered key.
+A valid workspace-key list replaces the saved workspace wraps, even when the list is empty. This removes
 revoked workspace wraps while preserving the identity wrap and remembered key. A disconnected
 device cannot learn that access has been removed. With the app shell cached, the reconnect screen
 can unlock saved keys for the last signed-in account after a reload. Files that must be fetched

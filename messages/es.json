@@ -1,5 +1,6 @@
 {
 	"mutator_error_guardian_has_managed_members": "Primero elimina estas cuentas administradas de este espacio de trabajo: {names}. Después puedes eliminar a su tutor o salir.",
+	"auth_session_checking": "Comprobando qué cuenta tiene la sesión iniciada…",
 	"startup_connection_retry": "Reintentar",
 	"startup_connection_heading": "Ditero necesita conexión para abrirse",
 	"startup_connection_body": "Volverá a intentarlo automáticamente cuando vuelva la conexión. También puedes intentarlo de nuevo ahora.",
@@ -2171,6 +2172,7 @@
 	"e2e_regenerate_done": "Nuevo código de recuperación guardado. El código anterior ya no funciona.",
 	"e2e_rewrap_conflict": "Tu configuración de cifrado cambió en otro lugar. Recarga e inténtalo de nuevo.",
 	"e2e_rewrap_failed": "No se pudo guardar. Inténtalo de nuevo.",
+	"e2e_recovery_save_unconfirmed": "Puede que se hayan guardado tu nueva frase de contraseña y tu nuevo código de recuperación. Conserva también el código anterior hasta comprobar cuál funciona.",
 	"e2e_rewrap_unconfirmed": "Puede que se haya guardado tu nueva frase de contraseña. Pruébala la próxima vez que desbloquees.",
 	"e2e_grant_who_overflow": [
 		{

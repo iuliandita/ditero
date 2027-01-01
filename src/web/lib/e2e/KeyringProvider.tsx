@@ -405,7 +405,6 @@ export function KeyringProvider({
 							awaitingServer.current = false;
 							applyOwnWraps(rows);
 							if (!offlineStore.write(owner, rows)) setStorageUnavailable(true);
-							updateKeyRead("ready");
 						} catch (error) {
 							assertCurrent();
 							if (isKeyAccessRefusal(error)) {
@@ -416,7 +415,6 @@ export function KeyringProvider({
 								!(error instanceof ConnectionRequiredError) ||
 								awaitingServer.current
 							) {
-								awaitingServer.current = true;
 								workspaceKeys.current = [];
 								keyring.retainWdks([]);
 								setOfflineKeyCount(0);
@@ -434,7 +432,10 @@ export function KeyringProvider({
 							updateKeyRead("offline");
 						}
 					}
-					if (keyring.state() !== "ready") return;
+					if (keyring.state() !== "ready") {
+						if (!offline) updateKeyRead("ready");
+						return;
+					}
 					const openedWith = keyring.privateKey();
 					const boundKeyring = {
 						privateKey: () => openedWith,
@@ -479,14 +480,19 @@ export function KeyringProvider({
 						applyOwnWraps(rows);
 						if (!offlineStore.write(owner, rows)) setStorageUnavailable(true);
 					}
+					updateKeyRead("ready");
 				} catch (error) {
 					if (!mounted.current || controller.signal.aborted) return;
 					if (offlineStore && isKeyAccessRefusal(error)) {
 						suspendBrowserIdentity("unavailable", error.status);
 						return;
 					}
-					if (offlineStore && error instanceof ConnectionRequiredError) {
-						updateKeyRead("offline");
+					if (offlineStore) {
+						updateKeyRead(
+							error instanceof ConnectionRequiredError
+								? "offline"
+								: "unavailable",
+						);
 						return;
 					}
 					// Never log response bodies or errors carrying decoded key bytes.
@@ -543,6 +549,7 @@ export function KeyringProvider({
 			let next: SavedIdentity | null;
 			let offline = offlineOnly;
 			let response: Response | undefined;
+			let body: unknown;
 			if (!offlineOnly) {
 				response = await fetcher("/api/e2e/identity", init).catch(
 					(error: unknown) => {
@@ -552,6 +559,17 @@ export function KeyringProvider({
 					},
 				);
 				controller.signal.throwIfAborted();
+				if (response?.status === 200) {
+					try {
+						body = await response.json();
+					} catch (error) {
+						controller.signal.throwIfAborted();
+						// A broken body stream is a lost connection, unlike invalid JSON.
+						if (!(error instanceof TypeError)) throw error;
+						offline = true;
+					}
+					controller.signal.throwIfAborted();
+				}
 			}
 			const cached = offlineStore.read();
 			const saved = cached.kind === "saved" ? cached.value : null;
@@ -579,8 +597,6 @@ export function KeyringProvider({
 					suspendBrowserIdentity("unavailable", response?.status);
 					return;
 				}
-				const body: unknown = await response.json();
-				controller.signal.throwIfAborted();
 				if (
 					body &&
 					typeof body === "object" &&
@@ -629,6 +645,12 @@ export function KeyringProvider({
 			}
 			if (offline && saved?.keys && sameIdentity(saved.identity, next))
 				applyOwnWraps(saved.keys);
+			// A failed sign-out retires memory before the server decides.
+			if (
+				ownWraps.current === null &&
+				saved?.identity.publicKey === next.publicKey
+			)
+				ownWraps.current = saved.keys;
 			offlineIdentity.current = offline;
 			sync();
 			setIdentityMode(offline ? "offline" : "online");
@@ -814,6 +836,10 @@ export function KeyringProvider({
 				.catch((error: unknown) => {
 					if (timedOut) throw new Error("e2e: grant fulfilment timed out");
 					if (controller.signal.aborted) return null;
+					if (offlineStore && isKeyAccessRefusal(error)) {
+						suspendBrowserIdentity("unavailable", error.status);
+						return null;
+					}
 					if (offlineStore && error instanceof ConnectionRequiredError) {
 						updateKeyRead("offline");
 						return null;
@@ -878,6 +904,7 @@ export function KeyringProvider({
 		offlineStore,
 		publicKey,
 		state,
+		suspendBrowserIdentity,
 		updateKeyRead,
 		workspaceRead,
 	]);

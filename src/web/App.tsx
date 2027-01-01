@@ -24,6 +24,7 @@ import {
 	takeDataKeptNotice,
 } from "./lib/sign-out.ts";
 import { TaskDraftProvider } from "./lib/TaskDraftProvider.tsx";
+import { useSessionRetry } from "./lib/use-session-retry.ts";
 import { AppZeroProvider } from "./lib/zero.tsx";
 import { AcceptInvite } from "./routes/AcceptInvite.tsx";
 import { Login } from "./routes/Login.tsx";
@@ -82,6 +83,12 @@ function Routes() {
 	} = authClient.useSession();
 	const [retryingConnection, setRetryingConnection] = useState(false);
 	const [settled, setSettled] = useState(false);
+	const authenticatedPending = !!session && (isRefetching || !!error);
+	useSessionRetry(
+		authenticatedPending && window.location.pathname !== "/accept",
+		!!error,
+		refetch,
+	);
 	const networkFailed = !session && isConnectionFailure(error);
 	useEffect(() => {
 		if (!isPending) setRetryingConnection(networkFailed);
@@ -105,7 +112,7 @@ function Routes() {
 		<SessionRoutes
 			session={session}
 			isPending={isPending && !settled}
-			authenticatedPending={!!session && (isRefetching || !!error)}
+			authenticatedPending={authenticatedPending}
 			onRetry={reconnecting ? refetch : undefined}
 		/>
 	);

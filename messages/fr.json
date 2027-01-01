@@ -1,5 +1,6 @@
 {
 	"mutator_error_guardian_has_managed_members": "Retire d’abord ces comptes gérés de cet espace de travail : {names}. Tu pourras ensuite retirer leur responsable ou quitter cet espace.",
+	"auth_session_checking": "Vérification du compte connecté…",
 	"startup_connection_retry": "Réessayer",
 	"startup_connection_heading": "Ditero a besoin d’une connexion pour s’ouvrir",
 	"startup_connection_body": "Ditero réessaiera automatiquement quand ta connexion sera rétablie. Tu peux aussi réessayer maintenant.",
@@ -2171,6 +2172,7 @@
 	"e2e_regenerate_done": "Nouveau code de récupération enregistré. L'ancien code ne fonctionne plus.",
 	"e2e_rewrap_conflict": "Tes paramètres de chiffrement ont changé ailleurs. Recharge et réessaie.",
 	"e2e_rewrap_failed": "Impossible d'enregistrer. Réessaie.",
+	"e2e_recovery_save_unconfirmed": "Ta nouvelle phrase secrète et ton nouveau code de récupération ont peut-être été enregistrés. Garde aussi ton ancien code jusqu’à ce que tu saches lequel fonctionne.",
 	"e2e_rewrap_unconfirmed": "Ta nouvelle phrase secrète a peut-être été enregistrée. Essaie-la au prochain déverrouillage.",
 	"e2e_grant_who_overflow": [
 		{

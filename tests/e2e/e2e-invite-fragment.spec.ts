@@ -55,14 +55,16 @@ async function keepRecoveryCodeDuringSessionRefresh(
 ): Promise<void> {
 	const continueRequest = Promise.withResolvers<void>();
 	const sessionPath = "**/api/auth/get-session*";
-	await page.route(
-		sessionPath,
-		async (route) => {
-			await continueRequest.promise;
-			await route.continue();
-		},
-		{ times: 1 },
-	);
+	let first = true;
+	await page.route(sessionPath, async (route) => {
+		if (first) {
+			first = false;
+			await route.fulfill({ status: 503 });
+			return;
+		}
+		await continueRequest.promise;
+		await route.fulfill({ response: await route.fetch() });
+	});
 	try {
 		await Promise.all([
 			page.waitForRequest(sessionPath),
@@ -80,6 +82,11 @@ async function keepRecoveryCodeDuringSessionRefresh(
 			}),
 		]);
 		await expect(page.getByTestId("e2e-recovery-submit")).toBeDisabled();
+		await expect(
+			page.getByTestId("e2e-enroll-dialog").getByRole("status").filter({
+				hasText: "Checking which account is signed in…",
+			}),
+		).toBeVisible();
 		await expect(page.getByTestId("e2e-recovery-code")).toHaveText(issuedCode, {
 			useInnerText: true,
 		});

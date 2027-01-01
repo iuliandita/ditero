@@ -97,6 +97,11 @@ export function ConfirmSignInFactor({
 						{description ?? m.security_confirm_factor_description()}
 					</DialogDescription>
 				</DialogHeader>
+				{disabled && (
+					<p role="status" className="text-sm text-muted-foreground">
+						{m.auth_session_checking()}
+					</p>
+				)}
 				<form className="grid gap-4" onSubmit={(event) => void confirm(event)}>
 					<div className="grid gap-1">
 						<label htmlFor={id}>{m.security_password_placeholder()}</label>

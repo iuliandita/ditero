@@ -69,6 +69,7 @@ afterEach(() => {
 	session.isRefetching = false;
 	lifecycle.effects = null;
 	lifecycle.clear.mockClear();
+	vi.useRealTimers();
 	vi.unstubAllGlobals();
 });
 
@@ -87,7 +88,11 @@ function renderSessionEffects(
 }
 
 function previousAccount() {
-	vi.stubGlobal("window", { location: { pathname: "/" } });
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	vi.stubGlobal(
+		"window",
+		Object.assign(new EventTarget(), { location: { pathname: "/" } }),
+	);
 	vi.stubGlobal("navigator", { onLine: true });
 	vi.stubGlobal("document", { cookie: "PARAGLIDE_LOCALE=en" });
 	const key = createOfflineKeyStore("previous").key;

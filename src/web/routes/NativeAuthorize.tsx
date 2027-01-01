@@ -490,6 +490,11 @@ function Consent({
 				email={email}
 				server={window.location.origin}
 			/>
+			{accountPending && (
+				<p role="status" className="text-sm text-muted-foreground">
+					{m.auth_session_checking()}
+				</p>
+			)}
 			{approveFailure !== null ? (
 				<p
 					role="alert"

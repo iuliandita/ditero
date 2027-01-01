@@ -26,6 +26,7 @@ import {
 } from "../lib/e2e/KeyringProvider.tsx";
 import { signInEmail } from "../lib/email-sign-in.ts";
 import { signOutAndRemoveReplicas } from "../lib/sign-out.ts";
+import { useSessionRetry } from "../lib/use-session-retry.ts";
 import {
 	retirementErrorMessage,
 	runAfterZeroRetirement,
@@ -164,9 +165,11 @@ export function AcceptInvite() {
 		isPending,
 		isRefetching,
 		error,
+		refetch,
 	} = authClient.useSession();
-	const waitingForAccount =
-		isPending || (!!session && (isRefetching || !!error));
+	const checkingAccount = !!session && (isRefetching || !!error);
+	const waitingForAccount = isPending || checkingAccount;
+	useSessionRetry(checkingAccount, !!error, refetch);
 	const [confirmation] = useState(() => {
 		const params = new URLSearchParams(window.location.hash.slice(1));
 		return params.has("proof") || params.get("confirm") === "email";
@@ -699,6 +702,11 @@ function AcceptInvitePage({
 				{preview.maskedEmail && (
 					<p className="text-sm text-muted-foreground">
 						{m.accept_intended_email({ email: preview.maskedEmail })}
+					</p>
+				)}
+				{userId && isPending && (
+					<p role="status" className="text-sm text-muted-foreground">
+						{m.auth_session_checking()}
 					</p>
 				)}
 				{userId && mailboxRequired && (

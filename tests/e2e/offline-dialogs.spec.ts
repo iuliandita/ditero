@@ -97,7 +97,13 @@ test("a newly issued recovery code stays visible and confirmation can retry", as
 	await page.getByTestId("e2e-recover-submit").click();
 	await page.getByTestId("e2e-recover-passphrase").fill(NEW_PASSPHRASE);
 	await page.getByTestId("e2e-recover-passphrase-confirm").fill(NEW_PASSPHRASE);
-	await page.getByTestId("e2e-recover-reset-submit").click();
+	await Promise.all([
+		page.waitForResponse(
+			(response) =>
+				new URL(response.url()).pathname === "/api/e2e/rewrap" && response.ok(),
+		),
+		page.getByTestId("e2e-recover-reset-submit").click(),
+	]);
 	const issued = await readCode(page);
 	try {
 		await disconnect(page, context);
@@ -117,6 +123,67 @@ test("a newly issued recovery code stays visible and confirmation can retry", as
 	await expect(page.getByTestId("e2e-status")).toHaveText(
 		"Unlocked on this device",
 	);
+});
+
+test("recovery keeps the replacement code when the save reply is lost", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	const code = await beginEnrollment(page);
+	await finishEnrollment(page, code);
+	await page.getByTestId("e2e-lock-now").click();
+	await page.getByTestId("e2e-unlock").click();
+	await page.getByTestId("e2e-use-recovery").click();
+	await page.getByTestId("e2e-recover-code").fill(code);
+	await page.getByTestId("e2e-recover-submit").click();
+	await page.getByTestId("e2e-recover-passphrase").fill(NEW_PASSPHRASE);
+	await page.getByTestId("e2e-recover-passphrase-confirm").fill(NEW_PASSPHRASE);
+	const releaseReply = Promise.withResolvers<void>();
+	await page.route("**/api/e2e/identity", async (route) =>
+		route.fulfill({ response: await route.fetch() }),
+	);
+	await page.route(
+		"**/api/e2e/rewrap",
+		async (route) => {
+			expect((await route.fetch()).ok()).toBe(true);
+			await releaseReply.promise;
+			await route.abort();
+		},
+		{ times: 1 },
+	);
+	let issued: string;
+	try {
+		await page.getByTestId("e2e-recover-reset-submit").click();
+		issued = await readCode(page);
+		expect(issued === code).toBe(false);
+	} finally {
+		releaseReply.resolve();
+	}
+	await expect(
+		page.getByTestId("e2e-unlock-dialog").getByRole("status").filter({
+			hasText: "Your new passphrase and recovery code may have been saved",
+		}),
+	).toBeVisible();
+	const latest = await (await page.request.get("/api/e2e/identity")).json();
+	await expect
+		.poll(() =>
+			page.evaluate((expected) => {
+				const key = Object.keys(localStorage).find((key) =>
+					key.startsWith("ditero:e2e:offline:keys:"),
+				);
+				return (
+					!!key &&
+					JSON.parse(localStorage.getItem(key) ?? "null")?.identity
+						?.passphraseWrapped === expected
+				);
+			}, latest.passphraseWrapped),
+		)
+		.toBe(true);
+	await page.getByTestId("e2e-recover-confirm").fill(issued);
+	await page.getByTestId("e2e-recover-confirm-submit").click();
+	await expect(page.getByTestId("e2e-unlock-dialog")).toHaveCount(0, {
+		timeout: DERIVE_TIMEOUT,
+	});
 });
 
 test("a regenerated recovery code stays visible when the identity route returns 404", async ({

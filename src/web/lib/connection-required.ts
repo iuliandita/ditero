@@ -1,5 +1,7 @@
 export class ConnectionRequiredError extends Error {}
 
+const SESSION_CHECK_TIMEOUT_MS = 15_000;
+
 // Only fetch rejection is transport failure. A received HTTP response keeps its
 // existing status/body handling, even if the browser goes offline afterwards.
 export async function fetchWithConnectionCheck(
@@ -7,6 +9,21 @@ export async function fetchWithConnectionCheck(
 	init?: RequestInit,
 ): Promise<Response> {
 	try {
+		const url =
+			typeof input === "string"
+				? input
+				: input instanceof URL
+					? input.href
+					: input.url;
+		if (new URL(url, "http://localhost").pathname === "/api/auth/get-session") {
+			const limit = AbortSignal.timeout(SESSION_CHECK_TIMEOUT_MS);
+			const signal =
+				init?.signal ?? (input instanceof Request ? input.signal : null);
+			return await fetch(input, {
+				...init,
+				signal: signal ? AbortSignal.any([signal, limit]) : limit,
+			});
+		}
 		return await fetch(input, init);
 	} catch (error) {
 		if (error instanceof Error && error.name === "AbortError") throw error;

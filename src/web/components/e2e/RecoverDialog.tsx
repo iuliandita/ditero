@@ -38,14 +38,13 @@ export function RecoverDialog({
 }: {
 	userId: string;
 	/**
-	 * Reports whether the host dialog may be closed. False from the moment the
-	 * rewrap lands: the new code is already the only one that works, so leaving
-	 * before confirming it strands the user with a code they never saw.
+	 * Prevents closing while replacing the wraps and until the user confirms
+	 * saving the replacement code.
 	 */
 	onDismissable: (dismissable: boolean) => void;
 	onDone: () => void;
 }) {
-	const { adoptPrivateKey, identity, runtime } = useKeyring();
+	const { adoptPrivateKey, identity, refresh, runtime } = useKeyring();
 	// This is the compare-and-set input at the time recovery was opened.
 	const [identityAtOpen] = useState(identity);
 	const [pane, setPane] = useState<Pane>("code");
@@ -58,6 +57,7 @@ export function RecoverDialog({
 	const [confirmError, setConfirmError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [codeSaved, setCodeSaved] = useState(false);
+	const [saveUnconfirmed, setSaveUnconfirmed] = useState(false);
 	const [privateKey, setPrivateKey] = useState<Uint8Array | null>(null);
 	// Captured on the pane that opened it, and used as the compare-and-set
 	// token on the next pane. Re-reading it there would defeat the check: it
@@ -78,8 +78,8 @@ export function RecoverDialog({
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
 	useEffect(() => {
-		onDismissable(pane !== "display" || codeSaved);
-	}, [pane, codeSaved, onDismissable]);
+		onDismissable(pane === "display" ? codeSaved : pane !== "reset" || !busy);
+	}, [pane, busy, codeSaved, onDismissable]);
 
 	async function submitCode(): Promise<void> {
 		if (busy || !code) return;
@@ -127,8 +127,10 @@ export function RecoverDialog({
 			setResetError(m.e2e_passphrase_mismatch());
 			return;
 		}
+		onDismissable(false);
 		setBusy(true);
 		setResetError(null);
+		let submitted = false;
 		try {
 			// Both secrets are replaced, mandatorily. Someone here has just
 			// demonstrated they do not know their passphrase, and the code they
@@ -139,34 +141,44 @@ export function RecoverDialog({
 			if (!identityAtOpen?.passphraseWrapped || !previousRecovery) {
 				throw new RewrapError("failed", "recover: identity is incomplete");
 			}
-			await postRewrap(
-				{
-					passphrase: await buildReplacement({
-						userId,
-						privateKey,
-						secret: passphrase,
-						purpose: "passphrase",
-						version,
-						previousWrapped: identityAtOpen.passphraseWrapped,
-						derive: deriver.derive,
-					}),
-					recovery: await buildReplacement({
-						userId,
-						privateKey,
-						secret: recovery.canonical,
-						purpose: "recovery",
-						version,
-						previousWrapped: previousRecovery,
-						derive: deriver.derive,
-					}),
-					formatVersion: version,
-				},
-				runtime.fetcher,
-			);
+			const replacement = {
+				passphrase: await buildReplacement({
+					userId,
+					privateKey,
+					secret: passphrase,
+					purpose: "passphrase",
+					version,
+					previousWrapped: identityAtOpen.passphraseWrapped,
+					derive: deriver.derive,
+				}),
+				recovery: await buildReplacement({
+					userId,
+					privateKey,
+					secret: recovery.canonical,
+					purpose: "recovery",
+					version,
+					previousWrapped: previousRecovery,
+					derive: deriver.derive,
+				}),
+				formatVersion: version,
+			};
 			setIssued({ display: recovery.display, canonical: recovery.canonical });
 			setPane("display");
+			submitted = true;
+			await postRewrap(replacement, runtime.fetcher);
 		} catch (error) {
-			console.error(error);
+			if (
+				submitted &&
+				(!(error instanceof RewrapError) ||
+					!error.status ||
+					error.status >= 500)
+			) {
+				setSaveUnconfirmed(true);
+				void refresh();
+				return;
+			}
+			setIssued(null);
+			setPane("reset");
 			setResetError(
 				error instanceof RewrapError && error.reason === "conflict"
 					? m.e2e_rewrap_conflict()
@@ -346,6 +358,9 @@ export function RecoverDialog({
 					</DialogHeader>
 
 					<div className="flex flex-col gap-3">
+						{saveUnconfirmed && (
+							<p role="status">{m.e2e_recovery_save_unconfirmed()}</p>
+						)}
 						<RecoveryCodeCard display={issued.display} allowDownload />
 
 						{/*

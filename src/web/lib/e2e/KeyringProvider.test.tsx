@@ -1,4 +1,5 @@
 import "fake-indexeddb/auto";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { aad, encryptWrapped } from "../../../domain/e2e/envelope.ts";
 import {
@@ -260,6 +261,19 @@ async function settle(ms = 0) {
 			render();
 		}
 	}
+}
+
+async function waitForRender(description: string, predicate: () => boolean) {
+	const deadline = performance.now() + 2_000;
+	while (!predicate() && performance.now() < deadline) {
+		await delay(5);
+		await vi.advanceTimersByTimeAsync(0);
+		if (hooks.dirty) {
+			hooks.dirty = false;
+			render();
+		}
+	}
+	expect(predicate(), description).toBe(true);
 }
 
 function unmount() {
@@ -557,6 +571,8 @@ let serverIdentity: Awaited<ReturnType<typeof browserIdentity>>;
 let serverRows: import("./workspace-keys.ts").OwnWorkspaceKey[];
 let serverStatus: number;
 let keysStatus: number;
+let provisionStatus: number;
+let grantsStatus: number;
 
 async function browserIdentity(
 	pair: Awaited<ReturnType<typeof generateIdentityKeyPair>>,
@@ -588,8 +604,10 @@ async function browserMount(offlineOnly = false) {
 		children: null,
 	};
 	render();
-	for (let i = 0; i < 10 && !value.ready; i++) await settle();
-	expect(value.ready).toBe(true);
+	await waitForRender(
+		"initial identity and key read completed",
+		() => value.ready,
+	);
 }
 
 function browserUnmount() {
@@ -604,6 +622,8 @@ async function browserSetup() {
 	browserOnline = true;
 	serverStatus = 200;
 	keysStatus = 200;
+	provisionStatus = 200;
+	grantsStatus = 200;
 	vi.stubGlobal("window", browserWindow);
 	vi.stubGlobal(
 		"document",
@@ -668,9 +688,13 @@ async function browserSetup() {
 						? Response.json({ keys: serverRows })
 						: new Response(null, { status: keysStatus });
 				if (input === "/api/e2e/provision/pending")
-					return Response.json({ workspaces: [] });
+					return provisionStatus === 200
+						? Response.json({ workspaces: [] })
+						: new Response(null, { status: provisionStatus });
 				if (input === "/api/e2e/grants/pending")
-					return Response.json({ requests: [] });
+					return grantsStatus === 200
+						? Response.json({ requests: [] })
+						: new Response(null, { status: grantsStatus });
 				throw new Error(`Unexpected request ${String(input)}`);
 			},
 		);
@@ -835,8 +859,10 @@ it.each([
 	serverIdentity = replacement;
 	if (change === "replaced") serverRows = [];
 	browserWindow.dispatchEvent(new Event("online"));
-	for (let i = 0; i < 10 && value.state !== ("locked" as string); i++)
-		await settle();
+	await waitForRender(
+		"replacement identity locked the keyring",
+		() => value.state === "locked",
+	);
 	expect(value.state).toBe("locked");
 	expect(value.identity).toEqual(replacement);
 	expect(oldKey).toEqual(new Uint8Array(32));
@@ -871,7 +897,10 @@ it("browser: reconnect drops a lost workspace in memory and on disk", async () =
 	expect(oldKey).toEqual(WDK);
 	serverRows = [];
 	browserWindow.dispatchEvent(new Event("online"));
-	await settle();
+	await waitForRender("lost workspace pruned from the saved copy", () => {
+		const snapshot = browserStore.read();
+		return snapshot.kind === "saved" && snapshot.value.keys?.length === 0;
+	});
 	expect(oldKey).toEqual(new Uint8Array(32));
 	expect(await value.workspaceKey("ws_1")).toBeNull();
 	expect(browserStore.read()).toMatchObject({
@@ -958,7 +987,11 @@ it.each([
 	if (defaultResponse)
 		fixture.browserFetcher.mockImplementation(defaultResponse);
 	keysStatus = 200;
-	await settle(8_000);
+	await vi.advanceTimersByTimeAsync(8_000);
+	await waitForRender(
+		"workspace keys available after retry",
+		() => !value.workspaceKeysUnavailable,
+	);
 	expect(value.state).toBe("ready");
 	expect(value.workspaceKeysUnavailable).toBe(false);
 	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
@@ -973,6 +1006,108 @@ it("browser: a disabled feature does not poll without a saved copy", async () =>
 	fixture.browserFetcher.mockClear();
 	await settle(30_000);
 	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
+it.each([
+	"key-list failure",
+	"interrupted identity body",
+] as const)("browser: %s still permits offline unlock from a verified identity", async (failure) => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	value.lockNow();
+	await settle();
+	if (failure === "key-list failure") {
+		keysStatus = 503;
+		await value.refresh();
+		await settle();
+		browserOnline = false;
+	} else {
+		fixture.browserFetcher.mockResolvedValueOnce(
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.error(new TypeError("response body interrupted"));
+					},
+				}),
+			),
+		);
+	}
+	await value.refresh();
+	await settle();
+	expect(value.offline).toBe(true);
+	await browserUnlock();
+	expect(value.offlineKeyCount).toBe(1);
+});
+
+it("browser: a successful key list cannot reset backoff when provisioning still fails", async () => {
+	await browserSetup();
+	await browserMount();
+	provisionStatus = 503;
+	await browserUnlock();
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	const calls = () =>
+		fixture.browserFetcher.mock.calls.filter(
+			([url]) => url === "/api/e2e/provision/pending",
+		);
+	fixture.browserFetcher.mockClear();
+	const pending = Promise.withResolvers<Response>();
+	fixture.browserFetcher
+		.mockResolvedValueOnce(Response.json(serverIdentity))
+		.mockResolvedValueOnce(Response.json({ keys: serverRows }))
+		.mockReturnValueOnce(pending.promise);
+	await vi.advanceTimersByTimeAsync(1_000);
+	await waitForRender(
+		"provisioning is pending after a successful key list",
+		() => calls().length === 1,
+	);
+	await settle();
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	pending.resolve(new Response(null, { status: 503 }));
+	await settle();
+	await settle(1_000);
+	expect(calls()).toHaveLength(1);
+	await vi.advanceTimersByTimeAsync(1_000);
+	await waitForRender(
+		"second provisioning attempt",
+		() => calls().length === 2,
+	);
+	await settle();
+	await settle(3_000);
+	expect(calls()).toHaveLength(2);
+	await vi.advanceTimersByTimeAsync(1_000);
+	await waitForRender("third provisioning attempt", () => calls().length === 3);
+	await settle();
+	provisionStatus = 200;
+	await vi.advanceTimersByTimeAsync(8_000);
+	await waitForRender(
+		"provisioning recovered",
+		() => !value.workspaceKeysUnavailable,
+	);
+});
+
+it.each([
+	"reconcile",
+	"poll",
+] as const)("browser: a grants/pending 401 during %s disables offline eligibility and keeps saved keys", async (phase) => {
+	await browserSetup();
+	await browserMount();
+	if (phase === "poll") await browserUnlock(true);
+	const before = browserStorage.get(browserStore.key);
+	grantsStatus = 401;
+	if (phase === "reconcile") {
+		await value.unlock("initial passphrase", false);
+		await settle();
+	} else {
+		await vi.advanceTimersByTimeAsync(15_000);
+	}
+	await waitForRender(
+		"session refusal locks the keyring",
+		() => value.state === "unavailable",
+	);
+	expect(readOfflineAccount(true)?.inactive).toBe(true);
+	expect(browserStorage.get(browserStore.key)).toBe(before);
 });
 
 it("browser: an identity reply alone does not reset key-list backoff", async () => {
@@ -1058,8 +1193,20 @@ it("browser: a transient first identity failure can recover the remembered key",
 	await browserMount();
 	expect(value.state).toBe("unavailable");
 	serverStatus = 200;
-	await settle(1_000);
-	expect(value.state).toBe("ready");
+	fixture.browserFetcher.mockClear();
+	const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+	const slowDecrypt = vi
+		.spyOn(crypto.subtle, "decrypt")
+		.mockImplementation(async (...args) => {
+			await delay(250);
+			return decrypt(...args);
+		});
+	await vi.advanceTimersByTimeAsync(999);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+	await vi.advanceTimersByTimeAsync(1);
+	expect(fixture.browserFetcher.mock.calls[0]?.[0]).toBe("/api/e2e/identity");
+	await waitForRender("remembered key restored", () => value.state === "ready");
+	expect(slowDecrypt).toHaveBeenCalled();
 	expect(value.privateKey()).toEqual(pair.privateKey);
 });
 
@@ -1224,8 +1371,11 @@ it.each([
 	expect(value.identity).toBeNull();
 	browserOnline = true;
 	// The retry timer, alone, must recover the identity.
-	await settle(1_000);
-	expect(value.state).toBe("locked");
+	await vi.advanceTimersByTimeAsync(1_000);
+	await waitForRender(
+		"identity restored after retry",
+		() => value.state === "locked",
+	);
 	expect(value.identity).toEqual(serverIdentity);
 });
 
@@ -1257,8 +1407,9 @@ it.each([
 		value: { identity: serverIdentity, keys: cached.value.keys },
 	});
 	expect(value.state).toBe("ready");
-	expect(value.workspaceKeysUnavailable).toBe(true);
-	expect(await value.workspaceKey("ws_1")).toBeNull();
+	expect(value.workspaceKeysUnavailable).toBe(kind === "refused");
+	if (kind === "refused") expect(await value.workspaceKey("ws_1")).toBeNull();
+	else expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
 });
 
 it.each([
@@ -1407,6 +1558,25 @@ it("browser: a failed sign-out locks without deleting either copy", async () => 
 	expect(value.state).toBe("locked");
 	expect(browserStorage.get(browserStore.key)).toBe(raw);
 	expect(readOfflineAccount()?.userId).toBe(BROWSER_USER);
+});
+
+it("browser: unlocking after a failed sign-out and key-list failure preserves offline workspace wraps", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	const cached = browserStore.read();
+	keysStatus = 503;
+	fixture.browserSignOut.mockRejectedValueOnce(new Error("Sign-out failed"));
+	await expect(value.signOut()).rejects.toThrow("Sign-out failed");
+	await settle();
+	expect(value.workspaceKeysUnavailable).toBe(true);
+	await browserUnlock();
+	expect(browserStore.read()).toEqual(cached);
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(true);
+	await browserUnlock();
+	expect(value.offlineKeyCount).toBe(1);
 });
 
 it("browser: confirmed account deletion clears keys even if sign-out fails", async () => {

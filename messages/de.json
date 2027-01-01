@@ -1,5 +1,6 @@
 {
 	"mutator_error_guardian_has_managed_members": "Entferne zuerst diese verwalteten Konten aus diesem Arbeitsbereich: {names}. Danach kannst du ihre Betreuungsperson entfernen oder den Arbeitsbereich verlassen.",
+	"auth_session_checking": "Das angemeldete Konto wird überprüft …",
 	"startup_connection_retry": "Erneut versuchen",
 	"startup_connection_heading": "Ditero braucht zum Öffnen eine Verbindung",
 	"startup_connection_body": "Sobald deine Verbindung wieder da ist, versucht Ditero es automatisch erneut. Du kannst es auch jetzt noch einmal versuchen.",
@@ -2124,6 +2125,7 @@
 	"e2e_regenerate_done": "Neuer Wiederherstellungscode gespeichert. Der alte Code funktioniert nicht mehr.",
 	"e2e_rewrap_conflict": "Deine Verschlüsselungseinstellungen wurden an anderer Stelle geändert. Lade neu und versuche es erneut.",
 	"e2e_rewrap_failed": "Das konnte nicht gespeichert werden. Versuche es erneut.",
+	"e2e_recovery_save_unconfirmed": "Deine neue Passphrase und dein neuer Wiederherstellungscode wurden möglicherweise gespeichert. Behalte auch deinen bisherigen Code, bis du weißt, welcher funktioniert.",
 	"e2e_rewrap_unconfirmed": "Deine neue Passphrase wurde möglicherweise gespeichert. Probiere sie beim nächsten Entsperren aus.",
 	"e2e_grant_who_overflow": [
 		{

@@ -1,5 +1,6 @@
 {
 	"mutator_error_guardian_has_managed_members": "Remove these managed accounts from this workspace first: {names}. Then remove their guardian or leave.",
+	"auth_session_checking": "Checking which account is signed in…",
 	"startup_connection_retry": "Retry",
 	"startup_connection_heading": "Ditero needs a connection to open",
 	"startup_connection_body": "It will retry automatically when your connection returns. You can also try again now.",
@@ -2124,6 +2125,7 @@
 	"e2e_regenerate_done": "New recovery code saved. The old code no longer works.",
 	"e2e_rewrap_conflict": "Your encryption settings changed somewhere else. Reload and try again.",
 	"e2e_rewrap_failed": "That could not be saved. Try again.",
+	"e2e_recovery_save_unconfirmed": "Your new passphrase and recovery code may have been saved. Keep your previous code too until you verify which one works.",
 	"e2e_rewrap_unconfirmed": "Your new passphrase may have been saved. Try it the next time you unlock.",
 	"e2e_grant_who_overflow": [
 		{

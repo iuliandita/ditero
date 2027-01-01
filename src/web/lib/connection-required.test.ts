@@ -53,6 +53,38 @@ test("session decisions preserve HTTP errors and response parsing errors even wh
 	expect(isConnectionFailure(new ConnectionRequiredError())).toBe(true);
 });
 
+test("a hung browser session check has a time limit", async () => {
+	vi.useFakeTimers();
+	const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+		const controller = new AbortController();
+		setTimeout(
+			() => controller.abort(new DOMException("timed out", "TimeoutError")),
+			ms,
+		);
+		return controller.signal;
+	});
+	vi.stubGlobal(
+		"fetch",
+		(_input: RequestInfo | URL, init?: RequestInit) =>
+			new Promise<Response>((_resolve, reject) => {
+				init?.signal?.addEventListener("abort", () =>
+					reject(init.signal?.reason),
+				);
+			}),
+	);
+	try {
+		const pending = fetchWithConnectionCheck("/api/auth/get-session");
+		expect(timeout).toHaveBeenCalledWith(15_000);
+		const failure = expect(pending).rejects.toBeInstanceOf(
+			ConnectionRequiredError,
+		);
+		await vi.advanceTimersByTimeAsync(15_000);
+		await failure;
+	} finally {
+		timeout.mockRestore();
+	}
+});
+
 test("retries online and manually, coalesces pending attempts, caps backoff and stops on disposal", async () => {
 	vi.useFakeTimers();
 	const signals = new EventTarget();

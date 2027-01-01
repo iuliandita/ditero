@@ -254,6 +254,11 @@ export function EnrollmentWizard({
 	return (
 		<Dialog open={open} onOpenChange={changeOpen}>
 			<DialogContent data-testid="e2e-enroll-dialog">
+				{accountPending && (
+					<p role="status" className="text-sm text-muted-foreground">
+						{m.auth_session_checking()}
+					</p>
+				)}
 				{pane === "passphrase" && (
 					<>
 						<DialogHeader>

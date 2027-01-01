@@ -318,6 +318,8 @@ async function jsonRequest<T>(
 		...init,
 	});
 	if (!response.ok) {
+		if (path === "/api/e2e/grants/pending" && response.status === 401)
+			throw new OwnWorkspaceKeysError(response.status);
 		throw new Error(`workspace-keys: ${path} failed (${response.status})`);
 	}
 	return schema.parse(await response.json());
