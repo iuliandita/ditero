@@ -5,9 +5,11 @@ import {
 	defineQueries,
 	defineQuery,
 	type ExpressionBuilder,
+	type Query,
 } from "@rocicorp/zero";
 import { z } from "zod";
 import { COMPLETION_HISTORY_PAGE_SIZE } from "../domain/completion-history.ts";
+import { PRIVATE_ID_PATTERN } from "../domain/private-id.ts";
 import { type Schema, zql } from "./schema.gen.ts";
 
 export type AuthCtx = { id: string };
@@ -16,6 +18,10 @@ declare module "@rocicorp/zero" {
 	interface DefaultTypes {
 		context: AuthCtx;
 	}
+}
+
+function standardMembership(query: Query<"membership", Schema>) {
+	return query.where("id", "NOT LIKE", PRIVATE_ID_PATTERN);
 }
 
 // Visible when the user has a membership in the owning workspace (design 2.20:
@@ -38,43 +44,80 @@ const workspaceVisible =
 		eb: ExpressionBuilder<T, Schema>,
 	) =>
 		(eb as ExpressionBuilder<"list", Schema>).exists("workspace", (w) =>
-			w.where(({ exists }) =>
-				exists("memberships", (m) => m.where("userId", ctx.id)),
-			),
+			w
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.whereExists("memberships", (m) =>
+					standardMembership(m).where("userId", ctx.id),
+				),
 		);
+
+function visibleList(query: Query<"list", Schema>, ctx: AuthCtx) {
+	return query
+		.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+		.where(workspaceVisible(ctx));
+}
+
+// Subtasks share their list's namespace. The database reserves parent IDs
+// too, so checking task and list identity needs no extra self-join.
+function visibleTask(query: Query<"task", Schema>, ctx: AuthCtx) {
+	return query
+		.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+		.whereExists("list", (list) => visibleList(list, ctx));
+}
 
 export const queries = defineQueries({
 	workspaces: {
 		// A workspace is visible when the user has a membership in it.
 		mine: defineQuery(({ ctx }) =>
-			zql.workspace.where(({ exists }) =>
-				exists("memberships", (m) => m.where("userId", ctx.id)),
-			),
+			zql.workspace
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.whereExists("memberships", (m) =>
+					standardMembership(m).where("userId", ctx.id),
+				),
 		),
 	},
 	lists: {
-		mine: defineQuery(({ ctx }) => zql.list.where(workspaceVisible(ctx))),
+		mine: defineQuery(({ ctx }) =>
+			visibleList(zql.list, ctx).where(({ or, cmp }) =>
+				or(
+					cmp("folderId", "IS", null),
+					cmp("folderId", "NOT LIKE", PRIVATE_ID_PATTERN),
+				),
+			),
+		),
 	},
 	attachments: {
 		mine: defineQuery(({ ctx }) =>
-			zql.attachment.where("state", "committed").where(workspaceVisible(ctx)),
+			zql.attachment
+				.where("state", "committed")
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where("parentId", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where(workspaceVisible(ctx)),
 		),
 	},
 	folders: {
-		mine: defineQuery(({ ctx }) => zql.folder.where(workspaceVisible(ctx))),
+		mine: defineQuery(({ ctx }) =>
+			zql.folder
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where(workspaceVisible(ctx)),
+		),
 	},
 	labels: {
-		mine: defineQuery(({ ctx }) => zql.label.where(workspaceVisible(ctx))),
+		mine: defineQuery(({ ctx }) =>
+			zql.label
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where(workspaceVisible(ctx)),
+		),
 	},
 	templates: {
-		mine: defineQuery(({ ctx }) => zql.template.where(workspaceVisible(ctx))),
+		mine: defineQuery(({ ctx }) =>
+			zql.template
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where(workspaceVisible(ctx)),
+		),
 	},
 	tasks: {
-		mine: defineQuery(({ ctx }) =>
-			zql.task.where(({ exists }) =>
-				exists("list", (l) => l.where(workspaceVisible(ctx))),
-			),
-		),
+		mine: defineQuery(({ ctx }) => visibleTask(zql.task, ctx)),
 	},
 	taskCompletionEvents: {
 		latest: defineQuery(
@@ -90,13 +133,7 @@ export const queries = defineQueries({
 			({ args, ctx }) => {
 				let latest = zql.taskCompletionEvent
 					.where("taskId", args.taskId)
-					.where(({ exists }) =>
-						exists("task", (task) =>
-							task.where(({ exists: related }) =>
-								related("list", (list) => list.where(workspaceVisible(ctx))),
-							),
-						),
-					);
+					.whereExists("task", (task) => visibleTask(task, ctx));
 				latest =
 					args.habitDate === null
 						? latest.where("habitDate", "IS", null)
@@ -128,13 +165,7 @@ export const queries = defineQueries({
 			({ args, ctx }) => {
 				let page = zql.taskCompletionEvent
 					.where("taskId", args.taskId)
-					.where(({ exists }) =>
-						exists("task", (task) =>
-							task.where(({ exists: related }) =>
-								related("list", (list) => list.where(workspaceVisible(ctx))),
-							),
-						),
-					);
+					.whereExists("task", (task) => visibleTask(task, ctx));
 				const cursor = args.cursor;
 				if (cursor) {
 					page = page.where(({ or, and, cmp }) =>
@@ -157,37 +188,33 @@ export const queries = defineQueries({
 	},
 	taskLabels: {
 		mine: defineQuery(({ ctx }) =>
-			zql.taskLabel.where(({ exists }) =>
-				exists("task", (t) =>
-					t.where(({ exists: e }) =>
-						e("list", (l) => l.where(workspaceVisible(ctx))),
-					),
-				),
-			),
+			zql.taskLabel
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where("labelId", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.whereExists("task", (task) => visibleTask(task, ctx)),
 		),
 	},
 	// Only task ID and status are allowlisted; import provenance stays server-side.
 	taskImportActivations: {
 		mine: defineQuery(({ ctx }) =>
-			zql.taskNotificationActivation.where(({ exists }) =>
-				exists("task", (t) =>
-					t.where(({ exists: e }) =>
-						e("list", (l) => l.where(workspaceVisible(ctx))),
-					),
-				),
+			zql.taskNotificationActivation.whereExists("task", (task) =>
+				visibleTask(task, ctx),
 			),
 		),
 	},
 	workspaceAccessScopes: {
 		own: defineQuery(({ ctx }) =>
-			zql.workspaceAccessScope.where("userId", ctx.id),
+			zql.workspaceAccessScope
+				.where("userId", ctx.id)
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where("workspaceId", "NOT LIKE", PRIVATE_ID_PATTERN),
 		),
 	},
 	// Co-members: memberships in any workspace the user belongs to. Powers members
 	// panel, assignee/mention pickers, and client-side connection derivation.
 	memberships: {
 		mine: defineQuery(({ ctx }) =>
-			zql.membership
+			standardMembership(zql.membership)
 				.where(workspaceVisible(ctx))
 				.related("user") // name/image for pickers (drizzle-zero exposes user.id/name/image only)
 				.related("workspace"),
@@ -200,45 +227,45 @@ export const queries = defineQueries({
 	invites: {
 		forWorkspace: defineQuery(({ ctx }) =>
 			zql.invite
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
 				.where("status", "pending")
 				.where("claimedBy", "IS", null)
+				.where(({ or, cmp }) =>
+					or(
+						cmp("attachTaskId", "IS", null),
+						cmp("attachTaskId", "NOT LIKE", PRIVATE_ID_PATTERN),
+					),
+				)
 				.where(({ exists }) =>
 					exists("workspace", (w) =>
-						w.where(({ exists: e }) =>
-							e("memberships", (m) =>
-								m.where(({ and, cmp, or }) =>
-									and(
-										cmp("userId", ctx.id),
-										or(cmp("role", "owner"), cmp("role", "admin")),
+						w
+							.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+							.where(({ exists: e }) =>
+								e("memberships", (m) =>
+									standardMembership(m).where(({ and, cmp, or }) =>
+										and(
+											cmp("userId", ctx.id),
+											or(cmp("role", "owner"), cmp("role", "admin")),
+										),
 									),
 								),
 							),
-						),
 					),
 				),
 		),
 	},
 	assignees: {
 		mine: defineQuery(({ ctx }) =>
-			zql.taskAssignee.where(({ exists }) =>
-				exists("task", (t) =>
-					t.where(({ exists: e }) =>
-						e("list", (l) => l.where(workspaceVisible(ctx))),
-					),
-				),
-			),
+			zql.taskAssignee
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.whereExists("task", (task) => visibleTask(task, ctx)),
 		),
 	},
 	comments: {
 		mine: defineQuery(({ ctx }) =>
 			zql.comment
-				.where(({ exists }) =>
-					exists("task", (t) =>
-						t.where(({ exists: e }) =>
-							e("list", (l) => l.where(workspaceVisible(ctx))),
-						),
-					),
-				)
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.whereExists("task", (task) => visibleTask(task, ctx))
 				.related("author"),
 		),
 	},
@@ -253,15 +280,17 @@ export const queries = defineQueries({
 					exists("account", (account) =>
 						account.where(({ exists }) =>
 							exists("memberships", (member) =>
-								member.where(({ exists }) =>
+								standardMembership(member).where(({ exists }) =>
 									exists("workspace", (workspace) =>
-										workspace.where(({ exists }) =>
-											exists("memberships", (actor) =>
-												actor
-													.where("userId", ctx.id)
-													.where("role", "IN", ["owner", "admin"]),
+										workspace
+											.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+											.where(({ exists }) =>
+												exists("memberships", (actor) =>
+													standardMembership(actor)
+														.where("userId", ctx.id)
+														.where("role", "IN", ["owner", "admin"]),
+												),
 											),
-										),
 									),
 								),
 							),
@@ -275,10 +304,17 @@ export const queries = defineQueries({
 	// ownerId) OR workspace-shared views whose workspace the caller is a member of.
 	views: {
 		mine: defineQuery(({ ctx }) =>
-			zql.view.where((eb) => {
+			zql.view.where("id", "NOT LIKE", PRIVATE_ID_PATTERN).where((eb) => {
 				const { or, and, cmp } = eb;
 				return or(
-					and(cmp("scope", "personal"), cmp("ownerId", ctx.id)),
+					and(
+						cmp("scope", "personal"),
+						cmp("ownerId", ctx.id),
+						or(
+							cmp("workspaceId", "IS", null),
+							cmp("workspaceId", "NOT LIKE", PRIVATE_ID_PATTERN),
+						),
+					),
 					and(cmp("scope", "workspace"), workspaceVisible(ctx)(eb)),
 				);
 			}),
@@ -294,20 +330,26 @@ export const queries = defineQueries({
 				.optional(),
 			({ args, ctx }) => {
 				const workspaceIds = args?.workspaceIds;
-				return zql.dashboard.where((eb) => {
-					const { or, and, cmp } = eb;
-					const personal = and(
-						cmp("scope", "personal"),
-						cmp("ownerId", ctx.id),
-					);
-					if (workspaceIds?.length === 0) return personal;
-					const shared = and(
-						cmp("scope", "workspace"),
-						...(workspaceIds ? [cmp("workspaceId", "IN", workspaceIds)] : []),
-						workspaceVisible(ctx)(eb),
-					);
-					return or(personal, shared);
-				});
+				return zql.dashboard
+					.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+					.where((eb) => {
+						const { or, and, cmp } = eb;
+						const personal = and(
+							cmp("scope", "personal"),
+							cmp("ownerId", ctx.id),
+							or(
+								cmp("workspaceId", "IS", null),
+								cmp("workspaceId", "NOT LIKE", PRIVATE_ID_PATTERN),
+							),
+						);
+						if (workspaceIds?.length === 0) return personal;
+						const shared = and(
+							cmp("scope", "workspace"),
+							...(workspaceIds ? [cmp("workspaceId", "IN", workspaceIds)] : []),
+							workspaceVisible(ctx)(eb),
+						);
+						return or(personal, shared);
+					});
 			},
 		),
 	},
@@ -324,14 +366,9 @@ export const queries = defineQueries({
 	habitLogs: {
 		mine: defineQuery(({ ctx }) =>
 			zql.habitLog
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
 				.related("completer")
-				.where(({ exists }) =>
-					exists("habit", (t) =>
-						t.where(({ exists: e }) =>
-							e("list", (l) => l.where(workspaceVisible(ctx))),
-						),
-					),
-				),
+				.whereExists("habit", (task) => visibleTask(task, ctx)),
 		),
 	},
 	// Per-user karma aggregate; caller reads only their own row (id === userId).
@@ -340,11 +377,25 @@ export const queries = defineQueries({
 	},
 	// Per-user karma ledger; caller reads only their own events.
 	karmaEvents: {
-		mine: defineQuery(({ ctx }) => zql.karmaEvent.where("userId", ctx.id)),
+		mine: defineQuery(({ ctx }) =>
+			zql.karmaEvent
+				.where("userId", ctx.id)
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN),
+		),
 	},
 	// Per-user focus/pomodoro sessions; caller reads only their own.
 	focusSessions: {
-		mine: defineQuery(({ ctx }) => zql.focusSession.where("userId", ctx.id)),
+		mine: defineQuery(({ ctx }) =>
+			zql.focusSession
+				.where("userId", ctx.id)
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where(({ or, cmp }) =>
+					or(
+						cmp("taskId", "IS", null),
+						cmp("taskId", "NOT LIKE", PRIVATE_ID_PATTERN),
+					),
+				),
+		),
 	},
 	// Ids of the caller's own server-recorded interval starts (read-only; the
 	// start time itself is never synced).
@@ -364,7 +415,10 @@ export const queries = defineQueries({
 	// never a co-assignee's independent escalation state.
 	reminderStates: {
 		mine: defineQuery(({ ctx }) =>
-			zql.reminderState.where("recipientUserId", ctx.id),
+			zql.reminderState
+				.where("recipientUserId", ctx.id)
+				.where("id", "NOT LIKE", PRIVATE_ID_PATTERN)
+				.where("taskId", "NOT LIKE", PRIVATE_ID_PATTERN),
 		),
 	},
 });

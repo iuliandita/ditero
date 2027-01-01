@@ -3,6 +3,7 @@ import { makeSignature } from "better-auth/crypto";
 import { Pool, type PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { CONTENT_LIMITS } from "../../src/domain/content-limits.ts";
+import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import {
 	REFUSED_EDIT_LIMITS,
 	type RefusedEditList,
@@ -187,6 +188,60 @@ const stored = async (who: Person) =>
 			[who.userId],
 		)
 	).rows;
+
+test("private IDs are refused without retaining text on the push path", async () => {
+	const [author, other] = [await person(), await person()];
+	const privateId = `${PRIVATE_ID_PREFIX}task`;
+	const canary = "Plein texte - 赤";
+	const oldClientTitle = `${PRIVATE_ID_PREFIX} is part of this title`;
+	const body = pushBody([
+		{ args: { id: privateId, title: canary } },
+		{
+			name: `task.annotate-${canary}`,
+			args: { target: { refs: [privateId] }, notes: canary },
+		},
+		{ args: { id: [{ taskId: privateId }], title: canary } },
+		{
+			name: "userPref.set",
+			args: { homeViewRef: `dashboard:${privateId}` },
+		},
+		{ args: { id: author.taskId, title: oldClientTitle } },
+		{ args: { id: other.taskId, title: oldClientTitle } },
+	]);
+	const expected = ["app", "app", "app", "app", "ok", "app"];
+	expect(await push(author, body)).toEqual(expected);
+	expect(await push(author, body)).toEqual(Array(6).fill("alreadyProcessed"));
+	expect(
+		(
+			await admin.query(
+				`select result from "${upstream}".mutations where "clientGroupID" = $1 and "mutationID" = 2`,
+				[body.clientGroupID],
+			)
+		).rows,
+	).toEqual([
+		{
+			result: expect.objectContaining({
+				error: "app",
+				message: "access denied: reserved ID [code:denied]",
+			}),
+		},
+	]);
+	expect(await stored(author)).toEqual([
+		expect.objectContaining({
+			mutation_id: "6",
+			args: { title: oldClientTitle },
+		}),
+	]);
+	expect((await list(author)).edits).toEqual([
+		expect.objectContaining({
+			fields: [{ field: "title", text: oldClientTitle }],
+		}),
+	]);
+	expect(
+		(await admin.query("select title from task where id = $1", [author.taskId]))
+			.rows,
+	).toEqual([{ title: oldClientTitle }]);
+});
 
 test("keeps the text of a refused edit, once, and nothing of an accepted one", async () => {
 	const [author, owner] = [await person(), await person()];

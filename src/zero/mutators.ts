@@ -55,6 +55,7 @@ import {
 } from "../domain/mention.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { parseMutatorInput } from "../domain/mutator-input.ts";
+import { rejectPrivateMutationId } from "../domain/private-id.ts";
 import { randomId } from "../domain/random-id.ts";
 import {
 	initialRRule,
@@ -1049,9 +1050,10 @@ function defineCheckedMutator<
 	}) => Promise<void>,
 ) {
 	return {
-		...defineMutator<Input>(async ({ tx, ctx, args }) =>
-			execute({ tx, ctx, args: parseMutatorInput(inputSchema, args) }),
-		),
+		...defineMutator<Input>(async ({ tx, ctx, args }) => {
+			rejectPrivateMutationId(args);
+			await execute({ tx, ctx, args: parseMutatorInput(inputSchema, args) });
+		}),
 		inputSchema,
 	};
 }
