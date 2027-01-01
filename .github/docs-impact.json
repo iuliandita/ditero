@@ -7,9 +7,8 @@
 			"note": "Habit cards show localized save errors. Habit logs older than 30 days by the server's UTC calendar earn no Karma. Undoing a scored occurrence reverses the original recipient's points when known. Reopening a task removes its award from the recipient's Karma points and completion goals once the server confirms the change. This also applies to the completion snackbar's Undo. The sync indicator counts refused edits and opens a list where their author can read, copy and dismiss the text. It says so when that list cannot be loaded. A damaged list of local databases has its own message, which says how to repair it. The unsynced-edits notice opens a read-only list with copy, refresh and a private plaintext JSON download. The list keeps verified edits when local recovery is incomplete. Pending groups share each database's recovery limits. The list and the JSON download contain up to 2,000 edits."
 		},
 		"release": {
-			"sourceDigest": "8e8d9de7654ee86dc23da825a6138d4cfdc01afdfa95413db6ee4ef07383485b",
-			"docs": ["RELEASING.md"],
-			"note": "Release builds use Bun 1.4.5 as the runtime image and build tool. Prepare beta.6 with Android code 18 and upgrade notes in the changelog. Release steps, published variants and the minimum Bun for the terminal clients are unchanged."
+			"sourceDigest": "16d3abe62a9e9baf66c6cabf4901f9d9ce0509e8a6b933934091d809bbbe9271",
+			"noImpact": "Workflow pins move to newer patch or minor versions of the signing, scanning, SBOM, registry login, Helm and CodeQL tools and the PostgreSQL 18 test image. Release steps, gates, published variants, artifact names and verification commands are unchanged."
 		},
 		"configuration": {
 			"sourceDigest": "77dfc1547d1f4229e3ecfee20826f02302c361183c49383063150f9ab33f1957",
