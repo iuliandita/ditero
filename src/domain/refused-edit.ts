@@ -1,4 +1,14 @@
 import { z } from "zod";
+import {
+	isPrivateTextMutator,
+	PRIVATE_TASK_TEXT_COLUMNS,
+	PRIVATE_TEXT_MUTATORS,
+	type PrivateTextMutator,
+	parsePrivateEdit,
+	privateContentId,
+	privateKeyVersion,
+} from "./private-mutation-input.ts";
+import { privateField } from "./private-workspace.ts";
 
 // What the server keeps of an edit it refused, and what its author gets back.
 
@@ -152,27 +162,111 @@ export function keptArgs(mutator: string, args: unknown): Json {
 	return kept;
 }
 
+const privateRecoverySchema = z.strictObject({
+	workspaceId: privateContentId,
+	id: privateContentId,
+	keyVersion: privateKeyVersion,
+	fields: z.strictObject({
+		"list.title": z.string().optional(),
+		"task.title": z.string().optional(),
+		"task.notes": z.string().optional(),
+		"task.quantity": z.string().optional(),
+		"task.unit": z.string().optional(),
+		"task.category": z.string().optional(),
+	}),
+});
+type PrivateRecovery = z.infer<typeof privateRecoverySchema>;
+
+export function privateRefusal(
+	mutator: PrivateTextMutator,
+	input: unknown,
+): PrivateRecovery | null {
+	const parsed = parsePrivateEdit(mutator, input);
+	if (!parsed) return null;
+	const { workspaceId, id, keyVersion } = parsed;
+	const fields: PrivateRecovery["fields"] = {};
+	if (mutator.startsWith("privateList.")) {
+		if (parsed.title !== undefined) fields["list.title"] = parsed.title;
+	} else {
+		const text: Partial<
+			Record<(typeof PRIVATE_TASK_TEXT_COLUMNS)[number], string | null>
+		> = parsed;
+		for (const column of PRIVATE_TASK_TEXT_COLUMNS) {
+			const value = text[column];
+			if (value != null) fields[`task.${column}`] = value;
+		}
+	}
+	return Object.keys(fields).length
+		? { workspaceId, id, keyVersion, fields }
+		: null;
+}
+
+function validRecovery(
+	mutator: PrivateTextMutator,
+	{ keyVersion, fields }: PrivateRecovery,
+) {
+	const prefix = mutator.startsWith("privateList.") ? "list." : "task.";
+	const names = Object.keys(fields) as (keyof PrivateRecovery["fields"])[];
+	return (
+		names.length > 0 &&
+		(!mutator.endsWith(".create") || fields[`${prefix}title`] !== undefined) &&
+		names.every(
+			(field) =>
+				field.startsWith(prefix) &&
+				privateField(field, fields[field], keyVersion),
+		)
+	);
+}
+
+export function parsePrivateRecovery(
+	mutator: string,
+	value: unknown,
+): PrivateRecovery | null {
+	if (!isPrivateTextMutator(mutator)) return null;
+	const result = privateRecoverySchema.safeParse(value);
+	return result.success && validRecovery(mutator, result.data)
+		? result.data
+		: null;
+}
+
 // Open strings where a newer server may send a value this page does not know.
+const refusedEditSchema = z.object({
+	id: z.string(),
+	mutator: z.string(),
+	reason: z.enum(REFUSAL_REASONS).catch("other"),
+	limit: z
+		.object({
+			unit: z.enum(["characters", "items", "bytes"]),
+			count: z.number(),
+		})
+		.nullable()
+		.catch(null),
+	// Null when the text was over a storage limit and was not kept.
+	fields: z.array(z.object({ field: z.string(), text: z.string() })).nullable(),
+	createdAt: z.number(),
+});
 export const refusedEditListSchema = z.object({
 	owner: z.string(),
-	edits: z.array(
-		z.object({
-			id: z.string(),
-			mutator: z.string(),
-			reason: z.enum(REFUSAL_REASONS).catch("other"),
-			limit: z
-				.object({
-					unit: z.enum(["characters", "items", "bytes"]),
-					count: z.number(),
-				})
-				.nullable(),
-			// Null when the text was over a storage limit and was not kept.
-			fields: z
-				.array(z.object({ field: z.string(), text: z.string() }))
-				.nullable(),
-			createdAt: z.number(),
-		}),
-	),
+	edits: z.array(refusedEditSchema),
 });
 export type RefusedEditList = z.infer<typeof refusedEditListSchema>;
 export type RefusedEdit = RefusedEditList["edits"][number];
+
+export const privateRefusedEditListSchema = z.object({
+	owner: z.string(),
+	edits: z.array(
+		refusedEditSchema
+			.omit({ fields: true })
+			.extend({
+				mutator: z.enum(PRIVATE_TEXT_MUTATORS),
+				recovery: z.unknown(),
+			})
+			.transform((edit) => ({
+				...edit,
+				recovery: parsePrivateRecovery(edit.mutator, edit.recovery),
+			})),
+	),
+});
+export type PrivateRefusedEditList = z.infer<
+	typeof privateRefusedEditListSchema
+>;
