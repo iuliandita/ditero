@@ -1,4 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { newPrivateId } from "../../domain/private-workspace.ts";
+import { mutators } from "../../zero/mutators.ts";
+import { zql } from "../../zero/schema.gen.ts";
+import { createExportBoundary } from "./export-boundary.ts";
+import { createPrivateQueue, type PrivateQueue } from "./private-edit-queue.ts";
+import {
+	edits,
+	gatedSeal,
+	offlineZero,
+	recordMutations,
+	settle,
+	unlocked,
+} from "./private-queue.test-util.ts";
 import { createSyncTracker, trackMutations } from "./sync-status.ts";
 
 function deferred<T>() {
@@ -410,5 +423,367 @@ describe("Zero retirement", () => {
 		cancelled = true;
 		expect(lifecycle.isZeroClientOwnerActive(zero)).toBe(false);
 		expect(active?.()).toBe(false);
+	});
+});
+
+describe("Zero retirement with private edits", () => {
+	type Registration = Parameters<typeof lifecycle.registerZeroClient>;
+
+	function register(
+		userID: string,
+		zero: Registration[1],
+		storage?: Registration[4],
+		onRetire = vi.fn(),
+	) {
+		const gate = gatedSeal();
+		let queue!: PrivateQueue;
+		const owner = lifecycle.registerZeroClient(
+			userID,
+			zero,
+			onRetire,
+			() => false,
+			storage,
+			(mutate) => {
+				queue = createPrivateQueue({ userId: userID, mutate, seal: gate.seal });
+				return queue;
+			},
+		);
+		return { owner, queue, gate, onRetire, ...unlocked(userID) };
+	}
+
+	it("freezes both ways in at once, then saves the edits accepted before it", async () => {
+		const { zero, reopen } = await offlineZero();
+		const sent = recordMutations(zero);
+		const close = vi.spyOn(zero, "close");
+		const { queue, gate, keys, lock } = register("a", zero);
+		const [from, to, taskId] = [newPrivateId(), newPrivateId(), newPrivateId()];
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.list(from, "Slow"), keys);
+		queue.enqueue(edits.list(to), keys);
+		queue.enqueue(edits.task(taskId, from), keys);
+		const last = queue.enqueue(edits.move(taskId, to), keys);
+
+		const retiring = lifecycle.retireZeroClients();
+		expect(() => queue.enqueue(edits.list(newPrivateId()), keys)).toThrow(
+			"frozen",
+		);
+		await expect(
+			zero.mutate(mutators.userPref.set({ keymapProfile: "vim" })).client,
+		).resolves.toMatchObject({ error: { message: "Zero client is retiring" } });
+		lock();
+		await settle();
+		expect(sent).toEqual([]);
+		expect(close).not.toHaveBeenCalled();
+
+		held.release();
+		await retiring;
+		expect(await last.client).toMatchObject({ type: "success" });
+		expect(sent.map(({ name }) => name)).toEqual([
+			"privateList.create",
+			"privateList.create",
+			"privateTask.create",
+			"privateTask.move",
+		]);
+		expect(close).toHaveBeenCalledOnce();
+		expect(() => queue.enqueue(edits.list(newPrivateId()), keys)).toThrow(
+			"frozen",
+		);
+		// What the closed client saved, read by a fresh one.
+		const reopened = reopen();
+		try {
+			expect(await reopened.pendingMutations()).toBe(5);
+			await vi.waitFor(async () =>
+				expect(
+					await reopened.run(zql.task.where("id", taskId).one()),
+				).toMatchObject({ listId: to }),
+			);
+		} finally {
+			await reopened.close();
+		}
+	});
+
+	it("waits for the local commit of an edit that Zero already took", async () => {
+		const local = deferred<{ type: string }>();
+		const zero = client();
+		zero.mutate.mockReturnValueOnce({
+			client: local.promise,
+			server: new Promise<unknown>(() => {}),
+		});
+		const { queue, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		await vi.waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+		const retiring = lifecycle.retireZeroClients();
+		await settle();
+		expect(mutate).toHaveBeenCalledOnce();
+		expect(zero.close).not.toHaveBeenCalled();
+		local.resolve({ type: "success" });
+		await retiring;
+		expect(mutate).toHaveBeenCalledTimes(2);
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("refuses to close over a failed edit until it is retried or discarded", async () => {
+		const zero = client();
+		const { owner, queue, gate, keys, onRetire } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		const held = gate.hold("Broken");
+		held.fail();
+		queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		const failure = await owner.retire().catch((error: unknown) => error);
+		expect(failure).toMatchObject({ count: 2 });
+		expect(String(failure)).not.toContain("Broken");
+		expect(zero.close).not.toHaveBeenCalled();
+		expect(onRetire).not.toHaveBeenCalled();
+		// Both ways in are open again, and the unsaved edits can be found.
+		await expect(zero.mutate().client).resolves.toMatchObject({
+			type: "success",
+		});
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		expect(lifecycle.openPrivateQueues("a")).toEqual([queue]);
+		expect(lifecycle.openPrivateQueues("b")).toEqual([]);
+		expect(mutate).toHaveBeenCalledOnce();
+
+		held.clear();
+		// Only a deliberate retirement tries again.
+		await expect(
+			lifecycle.retireZeroClients({ retryFailed: false }),
+		).rejects.toMatchObject({ count: 2 });
+		expect(mutate).toHaveBeenCalledOnce();
+		await lifecycle.retireZeroClients();
+		expect(mutate).toHaveBeenCalledTimes(4);
+		expect(zero.close).toHaveBeenCalledOnce();
+		expect(lifecycle.openPrivateQueues("a")).toEqual([]);
+	});
+
+	it("does not retry an already failed edit when its page goes away", async () => {
+		const zero = client();
+		const { owner, queue, gate, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		const held = gate.hold("Broken");
+		held.fail();
+		queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+		await expect(queue.drain()).rejects.toMatchObject({ count: 1 });
+		held.clear();
+		await expect(owner.retire()).rejects.toMatchObject({ count: 1 });
+		expect(mutate).not.toHaveBeenCalled();
+	});
+
+	it("retires after the failed edits were discarded", async () => {
+		const zero = client();
+		const { queue, gate, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		gate.hold("Broken").fail();
+		queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+		await expect(lifecycle.retireZeroClients()).rejects.toMatchObject({
+			count: 1,
+		});
+		lifecycle.openPrivateQueues("a")[0]?.discard("all");
+		await lifecycle.retireZeroClients();
+		expect(mutate).not.toHaveBeenCalled();
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("counts drained edits before it trusts failed storage", async () => {
+		const zero = client();
+		let stored = 0;
+		zero.mutate.mockImplementation(() => {
+			stored++;
+			return {
+				client: Promise.resolve({ type: "success" }),
+				server: new Promise<unknown>(() => {}),
+			};
+		});
+		const { queue, gate, keys } = register("a", zero, {
+			storageFailed: () => true,
+			pendingMutations: async () => stored,
+		});
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+		const retiring = lifecycle.retireZeroClients();
+		const blocked = expect(retiring).rejects.toMatchObject({ count: 1 });
+		await settle();
+		held.release();
+		await blocked;
+		expect(zero.close).not.toHaveBeenCalled();
+		expect(queue.getSnapshot()).toMatchObject({ pending: 0, frozen: false });
+		stored = 0;
+		await lifecycle.retireZeroClients();
+		expect(stored).toBe(0);
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("sends nothing twice when close fails and is retried", async () => {
+		const zero = client();
+		zero.close.mockRejectedValueOnce(new Error("storage unavailable"));
+		const { queue, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		await expect(lifecycle.retireZeroClients()).rejects.toThrow("unavailable");
+		// Zero keeps refusing edits until a close succeeds, so the queue does too.
+		expect(queue.getSnapshot().frozen).toBe(true);
+		await lifecycle.retireZeroClients();
+		expect(mutate).toHaveBeenCalledOnce();
+		expect(zero.close).toHaveBeenCalledTimes(2);
+	});
+
+	it("gives the next account's client nothing from the one before", async () => {
+		const first = client();
+		const old = register("a", first);
+		const firstMutate = vi.spyOn(first, "mutate");
+		const held = old.gate.hold("Slow");
+		old.queue.enqueue(edits.list(newPrivateId(), "Slow"), old.keys);
+		const second = { ...client(), userID: "b" };
+		const secondMutate = vi.fn(second.mutate);
+		second.mutate = secondMutate;
+		const create = vi.fn(() => register("b", second));
+		const retiring = old.owner.retire();
+		const next = lifecycle.createAfterZeroRetirement("b", create, () => false);
+		await settle();
+		expect(create).not.toHaveBeenCalled();
+		held.release();
+		await retiring;
+		const current = await next;
+		expect(firstMutate).toHaveBeenCalledOnce();
+		expect(secondMutate).not.toHaveBeenCalled();
+		expect(() =>
+			current?.queue.enqueue(edits.list(newPrivateId()), old.keys),
+		).toThrow("wrong-account");
+	});
+
+	it("lets only the edit being handed over pass, and only once", async () => {
+		const zero = client();
+		const inner = zero.mutate;
+		const { queue, gate, keys } = register("a", zero);
+		const requests: unknown[] = [];
+		const late: Promise<unknown>[] = [];
+		const latched = zero.mutate as unknown as (request: unknown) => {
+			client: Promise<unknown>;
+		};
+		Object.defineProperty(zero, "mutate", {
+			value: (request: unknown) => {
+				requests.push(request);
+				late.push(latched({}).client);
+				const result = latched(request);
+				late.push(latched(request).client);
+				return result;
+			},
+		});
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+		const retiring = lifecycle.retireZeroClients();
+		held.release();
+		await retiring;
+		late.push(latched(requests[0]).client);
+		expect(inner).toHaveBeenCalledOnce();
+		expect(await Promise.all(late)).toMatchObject(
+			Array(3).fill({ type: "error" }),
+		);
+	});
+
+	it.each([
+		["before", 0, "local"],
+		["after", 1, undefined],
+	] as const)("knows whether Zero has the edit when a wrapper throws %s it", async (when, calls, reason) => {
+		const zero = client();
+		const inner = zero.mutate;
+		const { queue, keys } = register("a", zero);
+		const latched = zero.mutate as unknown as (request: unknown) => unknown;
+		Object.defineProperty(zero, "mutate", {
+			value: (request: unknown) => {
+				if (when === "after") latched(request);
+				throw new Error("wrapper failed");
+			},
+		});
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		await queue.drain().catch(() => {});
+		expect(queue.getSnapshot().failed?.reason).toBe(reason);
+		expect(inner).toHaveBeenCalledTimes(calls);
+	});
+
+	it("reports edits that are still sealing as unsynced", async () => {
+		const zero = client();
+		const { queue, gate, keys } = register("a", zero, {
+			storageFailed: () => false,
+			pendingMutations: async () => 0,
+		});
+		expect(await lifecycle.hasUnsyncedEdits(0)).toBe(false);
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+		expect(await lifecycle.hasUnsyncedEdits(0)).toBe(true);
+		held.release();
+		await queue.drain();
+		expect(await lifecycle.hasUnsyncedEdits(0)).toBe(false);
+	});
+
+	it("drains while an export waits for the same edits", async () => {
+		const answer = deferred<unknown>();
+		const zero = client();
+		zero.mutate.mockImplementation(() => ({
+			client: Promise.resolve({ type: "success" }),
+			server: answer.promise,
+		}));
+		const { queue, gate, keys } = register("a", zero);
+		const entries = new Map<string, string>();
+		const boundary = createExportBoundary({
+			userID: "a",
+			clientID: "c",
+			isConnected: () => true,
+			storage: {
+				get length() {
+					return entries.size;
+				},
+				key: (index) => [...entries.keys()][index] ?? null,
+				getItem: (key) => entries.get(key) ?? null,
+				setItem: (key, value) => void entries.set(key, value),
+				removeItem: (key) => void entries.delete(key),
+				clear: () => entries.clear(),
+			},
+		});
+		const tracker = createSyncTracker();
+		trackMutations(zero, tracker);
+		const tracked = zero.mutate as unknown as (request: unknown) => {
+			client: Promise<unknown>;
+			server: Promise<unknown>;
+		};
+		Object.defineProperty(zero, "mutate", {
+			value: (request: unknown) =>
+				boundary.wrapMutation(() => tracked(request)),
+		});
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+		await vi.waitFor(() => expect(boundary.getSnapshot().pending).toBe(1));
+		const exporting = boundary.waitForSaved({
+			signal: new AbortController().signal,
+		});
+		const retiring = lifecycle.retireZeroClients();
+		held.release();
+		await retiring;
+		// Both went through the wrappers the other edits use.
+		expect(boundary.getSnapshot().pending).toBe(2);
+		expect(tracker.getSnapshot().pending).toBe(2);
+		answer.resolve({ type: "success" });
+		await expect(exporting).resolves.toBe(true);
+	});
+
+	it("leaves a navigation's hold in place when retirement fails", async () => {
+		const zero = client();
+		const { queue, gate, keys } = register("a", zero);
+		const navigation = queue.freeze();
+		await expect(queue.drain()).resolves.toBeUndefined();
+		expect(queue.getSnapshot().frozen).toBe(true);
+		navigation.resume();
+		gate.hold("Broken").fail();
+		queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+		const second = queue.freeze();
+		await expect(lifecycle.retireZeroClients()).rejects.toMatchObject({
+			count: 1,
+		});
+		expect(queue.getSnapshot().frozen).toBe(true);
+		second.resume();
+		expect(queue.getSnapshot().frozen).toBe(false);
 	});
 });

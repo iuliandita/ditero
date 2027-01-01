@@ -24,6 +24,7 @@ import {
 	withoutCopies,
 } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
+import { createPrivateQueue, type PrivateQueue } from "./private-edit-queue.ts";
 import { createRefusedEdits, type RefusedEdits } from "./refused-edits.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
@@ -72,6 +73,13 @@ export function useRefusedEditsStore(): RefusedEdits | null {
 	return useContext(RefusedEditsContext);
 }
 
+const PrivateQueueContext = createContext<PrivateQueue | null>(null);
+export function usePrivateQueue(): PrivateQueue {
+	const queue = useContext(PrivateQueueContext);
+	if (!queue) throw new Error("usePrivateQueue outside AppZeroProvider");
+	return queue;
+}
+
 export function useSyncTracker(): SyncTracker {
 	const tracker = useContext(SyncTrackerContext);
 	if (!tracker) throw new Error("useSyncTracker outside AppZeroProvider");
@@ -97,6 +105,7 @@ export function AppZeroProvider({
 		tracker: SyncTracker;
 		refusedEdits: RefusedEdits | null;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
+		privateQueue: PrivateQueue;
 	} | null>(null);
 	const [earlierEdits, setEarlierEdits] = useState<{
 		zero: ZeroClient;
@@ -176,6 +185,7 @@ export function AppZeroProvider({
 						},
 						onLocalDamage: tracker.setStorageFailed,
 					});
+					let privateQueue!: PrivateQueue;
 					owner = registerZeroClient(
 						userID,
 						instance,
@@ -191,6 +201,10 @@ export function AppZeroProvider({
 						{
 							storageFailed: () => tracker.getSnapshot().storageFailed,
 							pendingMutations: () => instance.pendingMutations(),
+						},
+						(mutate) => {
+							privateQueue = createPrivateQueue({ userId: userID, mutate });
+							return privateQueue;
 						},
 					);
 					trackMutations(instance, tracker);
@@ -276,6 +290,7 @@ export function AppZeroProvider({
 						tracker,
 						refusedEdits,
 						exportBoundary: boundary,
+						privateQueue,
 						endpoint: config.zeroURL,
 					};
 				},
@@ -427,13 +442,15 @@ export function AppZeroProvider({
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>
 						<RefusedEditsContext.Provider value={client.refusedEdits}>
-							{client.zero.context?.privateWorkspaces ? (
-								<PrivateKarmaEventsProvider>
-									{children}
-								</PrivateKarmaEventsProvider>
-							) : (
-								children
-							)}
+							<PrivateQueueContext.Provider value={client.privateQueue}>
+								{client.zero.context?.privateWorkspaces ? (
+									<PrivateKarmaEventsProvider>
+										{children}
+									</PrivateKarmaEventsProvider>
+								) : (
+									children
+								)}
+							</PrivateQueueContext.Provider>
 						</RefusedEditsContext.Provider>
 					</SyncEndpointContext.Provider>
 				</ExportBoundaryContext.Provider>
