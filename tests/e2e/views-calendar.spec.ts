@@ -36,11 +36,16 @@ async function pickLabeled(
 // user + workspace by email, no session fetch), the way views.spec seeds. One
 // one-off task dued at UTC-noon today, and one daily-recurring task (rrule), so
 // the calendar has both a concrete draggable chip and expanded occurrences.
+// "Today" is the browser's: its month differs from UTC's around a month change.
 async function seedCalendarFixture(
+	page: Page,
 	email: string,
 	oneOff: string,
 	recurring: string,
 ): Promise<void> {
+	const zone = await page.evaluate(
+		() => Intl.DateTimeFormat().resolvedOptions().timeZone,
+	);
 	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
 	try {
 		const rows = await pool.query<{ wsId: string; ownerId: string }>(
@@ -60,17 +65,17 @@ async function seedCalendarFixture(
 		// due_at at UTC-noon today so a within-month reschedule stays in the grid.
 		await pool.query(
 			`insert into task (id, list_id, title, sort_key, due_at, due_all_day, done, priority)
-			 values ($1, $2, $3, 'a0', date_trunc('day', now() at time zone 'utc') + interval '12 hours', false, false, 0)`,
-			[crypto.randomUUID(), listId, oneOff],
+			 values ($1, $2, $3, 'a0', date_trunc('day', now() at time zone $4) + interval '12 hours', false, false, 0)`,
+			[crypto.randomUUID(), listId, oneOff, zone],
 		);
 		// Daily recurrence has a concrete phase and expands across the current month.
 		await pool.query(
 			`insert into task (id, list_id, title, sort_key, rrule, due_at,
 			 recurrence_anchor_at, recurrence_consumed, done, priority)
 			 values ($1, $2, $3, 'a1', 'FREQ=DAILY;INTERVAL=1',
-			 date_trunc('month', now() at time zone 'utc') + interval '12 hours',
-			 date_trunc('month', now() at time zone 'utc') + interval '12 hours', 0, false, 0)`,
-			[crypto.randomUUID(), listId, recurring],
+			 date_trunc('month', now() at time zone $4) + interval '12 hours',
+			 date_trunc('month', now() at time zone $4) + interval '12 hours', 0, false, 0)`,
+			[crypto.randomUUID(), listId, recurring, zone],
 		);
 	} finally {
 		await pool.end();
@@ -134,7 +139,7 @@ test("calendar: occurrences span the month, one-off reschedules by drag", async 
 
 	const oneOff = `OneOff ${Date.now()}`;
 	const recurring = `Daily ${Date.now()}`;
-	await seedCalendarFixture(email, oneOff, recurring);
+	await seedCalendarFixture(page, email, oneOff, recurring);
 	await page.reload();
 	await waitWorkspaceReady(page);
 
@@ -158,6 +163,7 @@ test("calendar: occurrences span the month, one-off reschedules by drag", async 
 	// Drag the one-off chip onto a different day cell (a recurring occurrence's
 	// cell is a convenient, always-present target). dnd-kit needs intermediate
 	// pointer steps to clear the 6px activation distance.
+	const seededDate = await readDueDateUTC(oneOff);
 	const source = await oneOffChip.boundingBox();
 	// Pick an occurrence chip whose cell differs from today; the last one in the
 	// grid is late in the month, guaranteed off today's cell.
@@ -187,10 +193,9 @@ test("calendar: occurrences span the month, one-off reschedules by drag", async 
 	await page.mouse.up();
 
 	// dueAt actually moved off today's date (drag wrote a new due_at, not a no-op).
-	const todayUTC = new Date().toISOString().slice(0, 10);
 	await expect
 		.poll(() => readDueDateUTC(oneOff), { timeout: 15000 })
-		.not.toBe(todayUTC);
+		.not.toBe(seededDate);
 
 	// The reschedule persists: reload, reopen the view, the one-off chip is still
 	// present exactly once (dueAt moved within the month, not dropped).
@@ -367,7 +372,7 @@ test("calendar: < md collapses to the agenda affordance", async ({ page }) => {
 
 	const oneOff = `MobileDue ${Date.now()}`;
 	const recurring = `MobileDaily ${Date.now()}`;
-	await seedCalendarFixture(email, oneOff, recurring);
+	await seedCalendarFixture(page, email, oneOff, recurring);
 	await page.reload();
 	await waitWorkspaceReady(page);
 
