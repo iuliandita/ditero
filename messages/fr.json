@@ -2174,6 +2174,9 @@
 	"e2e_rewrap_failed": "Impossible d'enregistrer. Réessaie.",
 	"e2e_recovery_save_refused": "Le nouveau code de récupération ne fonctionne pas. Ton ancien code fonctionne toujours.",
 	"e2e_recovery_save_unconfirmed": "Ta nouvelle phrase secrète et ton nouveau code de récupération ont peut-être été enregistrés. Garde aussi ton ancien code jusqu’à ce que tu saches lequel fonctionne.",
+	"e2e_recovery_save_unverified": "Impossible de vérifier si les changements ont été enregistrés. Garde les deux codes de récupération jusqu’à ce que tu saches lequel fonctionne. Tu peux réessayer ou fermer cette fenêtre.",
+	"e2e_recovery_replaced_elsewhere": "Aucun de ces deux codes de récupération ne fonctionne. Utilise le code de récupération de ton autre appareil.",
+	"e2e_recovery_passphrase_changed": "Ton nouveau code de récupération fonctionne. Ta phrase secrète a changé sur un autre appareil. Utilise ta phrase secrète actuelle pour déverrouiller.",
 	"e2e_rewrap_unconfirmed": "Ta nouvelle phrase secrète a peut-être été enregistrée. Essaie-la au prochain déverrouillage.",
 	"e2e_grant_who_overflow": [
 		{

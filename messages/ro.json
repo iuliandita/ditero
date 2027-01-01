@@ -2174,6 +2174,9 @@
 	"e2e_rewrap_failed": "Nu s-a putut salva. Încearcă din nou.",
 	"e2e_recovery_save_refused": "Noul cod de recuperare nu funcționează. Codul anterior încă funcționează.",
 	"e2e_recovery_save_unconfirmed": "E posibil ca noua ta frază de acces și noul cod de recuperare să fi fost salvate. Păstrează și codul vechi până verifici care funcționează.",
+	"e2e_recovery_save_unverified": "Nu s-a putut verifica dacă modificările au fost salvate. Păstrează ambele coduri de recuperare până afli care funcționează. Poți încerca din nou sau poți închide această fereastră.",
+	"e2e_recovery_replaced_elsewhere": "Niciunul dintre aceste două coduri de recuperare nu funcționează. Folosește codul de recuperare de pe celălalt dispozitiv.",
+	"e2e_recovery_passphrase_changed": "Noul tău cod de recuperare funcționează. Fraza ta de acces a fost schimbată pe alt dispozitiv. Folosește fraza de acces actuală ca să deblochezi.",
 	"e2e_rewrap_unconfirmed": "E posibil ca noua ta frază de acces să fi fost salvată. Încearc-o data viitoare când deblochezi.",
 	"e2e_grant_who_overflow": [
 		{

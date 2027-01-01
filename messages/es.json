@@ -2174,6 +2174,9 @@
 	"e2e_rewrap_failed": "No se pudo guardar. Inténtalo de nuevo.",
 	"e2e_recovery_save_refused": "El nuevo código de recuperación no funciona. Tu código anterior sigue funcionando.",
 	"e2e_recovery_save_unconfirmed": "Puede que se hayan guardado tu nueva frase de contraseña y tu nuevo código de recuperación. Conserva también el código anterior hasta comprobar cuál funciona.",
+	"e2e_recovery_save_unverified": "No se pudo comprobar si se guardaron los cambios. Conserva los dos códigos de recuperación hasta que sepas cuál funciona. Puedes volver a intentarlo o cerrar esta ventana.",
+	"e2e_recovery_replaced_elsewhere": "Ninguno de estos dos códigos de recuperación funciona. Usa el código de recuperación de tu otro dispositivo.",
+	"e2e_recovery_passphrase_changed": "Tu nuevo código de recuperación funciona. Tu frase de contraseña cambió en otro dispositivo. Usa la frase de contraseña actual para desbloquear.",
 	"e2e_rewrap_unconfirmed": "Puede que se haya guardado tu nueva frase de contraseña. Pruébala la próxima vez que desbloquees.",
 	"e2e_grant_who_overflow": [
 		{

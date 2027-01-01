@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Select,
@@ -54,19 +54,59 @@ export function EncryptedFilesPanel({ userId }: { userId: string }) {
 	);
 	const forgetDescription = useId();
 	const heading = useRef<HTMLHeadingElement>(null);
+	const forgetFocus = useRef<{
+		trigger: HTMLButtonElement;
+		heading: HTMLHeadingElement | null;
+	} | null>(null);
 
 	// Keep any open dialog mounted through an unavailable response. A rewrap
 	// may already have issued a recovery code the user still needs to save.
-	if (
-		!ready ||
-		(!available &&
-			!hasSavedCopy &&
-			!enrolling &&
-			!unlocking &&
-			!rewrapping &&
-			!forgetting)
-	)
-		return null;
+	const showPanel =
+		ready &&
+		(available ||
+			hasSavedCopy ||
+			enrolling ||
+			unlocking ||
+			!!rewrapping ||
+			forgetting);
+
+	useEffect(() => {
+		const releaseFocus = (event: FocusEvent) => {
+			const pending = forgetFocus.current;
+			if (
+				pending &&
+				event.target !== pending.trigger &&
+				event.target !== pending.heading &&
+				event.target !== document.body
+			)
+				forgetFocus.current = null;
+		};
+		document.addEventListener("focusin", releaseFocus);
+		return () => document.removeEventListener("focusin", releaseFocus);
+	}, []);
+
+	useLayoutEffect(() => {
+		const pending = forgetFocus.current;
+		if (!pending || forgetting) return;
+		const focused = document.activeElement;
+		if (
+			focused !== pending.trigger &&
+			focused !== pending.heading &&
+			focused !== document.body
+		) {
+			forgetFocus.current = null;
+			return;
+		}
+		if (showPanel) {
+			heading.current?.focus();
+		} else {
+			// A later identity reply can remove the heading after Forget settles.
+			forgetFocus.current = null;
+			document.getElementById("settings-security-heading")?.focus();
+		}
+	}, [forgetting, showPanel]);
+
+	if (!showPanel) return null;
 
 	const autoLock = pref.e2eAutoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES;
 
@@ -230,22 +270,18 @@ export function EncryptedFilesPanel({ userId }: { userId: string }) {
 							aria-describedby={forgetDescription}
 							disabled={forgetting}
 							data-testid="e2e-forget-device"
-							onClick={() => {
+							onClick={(event) => {
+								forgetFocus.current = {
+									trigger: event.currentTarget,
+									heading: heading.current,
+								};
 								setForgetting(true);
 								void forgetDevice()
 									.then(
 										() => setAnnounceLock(true),
 										() => setAnnounceLock(false),
 									)
-									.finally(() => {
-										setForgetting(false);
-										requestAnimationFrame(() => {
-											(
-												heading.current ??
-												document.getElementById("settings-security-heading")
-											)?.focus();
-										});
-									});
+									.finally(() => setForgetting(false));
 							}}
 						>
 							{m.e2e_forget_device()}

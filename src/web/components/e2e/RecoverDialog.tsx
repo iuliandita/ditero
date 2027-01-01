@@ -25,10 +25,17 @@ import {
 	postRewrap,
 	RewrapError,
 } from "../../lib/e2e/rewrap.ts";
+import { browserE2eRuntime } from "../../lib/e2e/runtime.ts";
 import { MIN_PASSPHRASE_LENGTH } from "./EnrollmentWizard.tsx";
 import { RecoveryCodeCard } from "./RecoveryCodeCard.tsx";
 
 type Pane = "code" | "reset" | "display";
+type SaveCheck =
+	| "saved"
+	| "returned-to-form"
+	| "unverified"
+	| "passphrase-changed";
+type SaveStatus = Exclude<SaveCheck, "returned-to-form"> | "unchecked";
 type IssuedCode = {
 	display: string;
 	canonical: string;
@@ -64,8 +71,8 @@ export function RecoverDialog({
 	const [typed, setTyped] = useState("");
 	const [confirmError, setConfirmError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const [codeSaved, setCodeSaved] = useState(false);
-	const [saveUnconfirmed, setSaveUnconfirmed] = useState(false);
+	const [canCloseDisplay, setCanCloseDisplay] = useState(false);
+	const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
 	const [privateKey, setPrivateKey] = useState<Uint8Array | null>(null);
 	// Captured on the pane that opened it, and used as the compare-and-set
 	// token on the next pane. Re-reading it there would defeat the check: it
@@ -83,42 +90,73 @@ export function RecoverDialog({
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
 	useEffect(() => {
-		onDismissable(pane === "display" ? codeSaved : pane !== "reset" || !busy);
-	}, [pane, busy, codeSaved, onDismissable]);
+		onDismissable(
+			pane === "code" || (!busy && (pane !== "display" || canCloseDisplay)),
+		);
+	}, [pane, busy, canCloseDisplay, onDismissable]);
 
-	async function verifyIssuedSave(pending: IssuedCode): Promise<boolean> {
-		try {
-			const response = await runtime.fetcher("/api/e2e/identity", {
-				credentials: "include",
+	async function verifyIssuedSave(pending: IssuedCode): Promise<SaveCheck> {
+		const controller = new AbortController();
+		const timer = setTimeout(() => controller.abort(), 15_000);
+		const fetchCurrent: typeof runtime.fetcher = (input, init) =>
+			runtime.fetcher(input, {
+				...init,
 				cache: "no-store",
-				headers: { [E2E_ACCOUNT_HEADER]: userId },
+				signal: controller.signal,
+				...(runtime === browserE2eRuntime
+					? { headers: { [E2E_ACCOUNT_HEADER]: userId } }
+					: {}),
+			});
+		try {
+			const response = await fetchCurrent("/api/e2e/identity", {
+				credentials: "include",
 			});
 			const current = response.ok
 				? readSavedIdentity(await response.json())
 				: null;
-			if (!current) return false;
+			if (!current) return "unverified";
 			if (current.publicKey === identityAtOpen?.publicKey) {
-				if (current.passphraseWrapped === pending.passphraseWrapped)
-					return true;
-				// A later passphrase-only change can leave either recovery code intact.
-				const recovery = await fetchRecoveryIdentity((input, init) =>
-					runtime.fetcher(input, { ...init, cache: "no-store" }),
-				);
-				if (!recovery.enrolled || !recovery.recoveryWrapped) return false;
-				if (recovery.recoveryWrapped === pending.recoveryWrapped) return true;
+				const recovery = await fetchRecoveryIdentity(fetchCurrent);
+				// Both wraps carry the same kind of key and have the same wire limits.
+				if (
+					recovery.formatVersion !== current.formatVersion ||
+					!readSavedIdentity({
+						...current,
+						enrolled: recovery.enrolled,
+						passphraseWrapped: recovery.recoveryWrapped,
+						passphraseSalt: recovery.recoverySalt,
+					})
+				)
+					return "unverified";
+				if (recovery.recoveryWrapped === pending.recoveryWrapped)
+					return current.passphraseWrapped === pending.passphraseWrapped
+						? "saved"
+						: "passphrase-changed";
 				if (recovery.recoveryWrapped === previousRecovery) {
-					setIdentityAtOpen(current);
 					setResetError(m.e2e_recovery_save_refused());
-				} else setResetError(m.e2e_rewrap_conflict());
-			} else setResetError(m.e2e_rewrap_conflict());
+					setPane("reset");
+				} else {
+					setCodeError(m.e2e_recovery_replaced_elsewhere());
+					setPrivateKey(null);
+					setPane("code");
+				}
+			} else {
+				setCodeError(m.e2e_rewrap_conflict());
+				setPrivateKey(null);
+				setPane("code");
+			}
+			setIdentityAtOpen(current);
 			setIssued(null);
 			setTyped("");
-			setSaveUnconfirmed(false);
-			setPane("reset");
+			setCode("");
+			setCanCloseDisplay(false);
+			setSaveStatus("saved");
+			return "returned-to-form";
 		} catch {
-			// The server might already hold this code. Leave it on screen.
+			return "unverified";
+		} finally {
+			clearTimeout(timer);
 		}
-		return false;
 	}
 
 	async function submitCode(): Promise<void> {
@@ -170,6 +208,7 @@ export function RecoverDialog({
 		onDismissable(false);
 		setBusy(true);
 		setResetError(null);
+		setConfirmError(null);
 		let pending: IssuedCode | null = null;
 		try {
 			// Both secrets are replaced, mandatorily. Someone here has just
@@ -213,15 +252,15 @@ export function RecoverDialog({
 			await postRewrap(replacement, runtime.fetcher);
 		} catch (error) {
 			if (pending) {
-				setSaveUnconfirmed(true);
+				setSaveStatus("unchecked");
 				void refresh();
 				if (
 					error instanceof RewrapError &&
 					error.status &&
 					error.status < 500 &&
-					(await verifyIssuedSave(pending))
+					(await verifyIssuedSave(pending)) === "saved"
 				)
-					setSaveUnconfirmed(false);
+					setSaveStatus("saved");
 				return;
 			}
 			setResetError(m.e2e_rewrap_failed());
@@ -232,26 +271,34 @@ export function RecoverDialog({
 
 	async function confirmIssued(): Promise<void> {
 		if (busy || !issued || !privateKey) return;
-		let canonical: string;
-		try {
-			canonical = await normaliseRecoveryCode(typed);
-		} catch (error) {
-			setConfirmError(
-				error instanceof RecoveryCodeError && error.reason === "checksum"
-					? m.e2e_recovery_confirm_checksum()
-					: m.e2e_recovery_confirm_mismatch(),
-			);
-			return;
-		}
-		if (canonical !== issued.canonical) {
-			setConfirmError(m.e2e_recovery_confirm_mismatch());
-			return;
-		}
 		setBusy(true);
 		setConfirmError(null);
 		try {
-			if (saveUnconfirmed && !(await verifyIssuedSave(issued))) return;
-			setCodeSaved(true);
+			let canonical: string;
+			try {
+				canonical = await normaliseRecoveryCode(typed);
+			} catch (error) {
+				setConfirmError(
+					error instanceof RecoveryCodeError && error.reason === "checksum"
+						? m.e2e_recovery_confirm_checksum()
+						: m.e2e_recovery_confirm_mismatch(),
+				);
+				return;
+			}
+			if (canonical !== issued.canonical) {
+				setConfirmError(m.e2e_recovery_confirm_mismatch());
+				return;
+			}
+			if (saveStatus !== "saved") {
+				const result = await verifyIssuedSave(issued);
+				if (result === "returned-to-form") return;
+				setSaveStatus(result);
+				if (result !== "saved") {
+					setCanCloseDisplay(true);
+					return;
+				}
+			}
+			setCanCloseDisplay(true);
 			await adoptPrivateKey(privateKey, true);
 		} catch {
 			setConfirmError(m.e2e_identity_unavailable());
@@ -397,21 +444,27 @@ export function RecoverDialog({
 					</DialogHeader>
 
 					<div className="flex flex-col gap-3">
-						{saveUnconfirmed && (
+						{saveStatus === "unchecked" && (
 							<p role="status">{m.e2e_recovery_save_unconfirmed()}</p>
+						)}
+						{(saveStatus === "unverified" ||
+							saveStatus === "passphrase-changed") && (
+							<p role="alert" data-testid="e2e-recover-save-status">
+								{saveStatus === "unverified"
+									? m.e2e_recovery_save_unverified()
+									: m.e2e_recovery_passphrase_changed()}
+							</p>
 						)}
 						<RecoveryCodeCard display={issued.display} allowDownload />
 
-						{/*
-						  The only non-dismissible pane in the milestone, and it says
-						  so rather than letting a blocked Escape read as a bug.
-						*/}
-						<p
-							data-testid="e2e-recover-must-confirm"
-							className="text-sm font-medium"
-						>
-							{m.e2e_recovery_must_confirm()}
-						</p>
+						{!canCloseDisplay && (
+							<p
+								data-testid="e2e-recover-must-confirm"
+								className="text-sm font-medium"
+							>
+								{m.e2e_recovery_must_confirm()}
+							</p>
+						)}
 
 						<div className="flex flex-col gap-1.5">
 							<label htmlFor={typedId} className="text-sm font-medium">

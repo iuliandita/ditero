@@ -2127,6 +2127,9 @@
 	"e2e_rewrap_failed": "That could not be saved. Try again.",
 	"e2e_recovery_save_refused": "The new recovery code does not work. Your previous code still works.",
 	"e2e_recovery_save_unconfirmed": "Your new passphrase and recovery code may have been saved. Keep your previous code too until you verify which one works.",
+	"e2e_recovery_save_unverified": "Couldn't check whether the save went through. Keep both recovery codes until you know which one works. You can retry or close this dialog.",
+	"e2e_recovery_replaced_elsewhere": "Neither of these recovery codes works. Use the recovery code from your other device.",
+	"e2e_recovery_passphrase_changed": "Your new recovery code works. Your passphrase changed on another device. Use your current passphrase to unlock.",
 	"e2e_rewrap_unconfirmed": "Your new passphrase may have been saved. Try it the next time you unlock.",
 	"e2e_grant_who_overflow": [
 		{

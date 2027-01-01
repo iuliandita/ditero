@@ -370,9 +370,11 @@ it checks the signed-in account. It shows the check and retries failed requests.
 recovery code stays visible, and confirmation resumes once the check succeeds. A session check
 times out after 15 seconds, including time spent waiting for the response body.
 
-If the recovery save reply is lost or unclear, the browser checks the server before finishing.
-It keeps showing the replacement recovery code while the server is unreachable. When the
-previous code still works, the browser explains this and returns to the reset form.
+If the recovery save reply is lost or unclear, the app checks both wraps before finishing.
+If it cannot verify the save, it keeps showing the replacement code and asks the user to keep
+both codes. The user can retry or close the dialog. When the previous code still works, the
+app explains this and returns to the reset form. If another device replaced the recovery code,
+the app asks for that device's code.
 
 An HTTP 401 from one of these key endpoints, including one sent by a sign-in proxy, disables
 offline unlock until the browser verifies the account's session or identity again. A confirmed

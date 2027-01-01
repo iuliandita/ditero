@@ -197,13 +197,44 @@ test("recovery keeps the replacement code when the save reply is lost", async ({
 		}),
 		page.getByTestId("e2e-recover-confirm-submit").click(),
 	]);
-	await expect(page.getByTestId("e2e-recover-confirm-submit")).toBeEnabled();
-	await page.keyboard.press("Escape");
+	await expect(page.getByTestId("e2e-recover-save-status")).toContainText(
+		"Keep both recovery codes until you know which one works.",
+	);
 	expect(await readCode(page)).toBe(issued);
 	await page.getByTestId("e2e-recover-confirm-submit").click();
 	await expect(page.getByTestId("e2e-unlock-dialog")).toHaveCount(0, {
 		timeout: DERIVE_TIMEOUT,
 	});
+});
+
+test("recovery can close after an unverified save without unlocking", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	await beginRecoveryReset(page);
+	await page.route("**/api/e2e/rewrap", (route) =>
+		route.fulfill({ status: 503 }),
+	);
+	await page.getByTestId("e2e-recover-reset-submit").click();
+	const issued = await readCode(page);
+	await page.route(
+		"**/api/e2e/identity/recovery",
+		(route) => route.fulfill({ status: 401 }),
+		{ times: 1 },
+	);
+	await page.getByTestId("e2e-recover-confirm").fill(issued);
+	await page.getByTestId("e2e-recover-confirm-submit").click();
+	await expect(page.getByTestId("e2e-recover-save-status")).toContainText(
+		"Keep both recovery codes until you know which one works.",
+	);
+	await page.getByTestId("e2e-recover-confirm").fill("invalid");
+	await page.getByTestId("e2e-recover-confirm-submit").click();
+	await expect(page.getByTestId("e2e-recover-confirm-error")).toBeVisible();
+	await expect(page.getByTestId("e2e-recover-save-status")).toBeVisible();
+	expect(await readCode(page)).toBe(issued);
+	await page.keyboard.press("Escape");
+	await expect(page.getByTestId("e2e-unlock-dialog")).toHaveCount(0);
+	await expect(page.getByTestId("e2e-unlock")).toBeVisible();
 });
 
 for (const status of [503, 400, 409]) {
@@ -440,6 +471,33 @@ test("settings explains Forget and focuses Security when the panel disappears", 
 	await expect(page.locator("#e2e-heading")).toHaveCount(0);
 	await expect(page.locator("#settings-security-heading")).toBeFocused();
 });
+
+for (const movedFocus of [false, true]) {
+	test(`settings ${movedFocus ? "keeps user focus" : "restores Security focus"} when a late 404 hides the panel after Forget`, async ({
+		page,
+	}) => {
+		const code = await beginEnrollment(page);
+		await finishEnrollment(page, code);
+		const panelHeading = page.locator("#e2e-heading");
+		await page.getByTestId("e2e-forget-device").click();
+		await expect(panelHeading).toBeFocused();
+
+		const password = page.getByTestId("security-password");
+		if (movedFocus) {
+			await password.focus();
+			await expect(password).toBeFocused();
+		}
+
+		await page.route("**/api/e2e/identity", (route) =>
+			route.fulfill({ status: 404 }),
+		);
+		await page.evaluate(() => window.dispatchEvent(new Event("online")));
+		await expect(panelHeading).toHaveCount(0);
+		await expect(
+			movedFocus ? password : page.locator("#settings-security-heading"),
+		).toBeFocused();
+	});
+}
 
 test("settings reports a workspace-key error without locking a verified identity", async ({
 	page,
