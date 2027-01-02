@@ -200,6 +200,7 @@ function BrowserAccount({
 		const account = readOfflineAccount();
 		return account?.userId === userId ? account.autoLockMinutes : null;
 	});
+	const [privateWorkspaces, setPrivateWorkspaces] = useState(false);
 	const [afterUnlock, setAfterUnlock] = useState<(() => void) | null>(null);
 	const unlock = (
 		<OfflineUnlock onRequestUnlock={(focus) => setAfterUnlock(() => focus)} />
@@ -209,11 +210,16 @@ function BrowserAccount({
 			userId={userId}
 			autoLockMinutes={autoLockMinutes}
 			offlineOnly={!!onRetry}
+			privateWorkspaces={privateWorkspaces}
 		>
 			{onRetry ? (
 				<ConnectionRequired onRetry={onRetry}>{unlock}</ConnectionRequired>
 			) : (
-				<AppZeroProvider userID={userId} connectionFallback={unlock}>
+				<AppZeroProvider
+					userID={userId}
+					connectionFallback={unlock}
+					onPrivateWorkspaces={setPrivateWorkspaces}
+				>
 					<SyncedDisplayPreferencesProvider userId={userId}>
 						<SyncedWorkspace
 							profileEmail={profileEmail}

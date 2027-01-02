@@ -109,7 +109,7 @@ export function unlock(withKey = true) {
 		activeKey: () => undefined,
 		key: keyring.wdkFor,
 		generation: keyring.generation,
-		settled: true,
+		privateKeys: { status: "settled", want: () => {}, retry: () => {} },
 	});
 }
 export function lock() {

@@ -5,6 +5,7 @@ import {
 	type Wrapped,
 } from "../../../domain/e2e/envelope.ts";
 import { deriveKek } from "../../../domain/e2e/kdf.ts";
+import { isPrivateId } from "../../../domain/private-id.ts";
 import { clearDeviceKey } from "./device-store.ts";
 
 // In-memory keyring. Everything it holds -- the unwrapped private
@@ -89,8 +90,10 @@ export type Keyring = {
 	wdkFor: (workspaceId: string, version: number) => Uint8Array | undefined;
 	/** A new number for every unlock. Undefined while there is none. */
 	generation: () => number | undefined;
+	/** Drops what is not held, among the keys of this kind only. */
 	retainWdks: (
 		held: readonly { workspaceId: string; keyVersion: number }[],
+		kind?: "ordinary" | "private",
 	) => void;
 };
 
@@ -241,13 +244,13 @@ export function createKeyring(options: KeyringOptions): Keyring {
 		generation() {
 			return state() === "ready" ? epoch : undefined;
 		},
-		retainWdks(held) {
+		retainWdks(held, kind = "ordinary") {
 			const ids = new Set(
 				held.map((row) => `${row.workspaceId}:${row.keyVersion}`),
 			);
 			const before = wdks.size;
 			for (const [id, wdk] of wdks) {
-				if (ids.has(id)) continue;
+				if (ids.has(id) || isPrivateId(id) !== (kind === "private")) continue;
 				wdk.fill(0);
 				wdks.delete(id);
 			}

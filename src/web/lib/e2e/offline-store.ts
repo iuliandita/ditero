@@ -8,6 +8,7 @@ import {
 	encodeBytes,
 	encodeWrapped,
 } from "../../../domain/e2e/wire.ts";
+import { isPrivateId } from "../../../domain/private-id.ts";
 import type { IdentityResponse } from "./session.ts";
 import {
 	type OwnWorkspaceKey,
@@ -77,7 +78,9 @@ export function sameIdentity(
 	);
 }
 
-function isSavedKey(row: OwnWorkspaceKey, publicKey: string): boolean {
+// Whether a row can be a key for this identity at all. Opening it still has to
+// prove that it is.
+export function isSavedKey(row: OwnWorkspaceKey, publicKey: string): boolean {
 	try {
 		aadId("workspaceId", row.workspaceId);
 		return (
@@ -88,6 +91,22 @@ function isSavedKey(row: OwnWorkspaceKey, publicKey: string): boolean {
 		);
 	} catch {
 		return false;
+	}
+}
+
+// Under a name of its own: an app version that only knows the ordinary keys
+// cannot drop these when it saves its list.
+const savedPrivateKeysSchema = z.object({
+	version: z.literal(1),
+	publicKey: z.string(),
+	keys: z.array(z.unknown()),
+});
+
+function parseSavedPrivateKeys(raw: string | null) {
+	try {
+		return savedPrivateKeysSchema.safeParse(JSON.parse(raw ?? "null")).data;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -114,8 +133,10 @@ function parseSavedKeys(raw: string): SavedKeys | null {
 // further scopes the copy inside a profile that has used multiple accounts.
 export function createOfflineKeyStore(userId: string) {
 	const key = `${PREFIX}keys:${encodeURIComponent(userId)}`;
+	const privateKey = `${PREFIX}private-keys:${encodeURIComponent(userId)}`;
 	return {
 		key,
+		privateKey,
 		read(): ReadResult {
 			let raw: string | null;
 			try {
@@ -160,8 +181,57 @@ export function createOfflineKeyStore(userId: string) {
 		clear(forget = true): boolean {
 			try {
 				// Remove first so a quota refusal cannot leave ciphertext behind.
+				localStorage.removeItem(privateKey);
 				localStorage.removeItem(key);
 				if (forget) localStorage.setItem(key, FORGOTTEN);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		/** The saved private wraps of this identity, or null without a copy. */
+		readPrivate(publicKey: string): OwnWorkspaceKey[] | null {
+			try {
+				// Forgotten by an app version that does not know this copy.
+				if (localStorage.getItem(key) === FORGOTTEN) {
+					localStorage.removeItem(privateKey);
+					return null;
+				}
+				const saved = parseSavedPrivateKeys(localStorage.getItem(privateKey));
+				if (saved?.publicKey !== publicKey) return null;
+				return saved.keys.flatMap((value) => {
+					const { data: row } = ownWorkspaceKeySchema.safeParse(value);
+					return row &&
+						isPrivateId(row.workspaceId) &&
+						isSavedKey(row, publicKey)
+						? [row]
+						: [];
+				});
+			} catch {
+				return null;
+			}
+		},
+		writePrivate(publicKey: string, keys: readonly OwnWorkspaceKey[]): boolean {
+			try {
+				if (localStorage.getItem(key) === FORGOTTEN) return true;
+				const raw = JSON.stringify({
+					version: 1,
+					publicKey,
+					keys: keys.map((row) => ownWorkspaceKeySchema.parse(row)),
+				});
+				if (raw !== localStorage.getItem(privateKey))
+					localStorage.setItem(privateKey, raw);
+				return true;
+			} catch {
+				return false;
+			}
+		},
+		/** Call with the identity the server confirmed. */
+		dropOtherPrivate(publicKey: string): boolean {
+			try {
+				const saved = parseSavedPrivateKeys(localStorage.getItem(privateKey));
+				if (saved && saved.publicKey !== publicKey)
+					localStorage.removeItem(privateKey);
 				return true;
 			} catch {
 				return false;

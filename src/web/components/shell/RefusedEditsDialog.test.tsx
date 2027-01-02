@@ -142,7 +142,7 @@ it("says when the text was not kept, and when it cannot be read", async () => {
 		failed: false,
 	};
 	const shown = await dialog().until((tree) =>
-		text(tree).includes("does not have the key"),
+		text(tree).includes("has no key"),
 	);
 	expect(text(shown)).toContain("was not kept");
 	expect(find(shown, byTestId("refused-edit-text"))).toBeUndefined();

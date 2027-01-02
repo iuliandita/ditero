@@ -6,17 +6,22 @@ import { sortTasks } from "../../../domain/task-sort.ts";
 import { m } from "../../../paraglide/messages.js";
 import { queries } from "../../../zero/queries.ts";
 import type { List, Task, Workspace } from "../../../zero/schema.gen.ts";
-import { usePrivateField } from "../../hooks/usePrivateField.ts";
+import {
+	usePrivateField,
+	usePrivateKeyStatus,
+} from "../../hooks/usePrivateField.ts";
 import type {
 	PrivateText,
 	PrivateTextState,
 } from "../../lib/e2e/private-text.ts";
 import { formatDue } from "../../lib/task-display.ts";
+import { unlockedKeys } from "../../lib/unlocked-keys.ts";
 import { CompletedSection } from "../list/CompletedSection.tsx";
 import { UnlockToRead, usePrivateLocked } from "../shell/PrivateEditText.tsx";
 import { privateTextProblem } from "../shell/private-text-problem.ts";
 import { NavGroup } from "../shell/Sidebar.tsx";
 import { BackButton } from "../ui/back-button.tsx";
+import { RetryNotice } from "./RetryNotice.tsx";
 import {
 	fieldOf,
 	listsIn,
@@ -28,10 +33,12 @@ import {
 // Loaded on its own, and only for accounts with a private workspace.
 
 export function PrivateRowsSync({
+	userId,
 	workspaces,
 	text,
 	onRows,
 }: {
+	userId: string;
 	workspaces: readonly Workspace[];
 	text: PrivateText;
 	onRows: (rows: PrivateRows | null) => void;
@@ -46,6 +53,15 @@ export function PrivateRowsSync({
 		() => ({ workspaces, memberships, lists, tasks, habitLogs, complete }),
 		[workspaces, memberships, lists, tasks, habitLogs, complete],
 	);
+	const workspaceIds = useMemo(
+		() => workspaces.map(({ id }) => id),
+		[workspaces],
+	);
+	const keyStatus = usePrivateKeyStatus(userId, workspaceIds);
+	// A workspace made on another device arrives after its key was asked for.
+	useEffect(() => {
+		if (keyStatus === "settled") unlockedKeys()?.privateKeys.want(workspaceIds);
+	}, [keyStatus, workspaceIds]);
 	useEffect(() => {
 		onRows(rows);
 		// Text of a row that was deleted or changed does not outlive it.
@@ -58,6 +74,30 @@ export function PrivateRowsSync({
 		},
 		[text, onRows],
 	);
+	return null;
+}
+
+function KeyNotice({
+	userId,
+	workspaceIds,
+}: {
+	userId: string;
+	workspaceIds: readonly string[];
+}) {
+	const status = usePrivateKeyStatus(userId, workspaceIds);
+	if (status === "pending")
+		return (
+			<p role="status" className="p-2 text-sm text-muted-foreground">
+				{m.private_keys_pending()}
+			</p>
+		);
+	if (status === "unavailable")
+		return (
+			<RetryNotice
+				message={m.private_keys_unavailable()}
+				retry={() => unlockedKeys()?.privateKeys.retry()}
+			/>
+		);
 	return null;
 }
 
@@ -140,6 +180,10 @@ export function PrivateLists({
 			{!collapsed && (
 				<div className="px-2 text-sm">
 					<UnlockToRead userId={userId} message={m.private_lists_locked()} />
+					<KeyNotice
+						userId={userId}
+						workspaceIds={rows.workspaces.map(({ id }) => id)}
+					/>
 				</div>
 			)}
 			{!locked &&
@@ -252,17 +296,19 @@ export function PrivateListView({
 				)}
 			</section>
 		);
-	return <OpenList key={list.id} {...{ rows, text, list, onBack }} />;
+	return <OpenList key={list.id} {...{ rows, text, userId, list, onBack }} />;
 }
 
 function OpenList({
 	rows,
 	text,
+	userId,
 	list,
 	onBack,
 }: {
 	rows: PrivateRows;
 	text: PrivateText;
+	userId: string;
 	list: List;
 	onBack?: () => void;
 }) {
@@ -284,6 +330,7 @@ function OpenList({
 					<FieldText state={title} />
 				</h1>
 			</header>
+			<KeyNotice userId={userId} workspaceIds={[list.workspaceId]} />
 			{visible.length + completed.length === 0 && (
 				<p className="text-muted-foreground">
 					{rows.complete ? m.list_empty() : m.app_loading()}

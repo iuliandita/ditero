@@ -13,6 +13,7 @@ import {
 	WdkCommitmentError,
 } from "../../../domain/e2e/wdk-commitment.ts";
 import { decodeBytes, encodeBytes } from "../../../domain/e2e/wire.ts";
+import { isPrivateId } from "../../../domain/private-id.ts";
 
 export const ownWorkspaceKeySchema = z.object({
 	membershipKeyId: z.string(),
@@ -66,6 +67,32 @@ export async function fetchOwnWorkspaceKeys(
 	});
 	if (!response.ok) throw new OwnWorkspaceKeysError(response.status);
 	return responseSchema.parse(await response.json()).keys;
+}
+
+export function isKeyAccessRefusal(
+	error: unknown,
+): error is OwnWorkspaceKeysError {
+	return (
+		error instanceof OwnWorkspaceKeysError &&
+		(error.status === 401 || error.status === 403 || error.status === 404)
+	);
+}
+
+const privateKeysSchema = z.array(
+	ownWorkspaceKeySchema.extend({
+		// An ordinary workspace in this list would replace its own key.
+		workspaceId: z.string().refine(isPrivateId),
+	}),
+);
+
+export async function fetchPrivateKeys(
+	fetcher: E2eFetcher = defaultFetcher,
+): Promise<OwnWorkspaceKey[]> {
+	const response = await fetcher("/api/e2e/private-workspaces/keys", {
+		credentials: "include",
+	});
+	if (!response.ok) throw new OwnWorkspaceKeysError(response.status);
+	return privateKeysSchema.parse(await response.json());
 }
 
 async function reportFailedGrant(

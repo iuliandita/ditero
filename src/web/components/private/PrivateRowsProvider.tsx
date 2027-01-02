@@ -8,12 +8,13 @@ import {
 	useMemo,
 	useState,
 } from "react";
-import { Button } from "@/components/ui/button";
 import { m } from "../../../paraglide/messages.js";
 import { queries } from "../../../zero/queries.ts";
 import { usePrivateText } from "../../hooks/usePrivateField.ts";
 import type { PrivateText } from "../../lib/e2e/private-text.ts";
+import { keepPrivateUiOffline } from "../../lib/pwa.ts";
 import { webCryptoAvailable } from "../../lib/secure-context.ts";
+import { RetryNotice } from "./RetryNotice.tsx";
 import type { PrivateRows } from "./rows.ts";
 
 type PrivateUi = typeof import("./private-ui.tsx");
@@ -54,6 +55,7 @@ function CapableProvider({ children }: { children: ReactNode }) {
 		setFailed(false);
 		import("./private-ui.tsx").then(
 			(loaded) => {
+				keepPrivateUiOffline();
 				if (!stopped) setUi(loaded);
 			},
 			(error: unknown) => {
@@ -77,6 +79,7 @@ function CapableProvider({ children }: { children: ReactNode }) {
 			{children}
 			{wanted && ui && (
 				<ui.PrivateRowsSync
+					userId={userId}
 					workspaces={workspaces}
 					text={text}
 					onRows={setRows}
@@ -86,21 +89,9 @@ function CapableProvider({ children }: { children: ReactNode }) {
 	);
 }
 
-function LoadFailed({ retry }: { retry: () => void }) {
-	return (
-		<div role="alert" className="flex flex-col items-start gap-2 p-2 text-sm">
-			<p className="text-muted-foreground">{m.private_lists_load_failed()}</p>
-			<Button
-				variant="outline"
-				size="sm"
-				className="min-h-11 md:min-h-8"
-				onClick={retry}
-			>
-				{m.action_retry()}
-			</Button>
-		</div>
-	);
-}
+const LoadFailed = ({ retry }: { retry: () => void }) => (
+	<RetryNotice message={m.private_lists_load_failed()} retry={retry} />
+);
 
 // The private part of the sidebar and of the phone's Lists tab.
 export function PrivateNav(props: {

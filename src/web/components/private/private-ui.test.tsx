@@ -11,7 +11,13 @@ import { createPrivateText } from "../../lib/e2e/private-text.ts";
 import { unlocked } from "../../lib/private-queue.test-util.ts";
 import { provideUnlockedKeys, unlockedKeys } from "../../lib/unlocked-keys.ts";
 import { PrivateLists, PrivateListView } from "./private-ui.tsx";
-import { listsIn, type PrivateRows, storedIn, tasksIn } from "./rows.ts";
+import {
+	fieldOf,
+	listsIn,
+	type PrivateRows,
+	storedIn,
+	tasksIn,
+} from "./rows.ts";
 
 vi.mock("../e2e/UnlockDialog.tsx", () => ({ UnlockDialog: () => null }));
 
@@ -113,6 +119,72 @@ describe("the private part of the navigation", () => {
 		const locked = draw();
 		expect(locked).toContain("Unlock to see your private lists.");
 		expect(locked).not.toMatch(/Home|Groceries|dtxt1|data-private-list-id/);
+	});
+});
+
+describe("a key that is not here", () => {
+	it.each([
+		["pending", "Getting the key for your private lists", false],
+		["unavailable", "could not be fetched. Ditero will try again", true],
+		["settled", "Your account has no key for this text", false],
+	] as const)("is described as it is: %s", async (status, message, retry) => {
+		const { keys } = unlocked();
+		const rows = await collection([await task("Milk")]);
+		stop = provideUnlockedKeys({
+			...keys,
+			activeKey: () => undefined,
+			key: () => undefined,
+			privateKeys: { ...keys.privateKeys, status },
+		});
+		const text = createPrivateText({ userId: "a", keys: unlockedKeys });
+		for (const row of rows.lists)
+			text.watch(
+				fieldOf(workspaceId, row.id, "list.title", row.title),
+				() => {},
+			);
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		for (const drawn of [
+			<PrivateLists
+				key="nav"
+				rows={rows}
+				text={text}
+				userId="a"
+				openListId={null}
+				onOpenList={() => {}}
+			/>,
+			<PrivateListView
+				key="list"
+				rows={rows}
+				text={text}
+				userId="a"
+				listId={listId}
+			/>,
+		]) {
+			const html = renderToStaticMarkup(drawn);
+			expect(html).toContain(message);
+			expect(html.includes("Try again</button>")).toBe(retry);
+			expect(html).not.toMatch(/Milk|Groceries|dtxt1/);
+		}
+	});
+
+	it("is not reported while every key is open", async () => {
+		const { keys } = unlocked();
+		stop = provideUnlockedKeys({
+			...keys,
+			privateKeys: { ...keys.privateKeys, status: "unavailable" },
+		});
+		const rows = await collection([]);
+		const html = renderToStaticMarkup(
+			<PrivateLists
+				rows={rows}
+				text={await openAll(rows)}
+				userId="a"
+				openListId={null}
+				onOpenList={() => {}}
+			/>,
+		);
+		expect(html).toContain("Groceries");
+		expect(html).not.toContain("could not be fetched");
 	});
 });
 

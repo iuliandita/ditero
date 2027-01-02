@@ -37,6 +37,7 @@ import {
 	sameIdentity,
 	setOfflineSession,
 } from "./offline-store.ts";
+import { createPrivateKeys, retryPrivateKeys } from "./private-keys.ts";
 import { browserE2eRuntime, type E2eRuntime } from "./runtime.ts";
 import { createSession, type IdentityResponse } from "./session.ts";
 import {
@@ -44,8 +45,8 @@ import {
 	fetchOwnWorkspaceKeys,
 	finishWorkspaceKeyReconciliation,
 	fulfilPendingGrants,
+	isKeyAccessRefusal,
 	type OwnWorkspaceKey,
-	OwnWorkspaceKeysError,
 	openWorkspaceKeys,
 	reconcileWorkspaceKeys,
 } from "./workspace-keys.ts";
@@ -132,19 +133,13 @@ type WorkspaceKeyRead =
 	| "unavailable"
 	| "reconciliation-failed";
 
-function isKeyAccessRefusal(error: unknown): error is OwnWorkspaceKeysError {
-	return (
-		error instanceof OwnWorkspaceKeysError &&
-		(error.status === 401 || error.status === 403 || error.status === 404)
-	);
-}
-
 export function KeyringProvider({
 	userId,
 	autoLockMinutes,
 	storageScope,
 	runtime = browserE2eRuntime,
 	offlineOnly = false,
+	privateWorkspaces = false,
 	children,
 }: {
 	userId: string;
@@ -154,6 +149,8 @@ export function KeyringProvider({
 	runtime?: E2eRuntime;
 	/** Unlock-only surface while the browser is waiting for its live session. */
 	offlineOnly?: boolean;
+	/** True once the server said that it offers private workspaces. */
+	privateWorkspaces?: boolean;
 	children: ReactNode;
 }) {
 	// Declared before the session that closes over it: the closure is only
@@ -282,6 +279,23 @@ export function KeyringProvider({
 	const fulfilment = useRef<Promise<unknown> | null>(null);
 	const fulfilmentAbort = useRef<AbortController | null>(null);
 	const mounted = useRef(true);
+	const [privateChanges, setPrivateChanges] = useState(0);
+	const privateKeys = useMemo(
+		() =>
+			offlineStore &&
+			createPrivateKeys({
+				userId,
+				keyring,
+				fetcher,
+				store: offlineStore,
+				publicKey: () =>
+					retired.current ? undefined : browserIdentity.current?.publicKey,
+				offline: () => offlineIdentity.current,
+				onChange: () => setPrivateChanges((count) => count + 1),
+				onStorageError: () => setStorageUnavailable(true),
+			}),
+		[fetcher, keyring, offlineStore, userId],
+	);
 	useEffect(() => {
 		const abortReads = () => {
 			hydrationAbort.current?.abort();
@@ -329,7 +343,8 @@ export function KeyringProvider({
 		ownWraps.current = null;
 		offlineHydrated.current = false;
 		setOfflineKeyCount(0);
-	}, []);
+		privateKeys?.retire();
+	}, [privateKeys]);
 
 	const applyOwnWraps = useCallback(
 		(rows: OwnWorkspaceKey[]) => {
@@ -632,6 +647,8 @@ export function KeyringProvider({
 
 			const known = previous ?? saved?.identity ?? null;
 			const identityChanged = known !== null && !sameIdentity(known, next);
+			if (!offline && !offlineStore.dropOtherPrivate(next.publicKey))
+				setStorageUnavailable(true);
 			if (!sameIdentity(previous, next)) {
 				sync();
 				userLocked.current = true;
@@ -672,6 +689,7 @@ export function KeyringProvider({
 					!recordOfflineAccount(userId, offlinePref.current))
 			)
 				setStorageUnavailable(true);
+			void privateKeys?.load();
 			await hydrateWorkspaceKeys(next.publicKey, !offline);
 		} catch (error) {
 			if (!controller.signal.aborted) {
@@ -695,12 +713,18 @@ export function KeyringProvider({
 		hydrateWorkspaceKeys,
 		offlineOnly,
 		offlineStore,
+		privateKeys,
 		retireWorkspaceKeys,
 		session,
 		suspendBrowserIdentity,
 		sync,
 		userId,
 	]);
+
+	useEffect(
+		() => privateKeys?.offer(privateWorkspaces),
+		[privateKeys, privateWorkspaces],
+	);
 
 	useEffect(() => {
 		void refresh();
@@ -734,6 +758,14 @@ export function KeyringProvider({
 		return retry.stop;
 	}, [offlineOnly, offlineStore, refresh, retryKeys]);
 
+	// The retry above reads the private keys as well.
+	const retryPrivate =
+		!retryKeys && identity !== null && privateKeys?.status() === "unavailable";
+	useEffect(() => {
+		if (!offlineOnly && privateKeys && retryPrivate)
+			return retryPrivateKeys(privateKeys);
+	}, [offlineOnly, privateKeys, retryPrivate]);
+
 	useEffect(() => {
 		if (!offlineStore) return;
 		const changed = (event: StorageEvent) => {
@@ -743,6 +775,10 @@ export function KeyringProvider({
 					refreshAbort.current?.abort();
 					suspendBrowserIdentity("unavailable");
 				}
+				return;
+			}
+			if (event.key === offlineStore.privateKey) {
+				privateKeys?.adoptSaved();
 				return;
 			}
 			if (event.key !== offlineStore.key && event.key !== null) return;
@@ -771,6 +807,7 @@ export function KeyringProvider({
 		hydrateWorkspaceKeys,
 		offlineOnly,
 		offlineStore,
+		privateKeys,
 		refresh,
 		suspendBrowserIdentity,
 		userId,
@@ -782,9 +819,10 @@ export function KeyringProvider({
 			refreshAbort.current?.abort();
 			fulfilmentAbort.current?.abort();
 			workspaceKeys.current = [];
+			privateKeys?.retire();
 			session.lockNow();
 		},
-		[session],
+		[privateKeys, session],
 	);
 
 	useEffect(() => {
@@ -927,13 +965,14 @@ export function KeyringProvider({
 	const activeKey = useCallback<UnlockedKeys["activeKey"]>(
 		(workspaceId) => {
 			if (retired.current) return undefined;
-			const row = workspaceKeys.current.find(
-				(key) => key.active && key.workspaceId === workspaceId,
-			);
+			const row = [
+				...workspaceKeys.current,
+				...(privateKeys?.opened() ?? []),
+			].find((key) => key.active && key.workspaceId === workspaceId);
 			const wdk = row && keyring.wdkFor(workspaceId, row.keyVersion);
 			return wdk && { keyVersion: row.keyVersion, wdk };
 		},
-		[keyring],
+		[keyring, privateKeys],
 	);
 
 	const key = useCallback<OpenKeys["key"]>(
@@ -941,7 +980,6 @@ export function KeyringProvider({
 			retired.current ? undefined : keyring.wdkFor(workspaceId, keyVersion),
 		[keyring],
 	);
-	const settled = workspaceRead !== "pending";
 
 	// The keys themselves are not state, so their changes are counted. The
 	// generation changes when a lock and an unlock are rendered as one.
@@ -957,7 +995,13 @@ export function KeyringProvider({
 						key,
 						generation: () =>
 							retired.current ? undefined : keyring.generation(),
-						settled,
+						privateKeys: {
+							get status() {
+								return privateKeys?.status() ?? "settled";
+							},
+							want: (workspaceIds) => privateKeys?.want(workspaceIds),
+							retry: () => void privateKeys?.load(true),
+						},
 					})
 				: undefined;
 		// Only now: no keys in between would read as a lock and close all text.
@@ -969,12 +1013,17 @@ export function KeyringProvider({
 		key,
 		keyring,
 		offlineKeyCount,
-		settled,
+		privateChanges,
+		privateKeys,
 		state,
 		userId,
 	]);
 	useLayoutEffect(() => () => withdraw.current?.(), []);
 
+	const openedKeyCount =
+		state === "ready"
+			? offlineKeyCount + (privateKeys?.opened().length ?? 0)
+			: 0;
 	const value = useMemo<KeyringContextValue>(
 		() => ({
 			runtime,
@@ -988,7 +1037,7 @@ export function KeyringProvider({
 			identity,
 			lockedByTimeout,
 			offline: offlineOnly || identityMode === "offline",
-			offlineKeyCount: state === "ready" ? offlineKeyCount : 0,
+			offlineKeyCount: openedKeyCount,
 			workspaceKeysUnavailable:
 				workspaceRead === "unavailable" ||
 				workspaceRead === "reconciliation-failed",
@@ -1036,6 +1085,7 @@ export function KeyringProvider({
 							!recordOfflineAccount(userId, offlinePref.current))
 					)
 						setStorageUnavailable(true);
+					privateKeys?.unlocked();
 					if (offlineStore?.read().kind === "saved") setHasSavedCopy(true);
 					await hydrateWorkspaceKeys(identity?.publicKey ?? null);
 				} finally {
@@ -1128,6 +1178,7 @@ export function KeyringProvider({
 					offlineIdentity.current = false;
 					if (
 						!offlineStore.write(next, ownWraps.current, true) ||
+						!offlineStore.dropOtherPrivate(next.publicKey) ||
 						!recordOfflineAccount(userId, offlinePref.current)
 					)
 						setStorageUnavailable(true);
@@ -1139,6 +1190,7 @@ export function KeyringProvider({
 					sync();
 					setIdentityMode("online");
 				}
+				void privateKeys?.load();
 				await hydrateWorkspaceKeys(body.publicKey, !!offlineStore);
 				if (!offlineStore) sync();
 			},
@@ -1210,9 +1262,10 @@ export function KeyringProvider({
 			hydrateWorkspaceKeys,
 			keyring,
 			lockedByTimeout,
-			offlineKeyCount,
 			offlineOnly,
 			offlineStore,
+			openedKeyCount,
+			privateKeys,
 			ready,
 			refresh,
 			retireWorkspaceKeys,
