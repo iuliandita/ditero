@@ -187,18 +187,22 @@ export function parseSealedText(value: string): {
 	return { keyVersion, sealed };
 }
 
-export async function sealText(
-	text: string,
-	textKey: TextKey,
-	field: SealedTextField,
-	rowId: string,
-): Promise<string> {
+export function assertTextFits(text: string, field: SealedTextField): void {
 	const { max, unit } = FIELDS[field];
 	if (
 		unit === "code points" ? exceedsContentLength(text, max) : text.length > max
 	) {
 		throw new SealedTextTooLongError(field);
 	}
+}
+
+export async function sealText(
+	text: string,
+	textKey: TextKey,
+	field: SealedTextField,
+	rowId: string,
+): Promise<string> {
+	assertTextFits(text, field);
 	const nonce = crypto.getRandomValues(new Uint8Array(NONCE_BYTES));
 	const ciphertext = new Uint8Array(
 		await crypto.subtle.encrypt(

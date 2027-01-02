@@ -1,4 +1,5 @@
 import { m } from "../../paraglide/messages.js";
+import type { Mutation, PrivateQueue } from "./private-edit-queue.ts";
 
 type ManagedZero = {
 	userID?: string;
@@ -7,7 +8,6 @@ type ManagedZero = {
 	mutate: unknown;
 	close: () => Promise<void>;
 };
-type LocalMutation = { client: Promise<unknown> };
 type RetirementStorage = {
 	storageFailed: () => boolean;
 	pendingMutations: () => Promise<number>;
@@ -19,6 +19,9 @@ type Entry = {
 	onRetire: () => void;
 	isCancelled: () => boolean;
 	storage?: RetirementStorage;
+	privateQueue?: PrivateQueue;
+	// Held while private edits are refused for retirement.
+	privateHold?: ReturnType<PrivateQueue["freeze"]>;
 	unlock: () => void;
 	retiring: boolean;
 	stopped: boolean;
@@ -73,8 +76,13 @@ function retire(entry: Entry, retry = false): Promise<void> {
 		reject = rej;
 	});
 	entry.completion = completion;
+	// Tells its subscribers, which may ask for retirement too.
+	entry.privateHold ??= entry.privateQueue?.freeze();
 	let closeStarted = false;
 	void (async () => {
+		// Accepted private edits may still be sealing. They pass the latch, and
+		// must all be commits before the commits are awaited.
+		await entry.privateQueue?.drain({ retryFailed: retry });
 		// Freeze dispatch before waiting, including edits accepted just before
 		// storage failed. Reconnecting alone does not prove those edits reached the server.
 		await Promise.all(entry.commits);
@@ -112,9 +120,14 @@ function retire(entry: Entry, retry = false): Promise<void> {
 			)
 				error = new ZeroRetirementBlockedError(error.pendingMutations);
 			entry.failed = true;
-			if (!closeStarted || error instanceof ZeroRetirementBlockedError)
-				entry.retiring = false;
 			reject(error);
+			if (!closeStarted || error instanceof ZeroRetirementBlockedError) {
+				entry.retiring = false;
+				const hold = entry.privateHold;
+				entry.privateHold = undefined;
+				// Last: a subscriber may start the next attempt from here.
+				hold?.resume();
+			}
 		},
 	);
 	return completion;
@@ -174,6 +187,8 @@ export function registerZeroClient(
 	onRetire: () => void,
 	isCancelled: () => boolean = () => false,
 	storage?: RetirementStorage,
+	// `mutate` passes the retirement latch. Only the queue may have it.
+	createPrivateQueue?: (mutate: (request: unknown) => Mutation) => PrivateQueue,
 ): { retire: () => Promise<void> } {
 	if (zero.userID !== accountId)
 		throw new Error("Zero client does not belong to this account");
@@ -193,16 +208,26 @@ export function registerZeroClient(
 	clients.add(entry);
 	if (zero.idbName) opened.set(accountId, zero.idbName);
 	owners.set(zero, entry);
-	const mutate = zero.mutate as (...args: unknown[]) => LocalMutation;
+	const mutate = zero.mutate as (...args: unknown[]) => Mutation;
+	const refuse = (message: string): Mutation => {
+		const failure = Promise.resolve({
+			type: "error",
+			error: { type: "zero", message },
+		});
+		return { client: failure, server: failure };
+	};
+	// The private request being handed over right now. It passes the latch once.
+	let handover:
+		| { request: unknown; used: boolean; result?: Mutation }
+		| undefined;
 	const tracked = (...args: unknown[]) => {
-		if (entry.retiring) {
-			const failure = Promise.resolve({
-				type: "error",
-				error: { type: "zero", message: "Zero client is retiring" },
-			});
-			return { client: failure, server: failure };
-		}
+		const ticket = handover?.request === args[0] ? handover : undefined;
+		if (ticket?.used) return refuse("The edit was already sent");
+		if (entry.retiring && !ticket) return refuse("Zero client is retiring");
+		// Before the call, which may come back here.
+		if (ticket) ticket.used = true;
 		const result = mutate(...args);
+		if (ticket) ticket.result = result;
 		// A failed local mutation never applied. Its caller reports that failure;
 		// it must still settle before the client is closed.
 		const commit = result.client.then(
@@ -215,6 +240,19 @@ export function registerZeroClient(
 	};
 	Object.assign(tracked, mutate);
 	Object.defineProperty(zero, "mutate", { value: tracked, configurable: true });
+	entry.privateQueue = createPrivateQueue?.((request) => {
+		const ticket: NonNullable<typeof handover> = { request, used: false };
+		handover = ticket;
+		try {
+			// Read here: export and sync tracking wrap it after registration.
+			return (zero.mutate as (request: unknown) => Mutation)(request);
+		} catch {
+			// A wrapper threw. If Zero took the edit first, its result counts.
+			return ticket.result ?? refuse("The edit did not reach Zero");
+		} finally {
+			handover = undefined;
+		}
+	});
 	return { retire: () => retire(entry) };
 }
 
@@ -304,6 +342,13 @@ export async function runAfterZeroRetirement<T>(
 export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 	const deadline = Date.now() + graceMs;
 	for (;;) {
+		// An edit can move from a private queue to Zero during the count, so the
+		// count only holds if the queues were empty and did nothing meanwhile.
+		const queues = [...clients].flatMap(({ privateQueue }) =>
+			privateQueue
+				? [{ privateQueue, before: privateQueue.getSnapshot() }]
+				: [],
+		);
 		const counts = await Promise.all(
 			[...clients].map(({ storage }) =>
 				storage && !storage.storageFailed()
@@ -311,10 +356,26 @@ export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 					: 0,
 			),
 		);
-		if (counts.every((count) => count === 0)) return false;
+		if (
+			counts.every((count) => count === 0) &&
+			queues.every(
+				({ privateQueue, before }) =>
+					before.pending === 0 && privateQueue.getSnapshot() === before,
+			)
+		)
+			return false;
 		if (Date.now() >= deadline) return true;
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
+}
+
+// The queues of this account's clients that are still open. A failed edit keeps
+// its client open after the page that made it is gone; this is the way to retry
+// or discard it from there.
+export function openPrivateQueues(userID: string): PrivateQueue[] {
+	return [...clients].flatMap(({ zero, privateQueue }) =>
+		zero.userID === userID && privateQueue ? [privateQueue] : [],
+	);
 }
 
 export function liveClientIDs(): string[] {

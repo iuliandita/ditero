@@ -88,7 +88,10 @@ async function offline(run: (zero: Zero<typeof schema>) => Promise<void>) {
 }
 
 const ok = { type: "success" };
-const refused = { type: "error", error: { type: "app" } };
+const refused = {
+	type: "error",
+	error: { type: "app", details: { refused: true } },
+};
 const ref = (id: string, space = workspaceId, keyVersion = 1) => ({
 	id,
 	workspaceId: space,
@@ -411,10 +414,15 @@ test("offline rebase preserves the queued month end and date-scoped Karma", asyn
 						}),
 					).client,
 				).toEqual(ok);
+			const first = { consumed: 0, start: actedAt };
 			for (let i = 0; i < 2; i++)
 				expect(
-					await zero.mutate(mutators.privateTask.complete(timedRef(one)))
-						.client,
+					await zero.mutate(
+						mutators.privateTask.complete({
+							...timedRef(one),
+							occurrence: null,
+						}),
+					).client,
 				).toEqual(ok);
 			expect(await points()).toBe(9);
 			expect(
@@ -429,12 +437,19 @@ test("offline rebase preserves the queued month end and date-scoped Karma", asyn
 			).toEqual(ok);
 			expect(await points()).toBe(0);
 			expect(
-				await zero.mutate(mutators.privateTask.complete(timedRef(recurring)))
-					.client,
+				await zero.mutate(
+					mutators.privateTask.complete({
+						...timedRef(recurring),
+						occurrence: first,
+					}),
+				).client,
 			).toEqual(ok);
 			expect(
 				await zero.mutate(
-					mutators.privateTask.skipOccurrence(timedRef(skipped)),
+					mutators.privateTask.skipOccurrence({
+						...timedRef(skipped),
+						occurrence: first,
+					}),
 				).client,
 			).toEqual(ok);
 			const occurrence = {

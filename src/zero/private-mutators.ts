@@ -1,10 +1,16 @@
 import { defineMutator, type Transaction } from "@rocicorp/zero";
 import type { z } from "zod";
+import { MutatorError } from "../domain/mutator-error.ts";
+import {
+	isCurrentOccurrence,
+	plausibleActionTime,
+} from "../domain/occurrence.ts";
 import {
 	type PrivateMutationName,
 	parsePrivateEdit,
 	privateMutationInputs,
 } from "../domain/private-mutation-input.ts";
+import { markRefused } from "../domain/private-refusal.ts";
 import { initialRRule } from "../domain/recurrence.ts";
 import {
 	applyHabitChange,
@@ -25,8 +31,6 @@ import {
 	taskSchedulePatch,
 } from "./task-write-fields.ts";
 
-const EARLIEST_ACTION_AT = Date.UTC(2026, 0, 1);
-
 type Tx = Transaction<Schema>;
 type PrivateInput<Name extends PrivateMutationName> = z.infer<
 	(typeof privateMutationInputs)[Name]
@@ -43,19 +47,28 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 ) {
 	return {
 		...defineMutator<PrivateInput<Name>>(async ({ tx, ctx, args }) => {
-			const input = parsePrivateEdit(name, args);
-			if (!input) throw new PrivateWriteError("input");
-			await lockPrivateWrite(tx, ctx.id, input);
-			const now = Date.now();
-			// A browser can replay with a corrected clock. Only the server
-			// substitutes receipt time for a bad device clock.
-			const actedAt = "actedAt" in input ? input.actedAt : now;
-			const actionAt =
-				tx.location === "server" &&
-				(actedAt < EARLIEST_ACTION_AT || actedAt > now + 5 * 60_000)
-					? now
-					: actedAt;
-			await execute(tx, ctx.id, input, { now, actionAt });
+			try {
+				const input = parsePrivateEdit(name, args);
+				if (!input) throw new PrivateWriteError("input");
+				await lockPrivateWrite(tx, ctx.id, input);
+				const now = Date.now();
+				// A browser can replay with a corrected clock. Only the server
+				// substitutes receipt time for a bad device clock.
+				const actedAt = "actedAt" in input ? input.actedAt : now;
+				const actionAt =
+					tx.location === "server" && !plausibleActionTime(actedAt, now)
+						? now
+						: actedAt;
+				await execute(tx, ctx.id, input, { now, actionAt });
+			} catch (error) {
+				// Whatever a private mutator refuses on purpose has one of these types.
+				if (
+					tx.location === "client" &&
+					(error instanceof PrivateWriteError || error instanceof MutatorError)
+				)
+					throw markRefused(error);
+				throw error;
+			}
 		}),
 		inputSchema: privateMutationInputs[name],
 	};
@@ -216,21 +229,16 @@ export const privateTask = {
 	update: definePrivateMutator(
 		"privateTask.update",
 		async (tx, actorId, args, { now, actionAt }) => {
-			const {
-				id,
-				workspaceId,
-				keyVersion: _,
-				actedAt: _actedAt,
-				done,
-				...patch
-			} = args;
+			const { id, workspaceId, keyVersion: _, actedAt, done, ...patch } = args;
 			const { task } = await assertPrivateGraph(tx, actorId, workspaceId, {
 				table: "task",
 				action: "update",
 				id,
 			});
 			if (!task) throw new PrivateWriteError("task");
-			const schedule = taskSchedulePatch(task, patch, actionAt);
+			// The series starts when the device says, even by a wrong clock. Its
+			// queued completions name that start, so the server must not change it.
+			const schedule = taskSchedulePatch(task, patch, actedAt);
 			const resetsRepeat = schedule.reset && task.rrule != null;
 			const reopens = task.done && (done === false || resetsRepeat);
 			if (
@@ -265,7 +273,7 @@ export const privateTask = {
 	),
 	complete: definePrivateMutator(
 		"privateTask.complete",
-		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+		async (tx, actorId, { id, workspaceId, occurrence }, { now, actionAt }) => {
 			const { list, task } = await assertPrivateGraph(
 				tx,
 				actorId,
@@ -277,6 +285,9 @@ export const privateTask = {
 				},
 			);
 			if (!task) throw new PrivateWriteError("task");
+			// Like completing a finished task: someone was faster, or the schedule
+			// changed since the user acted.
+			if (!isCurrentOccurrence(task, occurrence)) return;
 			await applyTaskCompletion(
 				tx,
 				actorId,
@@ -290,7 +301,7 @@ export const privateTask = {
 	),
 	skipOccurrence: definePrivateMutator(
 		"privateTask.skipOccurrence",
-		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+		async (tx, actorId, { id, workspaceId, occurrence }, { now, actionAt }) => {
 			const { list, task } = await assertPrivateGraph(
 				tx,
 				actorId,
@@ -302,6 +313,7 @@ export const privateTask = {
 				},
 			);
 			if (!task) throw new PrivateWriteError("task");
+			if (!isCurrentOccurrence(task, occurrence)) return;
 			await applyOccurrenceSkip(
 				tx,
 				actorId,

@@ -31,6 +31,8 @@ const WRITE_ERRORS = {
 	reopen: "private task cannot be reopened",
 	list: "list not found",
 	task: "task not found",
+	repeat: "private task has no next occurrence",
+	habit: "private habits are logged by day",
 };
 
 export class PrivateWriteError extends Error {
