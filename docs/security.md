@@ -351,7 +351,8 @@ guess the passphrase offline using the saved wrap. Argon2id makes guesses more e
 remembered-device option can open the identity without the passphrase on that device.
 
 The browser locks keys after 15 minutes of inactivity by default and counts activity across open
-tabs for the same account where the browser supports cross-tab messaging. Confirmed sign-out,
+tabs for the same account where the browser supports cross-tab messaging. An open page hides
+private text when that time is over. A suspended tab does so when it wakes. Confirmed sign-out,
 account deletion, switching accounts, and **Forget this device** clear the local wraps and the
 remembered key. A valid identity response with a new public key also discards the old copy and
 requires a new unlock. Refused or invalid identity responses lock the browser and keep the
@@ -471,7 +472,8 @@ Data exports do not include these rows; see
 Private workspaces are not available yet. For a refused edit in one, the row holds the
 text as the browser sealed it, so neither the server nor a dump can read it. The browser
 opens it only while the account's encryption is unlocked, keeps it in memory, and drops it
-when it locks. It opens even if the task or list is gone. Dismissing it deletes it, as above.
+when it locks or the account loses the workspace key. It opens even if the task or list is gone.
+Dismissing it deletes it, as above.
 
 The Android and desktop apps do not show this list yet. They still report that an edit was
 refused, and its text can be read by signing in with a browser.

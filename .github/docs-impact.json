@@ -2,12 +2,8 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "c90c58dd9efcdcb7ba6449ae51a921bf29b446af372e8ee8d38384a6a31ce327",
-			"docs": [
-				"README.md",
-				"docs/security.md",
-				"docs/runbooks/backup-restore.md"
-			],
+			"sourceDigest": "fff9bd7bfcc31c77b450a31e76484042babd9a038c43a5ec30fb09be4f797889",
+			"docs": ["docs/security.md", "docs/runbooks/backup-restore.md"],
 			"note": "Edits are stored on the device right after they are made. The browser asks before the page is closed or reloaded only while an edit is neither stored there nor on the server. Deleting the account leaves without asking. If the browser's storage never answers when the user leaves, a notice above every page counts the unsaved edits and offers to discard them and reload. With nothing unsaved, leaving finishes by itself. Signing out with the changes deleted ends the session first, so a sign-out that fails loses nothing. Private edits that still wait on the device are held back while that sign-out runs. Signing out also removes the copy Ditero keeps in memory when the browser refuses local storage, unless it holds unsent edits the user did not choose to delete. Private workspaces are still unavailable, so nobody sees a new list or control. The code to read private lists, refused edits and earlier edits while unlocked is in place: text is opened in memory, disappears on lock, and private edits can be copied but are never in the JSON file."
 		},
 		"release": {
@@ -33,7 +29,7 @@
 			"note": "Approving a device needs a one-use confirmation for that request: the password, or a sign-in completed in the same browser after the request was made. Accounts without a password may use any sign-in from the last five minutes. Cancel needs none, and approved devices keep working. The same confirmation now covers account deletion, access tokens and calendar feeds. Workspace invitations and managed accounts require a workspace in the standard namespace."
 		},
 		"compatibility": {
-			"sourceDigest": "26c5c319cbcc36aa5575df449c03aff0ee09e7c42d0634a47c329a65f015af96",
+			"sourceDigest": "764f213e23a70e01c6f89e4b150aa1700000955d9452c3770bd1dbbd81aaf174",
 			"docs": ["docs/runbooks/backup-restore.md"],
 			"note": "Changes up to migration 0101 shipped in 0.1.0-beta.6. Migration 0102 reserves an ID prefix for future private workspaces, and migration 0103 allows sealed private rows in seven tables. Migration 0104 adds indexes on task.list_id and list.workspace_id. The Zero publication and the synced client schema stay the same. The web client's Zero patch now also reports whether an edit was stored on the device and can store edits at once instead of when the browser is idle. It changes no stored data, sync protocol or schema. Leaving the web client no longer waits forever when the browser's storage never answers: it reports the unsaved edits and keeps them until the user discards them. With nothing unsaved, leaving finishes by itself. The viewer for earlier edits opens private edits only after unlocking and leaves them out of its JSON file. Private workspaces stay unavailable, so no released client has such edits.",
 			"upgrade": "Back up first and stop the app and Zero. Migration 0102 reserves an ID prefix for future private workspaces and their content. Apply migration 0102 with the migration role before starting the updated app. If the collision scan names a table, resolve the reserved ID collision before rerunning it. The server applies the route guards after the namespace reservation migration. Migration 0103 allows sealed private rows in seven tables. No released feature creates private rows yet. Apply migration 0103 with the migration role. If it times out waiting for a table lock, the database is unchanged: stop the old app, Zero and long-running queries or dumps, then run it again. Apply migration 0104 with the migration role. Edits to tasks and lists wait while the indexes build; Zero copies them without a resync. Browser offline unlock becomes available after a successful online key refresh and needs no server migration. Confirmed session expiry disables the browser's offline unlock until the account signs in again. Existing wraps and remembered keys are kept. A 401 from a key endpoint disables offline unlock until the browser verifies the account's session or identity again. This also applies to the pending grant check. The Zero patch change needs no migration, resync or setting.",
