@@ -55,6 +55,7 @@ const actionPaths = {
 	"create-admin-invite": "/api/invite/create",
 	"create-managed-account": "/api/account/managed",
 	"raise-member-role": "/api/membership/role",
+	"change-notification-channel": "/api/notifications/channel",
 } satisfies Record<FactorAction, string>;
 const guardedActions = new Map<string, FactorAction>([
 	["/passkey/generate-register-options", "add-passkey"],

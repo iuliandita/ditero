@@ -50,6 +50,7 @@ import { SLACK_INTERACTIONS_PATH } from "./slack-interactions.ts";
 type Database = NodePgDatabase<typeof tables>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 type ChannelDatabase = Database | Transaction;
+type AuthorizeChange = (tx: Transaction) => Promise<void>;
 
 async function lockChannelOwner(
 	tx: Transaction,
@@ -144,6 +145,7 @@ export type ChannelDeps = {
 	// Test seams for the per-user send budget; production uses the constants.
 	rateCapacity?: number;
 	rateRefillPerSec?: number;
+	authorizeChange?: AuthorizeChange;
 };
 
 function requireKind(value: unknown): ChannelKind {
@@ -318,6 +320,7 @@ async function upsertChannel(
 	userId: string,
 	body: unknown,
 	env: NodeJS.ProcessEnv,
+	authorizeChange?: AuthorizeChange,
 ): Promise<{ view: ChannelView; config: Record<string, unknown> }> {
 	const input = requireConfig(body);
 	const kind = requireKind(input.kind);
@@ -414,6 +417,9 @@ async function upsertChannel(
 	const changed =
 		previous === null || canonical(previous) !== canonical(config);
 
+	if (changed && authorizeChange)
+		await authorizeChange(database as Transaction);
+
 	const [row] = await database
 		.insert(tables.notificationChannel)
 		.values({ id: randomUUID(), userId, kind, config: stored, enabled })
@@ -465,10 +471,11 @@ export async function saveChannel(
 	userId: string,
 	body: unknown,
 	env: NodeJS.ProcessEnv = process.env,
+	authorizeChange?: AuthorizeChange,
 ): Promise<ChannelView> {
 	return database.transaction(async (tx) => {
 		await lockChannelOwner(tx, userId);
-		return (await upsertChannel(tx, userId, body, env)).view;
+		return (await upsertChannel(tx, userId, body, env, authorizeChange)).view;
 	});
 }
 
@@ -478,16 +485,19 @@ export async function deleteChannel(
 	body: unknown,
 ): Promise<{ deleted: boolean }> {
 	const kind = requireKind(requireConfig(body).kind);
-	const removed = await database
-		.delete(tables.notificationChannel)
-		.where(
-			and(
-				eq(tables.notificationChannel.userId, userId),
-				eq(tables.notificationChannel.kind, kind),
-			),
-		)
-		.returning({ id: tables.notificationChannel.id });
-	return { deleted: removed.length > 0 };
+	return database.transaction(async (tx) => {
+		await lockChannelOwner(tx, userId);
+		const removed = await tx
+			.delete(tables.notificationChannel)
+			.where(
+				and(
+					eq(tables.notificationChannel.userId, userId),
+					eq(tables.notificationChannel.kind, kind),
+				),
+			)
+			.returning({ id: tables.notificationChannel.id });
+		return { deleted: removed.length > 0 };
+	});
 }
 
 function classify(result: {
@@ -561,7 +571,13 @@ export async function testChannel(
 	const run = async () => {
 		const { view, config, ackUrl } = await database.transaction(async (tx) => {
 			await lockChannelOwner(tx, userId);
-			const channel = await upsertChannel(tx, userId, body, env);
+			const channel = await upsertChannel(
+				tx,
+				userId,
+				body,
+				env,
+				deps.authorizeChange,
+			);
 			const ackUrl = await mintVerifyCapability(
 				tx,
 				userId,

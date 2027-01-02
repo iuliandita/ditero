@@ -41,6 +41,24 @@ describe("withRecentSignIn", () => {
 		expect(run).toHaveBeenCalledTimes(1);
 	});
 
+	test("leaving during channel confirmation prevents a retry", async () => {
+		const controller = new AbortController();
+		confirm.mockImplementation(async () => {
+			controller.abort();
+			return { data: { status: true }, error: null };
+		});
+		const run = vi.fn().mockResolvedValue(refused);
+		expect(
+			await withRecentSignIn(
+				"change-notification-channel",
+				run,
+				undefined,
+				controller.signal,
+			),
+		).toBe(refused);
+		expect(run).toHaveBeenCalledTimes(1);
+	});
+
 	test("leaves other errors to the caller", async () => {
 		const other = { error: { code: "token-limit" } };
 		expect(

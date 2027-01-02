@@ -110,9 +110,14 @@ beforeAll(async () => {
 	const { app: server } = await import("../../src/server/index.ts");
 	routes = {
 		handle: (request) =>
-			[INVITE_PATH, MANAGED_PATH, ROLE_PATH].includes(
-				new URL(request.url).pathname,
-			)
+			[
+				INVITE_PATH,
+				MANAGED_PATH,
+				ROLE_PATH,
+				"/api/notifications/channel",
+				"/api/notifications/channel/test",
+				"/api/notifications/channel/delete",
+			].includes(new URL(request.url).pathname)
 				? server.handle(request)
 				: mounted.handle(request),
 	};
@@ -318,6 +323,19 @@ const cases: Case[] = [
 		}),
 		// The account row itself, which sign-up writes before the guardian link.
 		done: `select id from "user" where email like '%@managed.invalid' and id<>$1`,
+	},
+	{
+		action: "change-notification-channel",
+		refusal: "PASSWORD_CONFIRMATION_REQUIRED",
+		ok: 200,
+		prepare: async () => ({
+			path: "/api/notifications/channel",
+			body: {
+				kind: "ntfy",
+				config: { serverUrl: "https://ntfy.example.test", topic: "alerts" },
+			},
+		}),
+		done: "select id from notification_channel where user_id=$1",
 	},
 	{
 		action: "raise-member-role",
@@ -861,3 +879,158 @@ test.each([
 		400,
 	);
 });
+
+test("channel changes spend proof once, while unchanged saves and tests need none", async () => {
+	const { cookie } = await passwordAccount();
+	const path = "/api/notifications/channel";
+	const config = { serverUrl: "https://ntfy.example.test", topic: "alerts" };
+	const act = (jar: string, topic: string, endpoint = path) =>
+		routes.handle(
+			post(endpoint, jar, {
+				kind: "ntfy",
+				config: { ...config, topic },
+			}),
+		);
+	await expectError(
+		await act(cookie, "alerts", `${path}/test`),
+		403,
+		"PASSWORD_CONFIRMATION_REQUIRED",
+	);
+	const proof = await confirm(cookie, {
+		action: "change-notification-channel",
+		password: PASSWORD,
+	});
+	const jar = `${cookie}; ${cookies(proof)}`;
+	expect((await act(jar, "alerts")).status).toBe(200);
+	expect((await act(cookie, "alerts")).status).toBe(200);
+	expect(
+		(await routes.handle(post(path, cookie, { kind: "ntfy", enabled: false })))
+			.status,
+	).toBe(200);
+	expect(
+		(await routes.handle(post(path, cookie, { kind: "ntfy", enabled: true })))
+			.status,
+	).toBe(200);
+	const results = await Promise.all([act(jar, "first"), act(jar, "second")]);
+	expect(results.map((r) => r.status)).toEqual([403, 403]);
+	const next = await confirm(cookie, {
+		action: "change-notification-channel",
+		password: PASSWORD,
+	});
+	const nextJar = `${cookie}; ${cookies(next)}`;
+	const concurrent = await Promise.all([
+		act(nextJar, "first"),
+		act(nextJar, "second"),
+	]);
+	expect(concurrent.map((r) => r.status).sort()).toEqual([200, 403]);
+});
+
+test("a failed channel write rolls back its confirmation", async () => {
+	const { cookie } = await passwordAccount();
+	const proof = await confirm(cookie, {
+		action: "change-notification-channel",
+		password: PASSWORD,
+	});
+	const jar = `${cookie}; ${cookies(proof)}`;
+	const act = () =>
+		routes.handle(
+			post("/api/notifications/channel", jar, {
+				kind: "ntfy",
+				config: { serverUrl: "https://ntfy.example.test", topic: "rollback" },
+			}),
+		);
+	await admin.query(`create function channel_test_failure() returns trigger language plpgsql as $$
+		begin raise exception 'test failure'; end $$`);
+	await admin.query(`create trigger channel_test_failure before insert on notification_channel
+		for each row execute function channel_test_failure()`);
+	try {
+		expect((await act()).status).toBe(500);
+	} finally {
+		await admin.query(
+			"drop trigger channel_test_failure on notification_channel",
+		);
+		await admin.query("drop function channel_test_failure()");
+	}
+	expect((await act()).status).toBe(200);
+});
+
+test("deleting a channel waits for the owner lock", async () => {
+	const { userId, cookie } = await passwordAccount();
+	const proof = await confirm(cookie, {
+		action: "change-notification-channel",
+		password: PASSWORD,
+	});
+	const path = "/api/notifications/channel";
+	const created = await routes.handle(
+		post(path, `${cookie}; ${cookies(proof)}`, {
+			kind: "ntfy",
+			config: { serverUrl: "https://ntfy.example.test", topic: "lock" },
+		}),
+	);
+	expect(created.status).toBe(200);
+	const blocker = await admin.connect();
+	let pending: Promise<Response> | undefined;
+	try {
+		await blocker.query("begin");
+		const {
+			rows: [{ pid }],
+		} = await blocker.query("select pg_backend_pid() as pid");
+		await blocker.query('select id from "user" where id=$1 for no key update', [
+			userId,
+		]);
+		pending = routes.handle(post(`${path}/delete`, cookie, { kind: "ntfy" }));
+		await expect
+			.poll(async () => (await queriesBlockedBy(admin, pid)).length, {
+				timeout: 5000,
+			})
+			.toBe(1);
+		await blocker.query("commit");
+		expect((await pending).status).toBe(200);
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await pending;
+	}
+}, 12000);
+
+test("a save compares the configuration after taking the owner lock", async () => {
+	const { userId, cookie } = await passwordAccount();
+	const proof = await confirm(cookie, {
+		action: "change-notification-channel",
+		password: PASSWORD,
+	});
+	const path = "/api/notifications/channel";
+	const config = { serverUrl: "https://ntfy.example.test", topic: "old" };
+	const body = { kind: "ntfy", config };
+	expect(
+		(await routes.handle(post(path, `${cookie}; ${cookies(proof)}`, body)))
+			.status,
+	).toBe(200);
+	const blocker = await admin.connect();
+	let pending: Promise<Response> | undefined;
+	try {
+		await blocker.query("begin");
+		const {
+			rows: [{ pid }],
+		} = await blocker.query("select pg_backend_pid() as pid");
+		await blocker.query('select id from "user" where id=$1 for no key update', [
+			userId,
+		]);
+		pending = routes.handle(post(path, cookie, body));
+		await expect
+			.poll(async () => (await queriesBlockedBy(admin, pid)).length, {
+				timeout: 5000,
+			})
+			.toBe(1);
+		await blocker.query(
+			"update notification_channel set config=$2::jsonb where user_id=$1 and kind='ntfy'",
+			[userId, JSON.stringify({ ...config, topic: "new" })],
+		);
+		await blocker.query("commit");
+		await expectError(await pending, 403, "PASSWORD_CONFIRMATION_REQUIRED");
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await pending;
+	}
+}, 12000);
