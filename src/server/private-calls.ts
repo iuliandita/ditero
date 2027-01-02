@@ -27,6 +27,10 @@ export const PRIVATE_MUTATORS: ReadonlySet<string> = new Set([
 	"privateTask.update",
 	"privateTask.move",
 	"privateTask.delete",
+	"privateTask.complete",
+	"privateTask.skipOccurrence",
+	"privateHabit.log",
+	"privateHabit.unlog",
 ]);
 
 // `registered` is the resolved function's own name. Zero also resolves

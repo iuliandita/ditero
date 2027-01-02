@@ -64,10 +64,27 @@ const privateRule = z
 const sealed = (field: SealedTextField) =>
 	z.string().max(maxSealedTextLength(field));
 
-const reference = {
+const scope = {
 	workspaceId: privateContentId,
-	id: privateContentId,
 	keyVersion: privateKeyVersion,
+};
+const reference = { ...scope, id: privateContentId };
+// Use absolute bounds so old queued edits never expire on replay.
+const actionTime = {
+	actedAt: z.number().int().min(0).max(253_402_300_799_999),
+};
+const timedReference = { ...reference, ...actionTime };
+const habitOccurrence = {
+	...scope,
+	...actionTime,
+	habitId: privateContentId,
+	date: z
+		.string()
+		.length(10)
+		.refine(
+			(value) =>
+				!value.startsWith("0000") && z.iso.date().safeParse(value).success,
+		),
 };
 const taskFields = {
 	notes: sealed("task.notes").nullish(),
@@ -103,7 +120,8 @@ const taskFieldsMatch = (
 	});
 const hasPatch = (input: Record<string, unknown>) =>
 	Object.entries(input).some(
-		([field, value]) => !Object.hasOwn(reference, field) && value !== undefined,
+		([field, value]) =>
+			!Object.hasOwn(timedReference, field) && value !== undefined,
 	);
 
 export const privateMutationInputs = {
@@ -127,7 +145,7 @@ export const privateMutationInputs = {
 	"privateList.delete": z.strictObject(reference),
 	"privateTask.create": z
 		.strictObject({
-			...reference,
+			...timedReference,
 			...taskFields,
 			listId: privateContentId,
 			title: sealed("task.title"),
@@ -137,7 +155,7 @@ export const privateMutationInputs = {
 		.refine(taskFieldsMatch),
 	"privateTask.update": z
 		.strictObject({
-			...reference,
+			...timedReference,
 			...taskFields,
 			title: sealed("task.title").optional(),
 			sortKey: sortKey.optional(),
@@ -153,6 +171,13 @@ export const privateMutationInputs = {
 		sortKey,
 	}),
 	"privateTask.delete": z.strictObject(reference),
+	"privateTask.complete": z.strictObject(timedReference),
+	"privateTask.skipOccurrence": z.strictObject(timedReference),
+	"privateHabit.log": z.strictObject({
+		...habitOccurrence,
+		status: z.enum(["done", "skipped"]),
+	}),
+	"privateHabit.unlog": z.strictObject(habitOccurrence),
 };
 
 export const PRIVATE_TEXT_MUTATORS = [

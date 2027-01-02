@@ -14,6 +14,7 @@ import { ConnectionRequired } from "../components/ConnectionRequired.tsx";
 import { ShellSkeleton } from "../components/shell/AppSkeleton.tsx";
 import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
+import { PrivateKarmaEventsProvider } from "../hooks/useKarma.ts";
 import { ConnectionRequiredError } from "./connection-required.ts";
 import {
 	discardDamagedCopy,
@@ -165,6 +166,8 @@ export function AppZeroProvider({
 						userID,
 						token,
 						cacheURL: config.zeroURL,
+						privateWorkspaces:
+							runtime.kind === "browser" && config.privateWorkspaces === true,
 						storageKey: storageScope,
 						onStorageFailure: (failure, inMemory) => {
 							storageFailure = { inMemory };
@@ -424,7 +427,13 @@ export function AppZeroProvider({
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>
 						<RefusedEditsContext.Provider value={client.refusedEdits}>
-							{children}
+							{client.zero.context?.privateWorkspaces ? (
+								<PrivateKarmaEventsProvider>
+									{children}
+								</PrivateKarmaEventsProvider>
+							) : (
+								children
+							)}
 						</RefusedEditsContext.Provider>
 					</SyncEndpointContext.Provider>
 				</ExportBoundaryContext.Provider>

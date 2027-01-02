@@ -4,6 +4,7 @@
 // request time from the same environment variable that drives the CSP, so the
 // address the client dials and the address the CSP permits cannot drift.
 import { publicProvidersFromEnv } from "../auth/providers.ts";
+import { privateWorkspacePolicy } from "../config/private-workspaces.ts";
 
 export const DEFAULT_ZERO_URL = "http://localhost:4848";
 
@@ -17,6 +18,7 @@ export type PublicSsoProvider = { id: string; name: string; protocol: "saml" };
 
 export type PublicConfig = {
 	zeroURL: string;
+	privateWorkspaces?: true;
 	// Optional for older servers and native sync adapters that only need Zero.
 	socialProviders?: string[];
 	// Display data for the providers above that are not built into the client.
@@ -32,6 +34,7 @@ export function publicConfig(
 	return {
 		ssoProviders,
 		zeroURL: zeroPublicURL(env),
+		...(privateWorkspacePolicy(env).open ? { privateWorkspaces: true } : {}),
 		socialProviders: providers.map((provider) => provider.id),
 		oidcProviders: providers.flatMap((provider) =>
 			provider.icon === null

@@ -733,13 +733,14 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 							args: unknown;
 						}) => Promise<void>;
 					};
+					const isPrivate = known && PRIVATE_MUTATORS.has(known.mutatorName);
 					const execute = () =>
 						withQueuedEvents(tx.dbTransaction.wrappedTransaction, () =>
 							withZeroUserContext(tx as Transaction<Schema>, ctx.id, () =>
 								m.fn({ tx, ctx, args }),
 							),
 						);
-					if (known && PRIVATE_MUTATORS.has(known.mutatorName))
+					if (isPrivate)
 						await executePrivateMutation(
 							known.mutatorName,
 							mutation.args.length,

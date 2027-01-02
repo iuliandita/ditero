@@ -41,12 +41,6 @@ import {
 } from "../domain/escalation-policy.ts";
 import { FocusEarlyError, focusRequiredMs } from "../domain/focus-interval.ts";
 import type { ListKind } from "../domain/icon-map.ts";
-import {
-	karmaForCompletion,
-	karmaForHabit,
-	karmaWrite,
-} from "../domain/karma.ts";
-import { localDay } from "../domain/local-day.ts";
 import { LOCALES } from "../domain/locale.ts";
 import {
 	parseMentionEmails,
@@ -60,11 +54,7 @@ import {
 	rejectPrivateMutationId,
 } from "../domain/private-id.ts";
 import { randomId } from "../domain/random-id.ts";
-import {
-	initialRRule,
-	parseRule,
-	transitionRecurrence,
-} from "../domain/recurrence.ts";
+import { initialRRule, parseRule } from "../domain/recurrence.ts";
 import { ADMIN_ROLES, ROLES, type Role, WRITE_ROLES } from "../domain/role.ts";
 import { keyBetween } from "../domain/sort-key.ts";
 import {
@@ -85,16 +75,24 @@ import {
 	insertAccountSetupContent,
 	lockAccountSetupState,
 } from "./account-setup-store.ts";
+import {
+	applyHabitChange,
+	applyOccurrenceSkip,
+	applyTaskCompletion,
+	awardKarma,
+	callerTimeZone,
+	revokeTaskKarma,
+	unlinkTaskKarma,
+} from "./completion-writes.ts";
 import { ConcurrentChangeError } from "./concurrent-change.ts";
 import { collectEvent } from "./event-sink.ts";
 import {
 	lockMembershipRoleChange,
 	removeMembershipWithActivation,
 } from "./membership-activation.ts";
-import { privateList, privateTask } from "./private-mutators.ts";
+import { privateHabit, privateList, privateTask } from "./private-mutators.ts";
 import {
 	type Dashboard,
-	type HabitLog,
 	type List,
 	type Membership,
 	type Schema,
@@ -519,94 +517,6 @@ const clockArg = z
 	.regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const fallbackUserArg = z.string().max(CONTENT_LIMITS.fallbackUserId);
 
-// The caller's IANA zone, or the column default when they have no pref row --
-// the same "UTC" fallback recipients.ts DEFAULT_PREF uses. Karma and habit-log
-// days are keyed to this zone (localDay), never to UTC.
-async function callerTimeZone(
-	tx: Transaction<Schema>,
-	userId: string,
-): Promise<string> {
-	const pref = await tx.run(zql.userPref.where("id", userId).one());
-	return pref?.timezone ?? "UTC";
-}
-
-async function changeKarma(
-	tx: Transaction<Schema>,
-	userId: string,
-	delta: number,
-	now: number,
-): Promise<void> {
-	// A reopen can change another member's score while they earn points elsewhere.
-	if (tx.location === "server")
-		await tx.dbTransaction.query(
-			"select user_id from karma where user_id = $1 for no key update",
-			[userId],
-		);
-	const existing = await tx.run(zql.karma.where("userId", userId).one());
-	const next = karmaWrite(existing?.points ?? 0, delta);
-	if (existing) {
-		await tx.mutate.karma.update({ userId, ...next, updatedAt: now });
-	} else if (delta > 0) {
-		await tx.mutate.karma.insert({ userId, ...next, updatedAt: now });
-	}
-}
-
-async function unlinkTaskKarma(tx: Transaction<Schema>, taskId: string) {
-	if (tx.location !== "server") return;
-	// An older app can reopen the task during rollback and leave its award linked.
-	await tx.dbTransaction.query(
-		"update karma_event set task_id = null where task_id = $1",
-		[taskId],
-	);
-}
-
-async function awardKarma(
-	tx: Transaction<Schema>,
-	userId: string,
-	delta: number,
-	reason: string,
-	dateStr: string,
-	taskId?: string,
-): Promise<void> {
-	const now = Date.now();
-	const id = randomId();
-	await changeKarma(tx, userId, delta, now);
-	await tx.mutate.karmaEvent.insert({
-		id,
-		userId,
-		date: dateStr,
-		delta,
-		reason,
-		createdAt: now,
-	});
-	if (tx.location === "server" && taskId !== undefined) {
-		await unlinkTaskKarma(tx, taskId);
-		await tx.dbTransaction.query(
-			"update karma_event set task_id = $1 where id = $2",
-			[taskId, id],
-		);
-	}
-}
-
-async function revokeTaskKarma(
-	tx: Transaction<Schema>,
-	taskId: string,
-	now: number,
-): Promise<void> {
-	if (tx.location !== "server") return;
-	const [award] = Array.from(
-		await tx.dbTransaction.query(
-			'select id, user_id as "userId", delta from karma_event where task_id = $1',
-			[taskId],
-		),
-	) as { id: string; userId: string; delta: number }[];
-	if (!award) return;
-	await changeKarma(tx, award.userId, -award.delta, now);
-	await tx.dbTransaction.query("delete from karma_event where id = $1", [
-		award.id,
-	]);
-}
-
 async function lockHabitOccurrence(
 	tx: Transaction<Schema>,
 	userId: string,
@@ -642,46 +552,6 @@ async function lockHabitOccurrence(
 	)
 		throw new ConcurrentChangeError("habit completion attribution changed");
 	return { habit, existing };
-}
-
-function validateHabitLog(
-	kind: string | null | undefined,
-	date: string,
-	now: number,
-) {
-	if (kind !== "habits")
-		throw new MutatorError(
-			"habit_list_required",
-			"task is not on a habits list",
-		);
-	// A queued log can predate today's preferences or even the server's task row.
-	const latestDay = localDay(new Date(now), "Pacific/Kiritimati");
-	if (
-		!z.iso.date().safeParse(date).success ||
-		date.startsWith("0000") ||
-		date > latestDay
-	)
-		throw new MutatorError(
-			"habit_date_invalid",
-			"invalid or future habit date",
-		);
-}
-
-async function undoHabitKarma(
-	tx: Transaction<Schema>,
-	actorId: string,
-	log: HabitLog,
-) {
-	const { completedBy, date } = log;
-	const delta = log.karmaDelta ?? 0;
-	if (
-		log.status === "done" &&
-		completedBy &&
-		delta > 0 &&
-		(tx.location === "server" || completedBy === actorId)
-	) {
-		await awardKarma(tx, completedBy, -delta, "habit_undo", date);
-	}
 }
 
 // Per-user pref caps (fail-closed, mirroring the M1c z.custom/safeParse posture):
@@ -962,51 +832,11 @@ function zeroAckStore(tx: Transaction<Schema>): AckStore {
 			});
 		},
 		async awardKarma(userId, delta, reason, date, taskId) {
-			await awardKarma(tx, userId, delta, reason, date, taskId);
+			await awardKarma(tx, userId, delta, reason, date, "standard", taskId);
 		},
 		async appendEvent(event) {
 			await appendZeroCompletionEvent(tx, event);
 		},
-	};
-}
-
-function recurrenceTransition(
-	task: {
-		rrule: string | null;
-		dueAt: number | Date | null;
-		recurrenceRelative: boolean | null;
-		recurrenceAnchorAt?: number | Date | null;
-		recurrenceConsumed?: number | null;
-		done: boolean | null;
-	},
-	now: number,
-) {
-	if (!task.rrule) throw new Error("not a recurring task");
-	const result = transitionRecurrence(
-		{
-			rrule: task.rrule,
-			relative: task.recurrenceRelative ?? false,
-			anchorAt:
-				task.recurrenceAnchorAt == null
-					? null
-					: new Date(task.recurrenceAnchorAt),
-			dueAt:
-				task.dueAt == null && task.recurrenceAnchorAt == null
-					? null
-					: new Date(task.dueAt ?? task.recurrenceAnchorAt ?? 0),
-			consumed: task.recurrenceConsumed ?? null,
-			exhausted: task.done ?? false,
-		},
-		new Date(now),
-	);
-	if (result.status === "capped" || result.status === "needs-start")
-		throw new Error(`recurrence ${result.status}`);
-	return {
-		dueAt: result.series.dueAt?.getTime() ?? null,
-		recurrenceAnchorAt: result.series.anchorAt?.getTime() ?? null,
-		recurrenceConsumed: result.series.consumed,
-		done: result.series.exhausted,
-		completedAt: result.series.exhausted ? now : null,
 	};
 }
 
@@ -1068,6 +898,7 @@ function defineCheckedMutator<
 }
 
 export const mutatorDefinitions = {
+	privateHabit,
 	privateList,
 	privateTask,
 	accountSetup: {
@@ -1475,49 +1306,14 @@ export const mutatorDefinitions = {
 				);
 				if (!task) throw new Error("task not found");
 				list = task.list as List;
-				// Habits are task rows in a kind=habits list; they complete only via
-				// habit.log. Reject before any mutate/karma so a habit id cannot
-				// double-award task karma and advance the habit's dueAt.
-				if (list.kind === "habits")
-					throw new Error("habits complete via habit.log");
-				const now = Date.now();
-				// A done task, including an exhausted recurring series, has no current
-				// occurrence to complete. Live recurring tasks remain open between calls.
-				if (task.done) return;
-				let afterDueAt = task.dueAt ?? null;
-				let afterDone = true;
-				if (task.rrule) {
-					const transition = recurrenceTransition(task, now);
-					afterDueAt = transition.dueAt;
-					afterDone = transition.done;
-					await tx.mutate.task.update({ id: args.id, ...transition });
-				} else {
-					await tx.mutate.task.update({
-						id: args.id,
-						done: true,
-						completedAt: now,
-					});
-				}
-				await awardKarma(
+				await applyTaskCompletion(
 					tx,
 					ctx.id,
-					karmaForCompletion("task", task.priority ?? 0),
-					"task_complete",
-					localDay(new Date(now), await callerTimeZone(tx, ctx.id)),
-					afterDone ? task.id : undefined,
+					task,
+					list.kind,
+					Date.now(),
+					"standard",
 				);
-				await appendZeroCompletionEvent(tx, {
-					taskId: args.id,
-					actorUserId: ctx.id,
-					recordedAt: now,
-					origin: "member_mutation",
-					action: "complete",
-					beforeDueAt: task.dueAt ?? null,
-					beforeDueAllDay: task.dueAllDay ?? false,
-					beforeDone: task.done ?? false,
-					afterDueAt,
-					afterDone,
-				});
 			},
 		),
 		// Skip the current occurrence of a recurring task: advance the due date
@@ -1537,25 +1333,14 @@ export const mutatorDefinitions = {
 				);
 				if (!task) throw new Error("task not found");
 				list = task.list as List;
-				if (!task.rrule) throw new Error("not a recurring task");
-				if (list.kind === "habits")
-					throw new Error("habits skip via habit.log");
-				if (task.done) return;
-				const now = Date.now();
-				const transition = recurrenceTransition(task, now);
-				await tx.mutate.task.update({ id: args.id, ...transition });
-				await appendZeroCompletionEvent(tx, {
-					taskId: args.id,
-					actorUserId: ctx.id,
-					recordedAt: now,
-					origin: "member_mutation",
-					action: "skip",
-					beforeDueAt: task.dueAt ?? null,
-					beforeDueAllDay: task.dueAllDay ?? false,
-					beforeDone: task.done ?? false,
-					afterDueAt: transition.dueAt,
-					afterDone: transition.done,
-				});
+				await applyOccurrenceSkip(
+					tx,
+					ctx.id,
+					task,
+					list.kind,
+					Date.now(),
+					"standard",
+				);
 			},
 		),
 	},
@@ -1578,48 +1363,17 @@ export const mutatorDefinitions = {
 					args.date,
 					args.status === "skipped",
 				);
-				validateHabitLog(habit.list?.kind, args.date, now);
-				if (existing?.status === args.status) return;
-				const completedAt = args.status === "done" ? now : null;
-				const completedBy = args.status === "done" ? ctx.id : null;
-				const karmaDelta =
-					args.status === "done"
-						? karmaForHabit(args.date, now, habit.priority ?? 0)
-						: 0;
-				if (existing) {
-					await tx.mutate.habitLog.update({
-						id: existing.id,
-						status: args.status,
-						karmaDelta,
-						completedAt,
-						completedBy,
-					});
-				} else {
-					await tx.mutate.habitLog.insert({
-						id: randomId(),
-						habitId: args.habitId,
-						date: args.date,
-						status: args.status,
-						karmaDelta,
-						completedAt,
-						completedBy,
-					});
-				}
-				if (karmaDelta > 0) {
-					await awardKarma(tx, ctx.id, karmaDelta, "habit_done", args.date);
-				} else if (args.status === "skipped" && existing) {
-					await undoHabitKarma(tx, ctx.id, existing);
-				}
-				await appendZeroCompletionEvent(tx, {
-					taskId: args.habitId,
-					actorUserId: ctx.id,
-					recordedAt: now,
-					origin: "member_mutation",
-					action: "habit_set",
-					habitDate: args.date,
-					beforeHabitStatus: existing?.status ?? null,
-					afterHabitStatus: args.status,
-				});
+				await applyHabitChange(
+					tx,
+					ctx.id,
+					habit,
+					habit.list?.kind,
+					existing,
+					args.date,
+					args.status,
+					now,
+					"standard",
+				);
 			},
 		),
 		// Remove a habit-log occurrence. If it was `done`, append a compensating
@@ -1628,26 +1382,24 @@ export const mutatorDefinitions = {
 			z.object({ habitId: idArg, date: dateArg }),
 			async ({ tx, ctx, args }) => {
 				const now = Date.now();
-				const { existing } = await lockHabitOccurrence(
+				const { habit, existing } = await lockHabitOccurrence(
 					tx,
 					ctx.id,
 					args.habitId,
 					args.date,
 					true,
 				);
-				if (!existing) return; // no-op
-				await tx.mutate.habitLog.delete({ id: existing.id });
-				await undoHabitKarma(tx, ctx.id, existing);
-				await appendZeroCompletionEvent(tx, {
-					taskId: args.habitId,
-					actorUserId: ctx.id,
-					recordedAt: now,
-					origin: "member_mutation",
-					action: "habit_unlog",
-					habitDate: args.date,
-					beforeHabitStatus: existing.status,
-					afterHabitStatus: null,
-				});
+				await applyHabitChange(
+					tx,
+					ctx.id,
+					habit,
+					habit.list?.kind,
+					existing,
+					args.date,
+					null,
+					now,
+					"standard",
+				);
 			},
 		),
 	},

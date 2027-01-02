@@ -17,7 +17,10 @@ import {
 import { privateQueries } from "./private-queries.ts";
 import { type Schema, zql } from "./schema.gen.ts";
 
-export type AuthCtx = { id: string };
+export type AuthCtx = {
+	id: string;
+	privateWorkspaces?: boolean;
+};
 
 declare module "@rocicorp/zero" {
 	interface DefaultTypes {
