@@ -36,6 +36,7 @@ import {
 	lockLiveSession,
 	secondFactorGrantIdentifier,
 	secondFactorPaths,
+	type Transaction,
 } from "./credential-write.ts";
 import { PASSWORD_MAX_LENGTH } from "./password-policy.ts";
 import { samlLinkIntent } from "./saml.ts";
@@ -51,6 +52,8 @@ const actionPaths = {
 	"create-access-token": "/api/personal-access-tokens",
 	"create-calendar-feed": "/api/calendar-feeds",
 	"approve-device": "/api/native/grants/approve",
+	"create-admin-invite": "/api/invite/create",
+	"create-managed-account": "/api/account/managed",
 } satisfies Record<FactorAction, string>;
 const guardedActions = new Map<string, FactorAction>([
 	["/passkey/generate-register-options", "add-passkey"],
@@ -397,7 +400,7 @@ async function finishProof(ctx: HookContext): Promise<void> {
  * before the action's first write; a rollback keeps the proof.
  */
 export type RequireActionProof = (
-	client: PoolClient,
+	client: PoolClient | Transaction,
 	request: Request,
 	caller: { session: { id: string }; user: { id: string } },
 	action: FactorAction,
@@ -409,7 +412,7 @@ export function actionProof(
 ): RequireActionProof {
 	return async (client, request, caller, action, grantId) => {
 		const session = { id: caller.session.id, userId: caller.user.id };
-		const database = drizzle(client, { schema });
+		const database = "execute" in client ? client : drizzle(client, { schema });
 		if (!(await liveSessionLocked(database, session)))
 			throw new UserContextError();
 		const credential = await database.query.account.findFirst({

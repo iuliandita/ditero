@@ -99,6 +99,17 @@ does. Leaving a request unapproved needs no confirmation. Personal access tokens
 links and approved devices keep working without one. Inbound webhooks are created
 with a write token, so they have no separate confirmation.
 
+Creating an invitation for an Owner or Admin and creating a managed account need
+the same confirmation. Without it the server returns 403, creates nothing, sends no
+mail and leaves the invitation limit untouched. An invitation that is refused for
+another reason keeps the confirmation until it expires. A managed account spends it
+just before the account is created, so a later failure asks again. Member and
+Viewer invitations, revoking an invitation, changing the role of an existing member
+and notification channels need no confirmation. Closing either dialog stops a request
+that was not sent yet. One the server already accepted stays: the invitation is
+listed as pending, the account as a member. Reload tabs that were open during the
+upgrade.
+
 Passkey enrollment checks the confirmation before issuing and before accepting
 the WebAuthn challenge. Browser cookies carry the confirmation only to the
 routes of the confirmed action, and only the hashes of their random secrets are stored.

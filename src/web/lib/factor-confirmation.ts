@@ -45,7 +45,11 @@ export function confirmationMessage(error: unknown): string | null {
 /** The body of a 403 from an app route, which carries the refusal code. */
 export async function confirmationRefusal(response: Response) {
 	if (response.status !== 403) return undefined;
-	const body: unknown = await response.json().catch(() => undefined);
+	// The caller still reads the text of any other 403.
+	const body: unknown = await response
+		.clone()
+		.json()
+		.catch(() => undefined);
 	return errorCode(body) ? body : undefined;
 }
 
@@ -61,11 +65,15 @@ export async function withRecentSignIn<T extends { error?: unknown }>(
 	action: FactorAction,
 	run: () => Promise<T>,
 	grantId?: string,
+	// Stops before the next request. One that was already sent is left alone.
+	signal?: AbortSignal,
 ): Promise<T> {
 	const result = await run();
 	const error = result.error;
-	if (errorCode(error) !== "SIGN_IN_CONFIRMATION_REQUIRED") return result;
+	if (signal?.aborted || errorCode(error) !== "SIGN_IN_CONFIRMATION_REQUIRED")
+		return result;
 	const confirmed = await confirmSignInFactor(action, undefined, grantId);
+	if (signal?.aborted) return result;
 	if (confirmed.data?.status === true && !confirmed.error) return run();
 	return { ...result, error: confirmed.error ?? error };
 }

@@ -420,6 +420,22 @@ describe("managed account display names", () => {
 			workspaceId,
 			role: "owner",
 		});
+		const confirmed = await handleAuthRequest(
+			new Request("http://localhost:3000/api/auth/confirm-sign-in-factor", {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					origin: "http://localhost:5173",
+					cookie,
+				},
+				body: JSON.stringify({
+					action: "create-managed-account",
+					password: "pw-123456",
+				}),
+			}),
+		);
+		expect(confirmed.status).toBe(200);
+		const proof = confirmed.headers.getSetCookie()[0].split(";", 1)[0];
 		create = (displayName) =>
 			app.handle(
 				new Request("http://localhost:3000/api/account/managed", {
@@ -427,7 +443,7 @@ describe("managed account display names", () => {
 					headers: {
 						"content-type": "application/json",
 						origin: "http://localhost:5173",
-						cookie,
+						cookie: `${cookie}; ${proof}`,
 					},
 					body: JSON.stringify({
 						workspaceId,

@@ -2,10 +2,13 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
 import {
+	chooseOption,
+	confirmPassword,
 	openDetails,
 	openMembers,
 	openShared,
 	openWorkspaceSwitcher,
+	passwordConfirmation,
 	revealDetails,
 	signUp,
 	uniqueEmail,
@@ -686,6 +689,51 @@ test("comment: @mention comment on A renders on B within the sync window", async
 	await b.close();
 });
 
+test("invite: an admin invite confirms the password and keeps the form", async ({
+	page,
+}) => {
+	const ownerId = await signUp(page, uniqueEmail("admin-invite-owner"));
+	await joinShared(ownerId, "owner");
+	await openSharedDesktop(page);
+	await openMembers(page);
+	await page.getByTestId("invite-open").click();
+	const dialog = page.getByTestId("invite-dialog");
+	const email = dialog.getByTestId("invite-email");
+	const role = dialog.getByTestId("invite-role");
+	const submit = dialog.getByTestId("invite-submit");
+	const invitee = uniqueEmail("admin-invitee");
+	await email.fill(invitee);
+	await chooseOption(page, role, "Admin");
+	await submit.click();
+	const confirmation = passwordConfirmation(page);
+	await expect(confirmation.getByLabel("Current password")).toBeFocused();
+	await confirmation
+		.getByRole("button", { name: "Close", exact: true })
+		.click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(submit).toBeFocused();
+	await expect(email).toHaveValue(invitee);
+	await expect(role).toHaveText("Admin");
+
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		const invites = async () =>
+			(
+				await pool.query(
+					"select email, role from invite where created_by = $1",
+					[ownerId],
+				)
+			).rows;
+		expect(await invites()).toEqual([]);
+		await submit.click();
+		await confirmPassword(page);
+		await expect(dialog.getByTestId("invite-link")).toBeVisible();
+		expect(await invites()).toEqual([{ email: invitee, role: "admin" }]);
+	} finally {
+		await pool.end();
+	}
+});
+
 // --- Scenario 5: kid managed account -> restricted shell, assigned task, no admin ---
 test("kid: guardian adds a managed account -> restricted shell shows the assigned task", async ({
 	browser,
@@ -713,6 +761,7 @@ test("kid: guardian adds a managed account -> restricted shell shows the assigne
 	await pg.getByTestId("add-kid-name").fill(kidName);
 	await pg.getByTestId("add-kid-password").fill(kidPassword);
 	await pg.getByTestId("add-kid-submit").click();
+	await confirmPassword(pg);
 	await expect(pg.getByTestId("add-kid-handle")).toBeVisible();
 	const kidHandle = await pg.getByTestId("add-kid-handle").inputValue();
 	expect(kidHandle).toMatch(/@managed\.invalid$/);
@@ -819,6 +868,7 @@ test("isolation: an outsider sees no shared invites, assignees, comments, or man
 	await pa.getByTestId("add-kid-name").fill(kidName);
 	await pa.getByTestId("add-kid-password").fill("iso-kid-123456");
 	await pa.getByTestId("add-kid-submit").click();
+	await confirmPassword(pa);
 	await expect(pa.getByTestId("add-kid-handle")).toBeVisible();
 
 	// Member (legitimate) receives the shared task -> proves sync is live and
@@ -979,6 +1029,7 @@ test("a11y: no serious/critical violations on the sharing surfaces", async ({
 	await pg.getByTestId("add-kid-name").fill(kidName);
 	await pg.getByTestId("add-kid-password").fill(kidPassword);
 	await pg.getByTestId("add-kid-submit").click();
+	await confirmPassword(pg);
 	await expect(pg.getByTestId("add-kid-handle")).toBeVisible();
 	const kidHandle = await pg.getByTestId("add-kid-handle").inputValue();
 	await pg.keyboard.press("Escape");

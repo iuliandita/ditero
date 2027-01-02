@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -22,8 +22,15 @@ import type { Role } from "../../../domain/role.ts";
 import { m } from "../../../paraglide/messages.js";
 import { copyText } from "../../lib/clipboard.ts";
 import { useKeyring } from "../../lib/e2e/KeyringProvider.tsx";
+import {
+	confirmationMessage,
+	confirmationRefusal,
+	passwordRequired,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
 import { httpErrorMessage } from "../../lib/http-error.ts";
 import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
+import { ConfirmSignInFactor } from "../settings/ConfirmSignInFactor.tsx";
 import { InviteMailNotice } from "./InviteMailNotice";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from "./role-labels.ts";
 
@@ -69,9 +76,15 @@ export function InviteDialog({
 	const [mail, setMail] = useState<InviteMailStatus | undefined>(undefined);
 	const [sentTo, setSentTo] = useState("");
 	const [copied, setCopied] = useState(false);
+	const [confirming, setConfirming] = useState(false);
+	const submitButton = useRef<HTMLButtonElement>(null);
+	const attempt = useRef<AbortController | null>(null);
 	const emailId = useId();
 
 	function reset() {
+		attempt.current?.abort();
+		setBusy(false);
+		setConfirming(false);
 		setEmail("");
 		setError(null);
 		setLink(null);
@@ -82,6 +95,9 @@ export function InviteDialog({
 
 	async function submit() {
 		if (busy) return;
+		const controller = new AbortController();
+		attempt.current = controller;
+		const { signal } = controller;
 		setBusy(true);
 		setError(null);
 		try {
@@ -89,24 +105,41 @@ export function InviteDialog({
 			// A locked or unprovisioned inviter still creates the ordinary async
 			// invite. The fragment is an optimization over that path, never a gate.
 			const key = intendedEmail ? await workspaceKey(workspaceId) : null;
-			const res = await fetch("/api/invite/create", {
-				method: "POST",
-				credentials: "include",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					workspaceId,
-					role,
-					...(intendedEmail ? { email: intendedEmail } : {}),
-					...(key ? { e2eFast: true } : {}),
-				}),
-			});
+			if (signal.aborted) return;
+			const { response: res, error: refused } = await withRecentSignIn(
+				"create-admin-invite",
+				async () => {
+					const response = await fetch("/api/invite/create", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							workspaceId,
+							role,
+							...(intendedEmail ? { email: intendedEmail } : {}),
+							...(key ? { e2eFast: true } : {}),
+						}),
+					});
+					return { response, error: await confirmationRefusal(response) };
+				},
+				undefined,
+				signal,
+			);
+			if (signal.aborted && !res.ok) return;
+			if (passwordRequired(refused)) {
+				setConfirming(true);
+				return;
+			}
+			if (refused) {
+				setError(confirmationMessage(refused) ?? m.invite_create_failed());
+				return;
+			}
 			if (!res.ok) {
-				setError(
-					await httpErrorMessage(
-						res,
-						m.invite_create_failed_status({ status: res.status }),
-					),
+				const message = await httpErrorMessage(
+					res,
+					m.invite_create_failed_status({ status: res.status }),
 				);
+				if (!signal.aborted) setError(message);
 				return;
 			}
 			const data = (await res.json()) as {
@@ -139,14 +172,18 @@ export function InviteDialog({
 					console.error("e2e: invite fragment unavailable", error);
 				}
 			}
+			// The invite exists even if the dialog was closed: keep its link for the
+			// pending list, but leave a reopened form alone.
+			onCreated({ id: data.id, link: createdLink });
+			if (signal.aborted) return;
 			setSentTo(intendedEmail);
 			setMail(data.mail);
 			setLink(createdLink);
-			onCreated({ id: data.id, link: createdLink });
 		} catch (e) {
-			setError(mutationErrorMessage(e, m.invite_create_failed));
+			const message = mutationErrorMessage(e, m.invite_create_failed);
+			if (!signal.aborted) setError(message);
 		} finally {
-			setBusy(false);
+			if (!signal.aborted) setBusy(false);
 		}
 	}
 
@@ -258,6 +295,7 @@ export function InviteDialog({
 
 						<Button
 							type="button"
+							ref={submitButton}
 							data-testid="invite-submit"
 							disabled={busy}
 							className="self-end"
@@ -268,6 +306,17 @@ export function InviteDialog({
 					</div>
 				)}
 			</DialogContent>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="create-admin-invite"
+					returnFocus={submitButton}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void submit();
+					}}
+				/>
+			)}
 		</Dialog>
 	);
 }

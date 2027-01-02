@@ -7,12 +7,14 @@ import { db as defaultDb } from "../db/client.ts";
 import { managedAccount, membership, user, workspace } from "../db/schema.ts";
 import { ADMIN_ROLES, type Role, WRITE_ROLES } from "../domain/role.ts";
 import { auth as defaultAuth } from "./auth.ts";
+import type { Transaction } from "./credential-write.ts";
 import { normalizeDisplayName } from "./display-name.ts";
 import {
 	type AppEnv,
 	memberInvitePolicy,
 	roleInWorkspace,
 } from "./membership-role.ts";
+import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "./password-policy.ts";
 import { withRegistrationBypass } from "./registration-bypass.ts";
 
 type RestrictedDb = Pick<typeof defaultDb, "select">;
@@ -65,6 +67,8 @@ export async function createManagedAccount(
 	database: typeof defaultDb = defaultDb,
 	authInstance: AuthLike = defaultAuth,
 	env: AppEnv = process.env,
+	// The HTTP route always passes this; it spends the proof.
+	authorize?: (tx: Transaction) => Promise<void>,
 ): Promise<{ userId: string; email: string }> {
 	const role: Role = input.role ?? "member";
 	if (!MANAGED_ROLES.has(role)) {
@@ -82,8 +86,14 @@ export async function createManagedAccount(
 			"Use 1-80 characters without control characters for your display name",
 		);
 	}
-	if (input.password.length < 8 || input.password.length > 200) {
-		throw new ManagedAccountError(400, "password must be 8-200 chars");
+	if (
+		input.password.length < PASSWORD_MIN_LENGTH ||
+		input.password.length > PASSWORD_MAX_LENGTH
+	) {
+		throw new ManagedAccountError(
+			400,
+			`password must be ${PASSWORD_MIN_LENGTH}-${PASSWORD_MAX_LENGTH} chars`,
+		);
 	}
 
 	async function requireGuardian(guardianDb: RestrictedDb): Promise<void> {
@@ -129,6 +139,8 @@ export async function createManagedAccount(
 		}
 	}
 	await requireGuardian(database);
+	// Sign-up writes on its own connection, so the proof is spent before it.
+	if (authorize) await database.transaction(authorize);
 
 	// RFC 6761 `.invalid` TLD: guaranteed non-resolvable, never deliverable.
 	const email = `kid.${crypto.randomUUID()}@managed.invalid`;

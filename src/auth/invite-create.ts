@@ -12,6 +12,7 @@ import {
 	ackBaseUrl,
 	takeRateToken,
 } from "../server/notifications/capability.ts";
+import type { Transaction } from "./credential-write.ts";
 import {
 	InviteTaskUnavailable,
 	inviteActivationClientFromDrizzle,
@@ -95,6 +96,8 @@ export async function createInvite(
 	callerId: string,
 	database: typeof defaultDb = defaultDb,
 	env: AppEnv = process.env,
+	// The HTTP route passes this for an Owner or Admin invite; it spends the proof.
+	authorize?: (tx: Transaction) => Promise<void>,
 ): Promise<{ id: string; token: string; link: string }> {
 	if (!ROLES.includes(input.role)) {
 		throw new InviteCreateError(400, "invalid role");
@@ -198,25 +201,30 @@ export async function createInvite(
 		attachKind: input.attachKind ?? null,
 		createdBy: callerId,
 	};
-	if (input.attachKind === "assign" && input.attachTaskId) {
+	const assignTaskId = input.attachKind === "assign" && input.attachTaskId;
+	if (assignTaskId || authorize) {
 		try {
 			await database.transaction(async (tx) => {
-				await lockInviteTask(
-					inviteQueryFromDrizzle(tx),
-					inviteActivationClientFromDrizzle(tx),
-					{
-						taskId: input.attachTaskId as string,
-						workspaceId: input.workspaceId,
-						actorId: callerId,
-					},
-				);
-				const lockedRole = await roleInWorkspace(
-					tx,
-					callerId,
-					input.workspaceId,
-				);
-				if (lockedRole !== callerRole)
-					throw new InviteCreateError(403, "workspace role changed");
+				if (assignTaskId) {
+					await lockInviteTask(
+						inviteQueryFromDrizzle(tx),
+						inviteActivationClientFromDrizzle(tx),
+						{
+							taskId: assignTaskId,
+							workspaceId: input.workspaceId,
+							actorId: callerId,
+						},
+					);
+					const lockedRole = await roleInWorkspace(
+						tx,
+						callerId,
+						input.workspaceId,
+					);
+					if (lockedRole !== callerRole)
+						throw new InviteCreateError(403, "workspace role changed");
+				}
+				// After the task lock, which takes several user rows in a fixed order.
+				await authorize?.(tx);
 				await tx.insert(invite).values(values);
 			});
 		} catch (error) {
