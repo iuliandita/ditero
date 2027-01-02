@@ -2,6 +2,7 @@ import type { Transaction } from "@rocicorp/zero";
 import { canIssueInvite } from "../domain/invite.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { type Role, raisesToAdmin } from "../domain/role.ts";
+import { ConcurrentChangeError } from "./concurrent-change.ts";
 import type { Schema } from "./schema.gen.ts";
 
 type Tx = Transaction<Schema>;
@@ -145,7 +146,7 @@ async function lockAuthority(
 		workspace[0].owner_id !== discovered[0].owner_id ||
 		workspace[0].kind !== discovered[0].kind
 	)
-		throw new Error("Membership authority changed");
+		throw new ConcurrentChangeError("Membership authority changed");
 	const lockedOwners = await query(
 		tx,
 		`select m.user_id from membership m join "user" u on u.id=m.user_id
@@ -158,7 +159,7 @@ async function lockAuthority(
 			replacementUserId ||
 		(replacementUserId && replacement?.role !== "owner")
 	)
-		throw new Error("Membership authority changed");
+		throw new ConcurrentChangeError("Membership authority changed");
 	const personal = workspace[0].kind === "personal";
 	if (leave && targetUserId !== actorId)
 		throw new Error("access denied: can only leave your own membership");

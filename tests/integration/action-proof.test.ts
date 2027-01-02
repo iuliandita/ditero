@@ -675,6 +675,61 @@ test.each([
 	expect(proofs.rowCount).toBe(item.status === 200 ? 0 : 1);
 });
 
+test.each([
+	["its own confirmation", 2, [200, 200]],
+	["one confirmation for both", 1, [200, 403]],
+] as const)("two owners made at the same time with %s", async (_, proofs, expected) => {
+	const { email, userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	// Sorted before the caller, a new owner changes which owner the other request
+	// has to lock.
+	const seats = [];
+	for (const n of [1, 2]) {
+		const early = `!${n}-${randomUUID()}`;
+		await admin.query(
+			'insert into "user" (id, name, email, email_verified) values ($1, $1, $2, true)',
+			[early, `${n}-${randomUUID()}@proof.test`],
+		);
+		seats.push(await addMember(workspaceId, "member", early));
+	}
+	const jars = [await raiseProof(cookie)];
+	// A session holds one confirmation for an action.
+	jars.push(proofs === 2 ? await raiseProof(await signIn(email)) : jars[0]);
+	const blocker = await admin.connect();
+	let pending: Promise<Response>[] = [];
+	try {
+		await blocker.query("begin");
+		await blocker.query('select id from "user" where id=$1 for update', [
+			userId,
+		]);
+		pending = seats.map((id, i) =>
+			routes.handle(post(ROLE_PATH, jars[i], { id, role: "owner" })),
+		);
+		// Both have looked up the owners and wait for the caller's row.
+		await expect
+			.poll(
+				async () =>
+					(
+						await admin.query(
+							`select 1 from pg_stat_activity where datname=current_database()
+								and wait_event_type='Lock' and query like '%from "user" where id=$1 for update%'`,
+						)
+					).rowCount,
+				{ timeout: 5000 },
+			)
+			.toBe(2);
+		await blocker.query("commit");
+		const responses = await Promise.all(pending);
+		expect(responses.map(({ status }) => status).sort()).toEqual(expected);
+		const roles = await Promise.all(seats.map(roleOf));
+		expect(roles.filter((role) => role === "owner")).toHaveLength(proofs);
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await Promise.allSettled(pending);
+	}
+});
+
 test("a confirmed raise keeps the last owner, personal and reserved workspaces as they are", async () => {
 	const { userId, cookie } = await passwordAccount();
 	await sharedWorkspace(userId);
