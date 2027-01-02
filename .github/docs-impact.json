@@ -2,7 +2,7 @@
 	"version": 1,
 	"groups": {
 		"ui": {
-			"sourceDigest": "4332915a9de2df0b038768c8958ca70e1a80ad6b9ada9c87a8a79ef2f08c60e1",
+			"sourceDigest": "399875db462cb6703d2fd7a213b00806a1ea0b081e2fe2bcf92727723206b6fc",
 			"docs": ["docs/security.md"],
 			"note": "Ordinary edits, signing out and account deletion are unchanged, except that a password accepted after the page or panel was left no longer continues the action. Private workspaces are still unavailable, so nobody sees a new list or control; the browser can fetch and save their wrapped keys but asks for none while the server does not offer the feature. Inviting an Owner or Admin and adding a child account ask for the password in the same dialog as other sensitive actions. Closing that prompt keeps what was typed. Closing the invite or child account dialog stops the request unless it was already sent. Member and Viewer invites ask for nothing. Making a member an Admin or Owner asks the same way and needs a connection; it first waits for edits queued in this browser. Closing the Members panel stops it, even when the password is accepted later. Android and desktop offer to open the browser instead. Lowering a role is unchanged. A raise queued offline by an older client is refused and listed under refused edits. Adding or changing a notification destination asks for the same confirmation, including a test that saves changes. Cancel keeps the form values. Tabs open during the upgrade need a reload."
 		},

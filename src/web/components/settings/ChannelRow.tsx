@@ -177,9 +177,7 @@ export function ChannelRow({
 				return;
 			}
 			if (response.error) {
-				setRowError(
-					confirmationMessage(response.error) ?? m.channel_load_failed(),
-				);
+				setRowError(confirmationMessage(response.error) ?? m.mutation_failed());
 				return;
 			}
 			if (operation === "save") {

@@ -104,9 +104,9 @@ the same confirmation. Without it the server returns 403, creates nothing, sends
 mail and leaves the invitation limit untouched. An invitation that is refused for
 another reason keeps the confirmation until it expires. A managed account spends it
 just before the account is created, so a later failure asks again. Member and
-Viewer invitations and revoking an invitation need no confirmation. Closing either dialog stops a request that was not sent yet. One the
-server already accepted stays: the invitation is listed as pending, the account as a
-member. Reload tabs that were open during the upgrade.
+Viewer invitations and revoking an invitation need no confirmation. Closing either
+dialog stops a request that was not sent yet. One the server already accepted stays:
+the invitation is listed as pending, the account as a member. Reload tabs that were open during the upgrade.
 
 Adding a notification channel or changing its destination or credentials requires
 the same confirmation, including a test send that saves a changed configuration.
