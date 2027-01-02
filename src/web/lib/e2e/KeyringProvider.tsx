@@ -204,6 +204,7 @@ export function KeyringProvider({
 	const deriver = useMemo(() => createDeriver(), []);
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
+	const [heldKeys, setHeldKeys] = useState(0);
 	// Built once. `autoLockMinutes` is applied through setAutoLockMinutes below
 	// rather than by rebuilding on change: a rebuild drops the unlocked key, so
 	// choosing a LONGER timeout would lock the user out -- the opposite of the
@@ -218,6 +219,7 @@ export function KeyringProvider({
 					? CLOCK_ROLLBACK_TOLERANCE_MS
 					: undefined,
 				clearDeviceStore: scopeStore.clearDeviceKey,
+				onKeysChanged: () => setHeldKeys((count) => count + 1),
 				derive: (secret, salt, version) =>
 					deriver.derive(secret, salt, "passphrase", version),
 			}),
@@ -941,11 +943,13 @@ export function KeyringProvider({
 	);
 	const settled = workspaceRead !== "pending";
 
-	// The count changes with the keys themselves, which are not state. So does
-	// the generation when a lock and an unlock are rendered as one.
+	// The keys themselves are not state, so their changes are counted. The
+	// generation changes when a lock and an unlock are rendered as one.
+	const withdraw = useRef<() => void>(undefined);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: New keys must be announced again.
-	useLayoutEffect(
-		() =>
+	useLayoutEffect(() => {
+		const previous = withdraw.current;
+		withdraw.current =
 			state === "ready"
 				? provideUnlockedKeys({
 						userId,
@@ -955,18 +959,21 @@ export function KeyringProvider({
 							retired.current ? undefined : keyring.generation(),
 						settled,
 					})
-				: undefined,
-		[
-			activeKey,
-			generation,
-			key,
-			keyring,
-			offlineKeyCount,
-			settled,
-			state,
-			userId,
-		],
-	);
+				: undefined;
+		// Only now: no keys in between would read as a lock and close all text.
+		previous?.();
+	}, [
+		activeKey,
+		generation,
+		heldKeys,
+		key,
+		keyring,
+		offlineKeyCount,
+		settled,
+		state,
+		userId,
+	]);
+	useLayoutEffect(() => () => withdraw.current?.(), []);
 
 	const value = useMemo<KeyringContextValue>(
 		() => ({

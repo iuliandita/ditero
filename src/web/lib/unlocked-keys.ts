@@ -1,7 +1,8 @@
 import type { UnlockedKeys } from "./private-edit-queue.ts";
 
 export type OpenKeys = UnlockedKeys & {
-	// Any version this account still holds, or undefined while locked.
+	// Any version this account still holds, or undefined while locked. The same
+	// array for as long as it holds that key.
 	key: (workspaceId: string, keyVersion: number) => Uint8Array | undefined;
 	// Changes with every unlock. Undefined while locked.
 	generation: () => number | undefined;

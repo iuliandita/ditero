@@ -39,6 +39,8 @@ export class KeyringError extends Error {
 
 export type KeyringOptions = {
 	clearDeviceStore?: () => Promise<void>;
+	/** Called when a workspace key was added, replaced or removed. Not on lock. */
+	onKeysChanged?: () => void;
 	// Injected so the max-age transition is testable. Nothing in this module
 	// reads Date.now() directly: a module-scope clock cannot be pinned, and an
 	// unpinnable expiry is an untestable one.
@@ -230,6 +232,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
 			if (previous?.every((byte, index) => byte === wdk[index])) return;
 			previous?.fill(0);
 			wdks.set(id, wdk.slice());
+			options.onKeysChanged?.();
 		},
 		wdkFor(workspaceId, version) {
 			if (state() !== "ready") return undefined;
@@ -242,11 +245,13 @@ export function createKeyring(options: KeyringOptions): Keyring {
 			const ids = new Set(
 				held.map((row) => `${row.workspaceId}:${row.keyVersion}`),
 			);
+			const before = wdks.size;
 			for (const [id, wdk] of wdks) {
 				if (ids.has(id)) continue;
 				wdk.fill(0);
 				wdks.delete(id);
 			}
+			if (wdks.size !== before) options.onKeysChanged?.();
 		},
 	};
 }

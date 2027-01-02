@@ -35,7 +35,8 @@ function keyring(userId = "a", versions = [1]) {
 	};
 	return {
 		keys,
-		add: (version: number) => held.set(version, wdkOf(version)),
+		add: (version: number, wdk = wdkOf(version)) => held.set(version, wdk),
+		remove: (version: number) => held.delete(version),
 		lock() {
 			open = false;
 			for (const wdk of held.values()) wdk.fill(0);
@@ -282,6 +283,60 @@ describe("locking", () => {
 		ring.lock();
 		text.refresh();
 		expect(listener).toHaveBeenCalled();
+	});
+});
+
+describe("workspace keys that change during one unlock", () => {
+	it.each([
+		["removed", undefined, "missing-key"],
+		["replaced", new Uint8Array(32).fill(9), "failed-authentication"],
+	])("closes only what a %s key had opened", async (_, other, status) => {
+		const ring = keyring("a", [1, 2]);
+		const text = createPrivateText({ userId: "a", keys: () => ring.keys });
+		const lost = ref(await seal("milk"));
+		const unseen = ref(await seal("tea", { row: workspaceId }), {
+			rowId: workspaceId,
+		});
+		const kept = ref(await seal("bread", { version: 2 }));
+		const listener = vi.fn();
+		text.watch(lost, listener);
+		text.watch(kept, () => {});
+		await opened(text, unseen);
+		await vi.waitFor(() => expect(text.size().entries).toBe(3));
+		await settled();
+		listener.mockClear();
+
+		if (other) ring.add(1, other);
+		else ring.remove(1);
+		text.refresh();
+		expect(listener).toHaveBeenCalled();
+		expect(text.size().entries).toBe(1);
+		expect(text.read(kept)).toEqual({ status: "ready", text: "bread" });
+		await settled();
+		expect(text.read(lost)).toEqual({ status });
+
+		ring.add(1);
+		text.refresh();
+		await settled();
+		expect(text.read(lost)).toEqual({ status: "ready", text: "milk" });
+	});
+
+	it("drops an open that finishes after its key was removed", async () => {
+		const ring = keyring();
+		const held = heldOpen();
+		const text = createPrivateText({
+			userId: "a",
+			keys: () => ring.keys,
+			open: held.open,
+		});
+		const field = ref(await seal("milk"));
+		text.watch(field, () => {});
+		await vi.waitFor(() => expect(held.waiting).toHaveLength(1));
+		ring.remove(1);
+		held.waiting[0]?.release();
+		await settled();
+		expect(text.size()).toMatchObject({ entries: 0, active: 0 });
+		expect(text.read(field).status).not.toBe("ready");
 	});
 });
 

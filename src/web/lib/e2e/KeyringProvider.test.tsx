@@ -17,7 +17,7 @@ import {
 	encodeBytes,
 	encodeWrapped,
 } from "../../../domain/e2e/wire.ts";
-import { unlockedKeys } from "../unlocked-keys.ts";
+import { subscribeToUnlockedKeys, unlockedKeys } from "../unlocked-keys.ts";
 import {
 	clearDeviceKey,
 	loadWrappedPrivateKey,
@@ -817,6 +817,23 @@ it("browser: locks the screen at the deadline, not at the next poll", async () =
 	await settle(1);
 	expect(value.state).toBe("locked");
 	browserUnmount();
+});
+
+it("browser: announces a replaced workspace key, and never as a lock", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	const before = unlockedKeys()?.key("ws_1", 1);
+	const heard: unknown[] = [];
+	const stop = subscribeToUnlockedKeys(() => heard.push(unlockedKeys()));
+	// The same number of keys before and after.
+	value.cacheWorkspaceKey("ws_1", 1, new Uint8Array(32).fill(5));
+	await settle();
+	stop();
+	expect(heard.length).toBeGreaterThan(0);
+	expect(heard).not.toContain(undefined);
+	expect(unlockedKeys()?.key("ws_1", 1)).not.toBe(before);
+	expect(unlockedKeys()?.key("ws_1", 1)).toEqual(new Uint8Array(32).fill(5));
 });
 
 it("browser: reconnect screen can restore the existing remembered key without a network request", async () => {

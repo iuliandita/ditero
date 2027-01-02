@@ -58,6 +58,8 @@ type Entry = {
 	watchers: Map<symbol, { changed: () => void; visible: boolean }>;
 	// The attempt in progress. Dropping the entry or locking ends it.
 	run?: symbol;
+	// The workspace key it was opened with.
+	keyId?: string;
 };
 
 const FLUSH_MS = 16;
@@ -87,7 +89,16 @@ export function createPrivateText({
 	const opened = new Set<Entry>();
 	const onScreen = new Set<Entry>();
 	const offScreen = new Set<Entry>();
-	const textKeys = new Map<string, Promise<TextKey>>();
+	// Each with the keyring's own copy of the workspace key it comes from.
+	const textKeys = new Map<
+		string,
+		{
+			workspaceId: string;
+			keyVersion: number;
+			wdk: Uint8Array;
+			key: Promise<TextKey>;
+		}
+	>();
 	const changed = new Set<() => void>();
 	let characters = 0;
 	let active = 0;
@@ -121,6 +132,7 @@ export function createPrivateText({
 		if (opened.delete(entry) && entry.state.status === "ready")
 			characters -= entry.state.text.length;
 		entry.run = undefined;
+		entry.keyId = undefined;
 		entry.state = LOADING;
 		onScreen.delete(entry);
 		offScreen.delete(entry);
@@ -136,9 +148,12 @@ export function createPrivateText({
 	const all = () =>
 		[...slots.values()].flatMap((values) => [...values.values()]);
 
-	function forget() {
-		textKeys.clear();
+	// Everything, or only what was opened with these workspace keys.
+	function forget(keyIds?: ReadonlySet<string>) {
+		if (keyIds) for (const id of keyIds) textKeys.delete(id);
+		else textKeys.clear();
 		for (const entry of all()) {
+			if (keyIds && !(entry.keyId && keyIds.has(entry.keyId))) continue;
 			if (entry.watchers.size === 0) drop(entry);
 			else {
 				close(entry);
@@ -149,7 +164,8 @@ export function createPrivateText({
 		if (flushing !== undefined) queueMicrotask(flush);
 	}
 
-	// The open keyring, after clearing whatever an earlier unlock left behind.
+	// The open keyring, after clearing whatever an earlier unlock or a workspace
+	// key that is no longer held left behind.
 	function unlocked(): OpenKeys | undefined {
 		const found = keys();
 		const current = found?.userId === userId ? found.generation() : undefined;
@@ -157,7 +173,13 @@ export function createPrivateText({
 			generation = current;
 			forget();
 		}
-		return current === undefined ? undefined : found;
+		if (!found || current === undefined) return undefined;
+		const gone = new Set<string>();
+		// The keyring hands out the same bytes for as long as it holds a key.
+		for (const [id, { workspaceId, keyVersion, wdk }] of textKeys)
+			if (found.key(workspaceId, keyVersion) !== wdk) gone.add(id);
+		if (gone.size > 0) forget(gone);
+		return found;
 	}
 
 	function enqueue(entry: Entry) {
@@ -213,10 +235,16 @@ export function createPrivateText({
 					settle(entry, held.settled ? MISSING_KEY : LOADING);
 					return;
 				}
-				textKey = deriveTextKey(wdk, workspaceId, keyVersion);
+				textKey = {
+					workspaceId,
+					keyVersion,
+					wdk,
+					key: deriveTextKey(wdk, workspaceId, keyVersion),
+				};
 				textKeys.set(id, textKey);
 			}
-			const key = await textKey;
+			entry.keyId = id;
+			const key = await textKey.key;
 			if (!isCurrent()) return;
 			const text = await open(value, key, field, rowId);
 			if (isCurrent()) settle(entry, { status: "ready", text });
@@ -285,8 +313,8 @@ export function createPrivateText({
 				}
 			};
 		},
-		// Call when the keyring changed: a lock clears everything, and a key that
-		// was missing may be there now.
+		// Call when the keyring changed: a lock clears everything, a lost key
+		// clears what it opened, and one that was missing may be there now.
 		refresh() {
 			unlocked();
 			for (const entry of all()) if (entry.watchers.size > 0) enqueue(entry);
