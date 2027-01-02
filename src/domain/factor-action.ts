@@ -11,6 +11,7 @@ export const factorActions = [
 	"create-admin-invite",
 	"create-managed-account",
 	"raise-member-role",
+	"change-notification-channel",
 ] as const;
 
 export type FactorAction = (typeof factorActions)[number];

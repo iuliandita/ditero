@@ -237,6 +237,8 @@ async function channelWrite(
 	try {
 		return await run(body);
 	} catch (error) {
+		const refusal = confirmationRefusal(error);
+		if (refusal) return Response.json(refusal, { status: 403 });
 		if (error instanceof ChannelError) {
 			return new Response(error.code, { status: error.status });
 		}
@@ -692,7 +694,15 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.post(
 		"/api/notifications/channel",
 		guardedPost((request, session) =>
-			channelWrite(request, (body) => saveChannel(db, session.user.id, body)),
+			channelWrite(request, (body) =>
+				saveChannel(
+					db,
+					session.user.id,
+					body,
+					process.env,
+					routeProof(request, session, "change-notification-channel").spend,
+				),
+			),
 		),
 	)
 	.post(
@@ -704,7 +714,15 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 	.post(
 		"/api/notifications/channel/test",
 		guardedPost((request, session) =>
-			channelWrite(request, (body) => testChannel(db, session.user.id, body)),
+			channelWrite(request, (body) =>
+				testChannel(db, session.user.id, body, {
+					authorizeChange: routeProof(
+						request,
+						session,
+						"change-notification-channel",
+					).spend,
+				}),
+			),
 		),
 	)
 	// Zero synced-query endpoint. zero-cache POSTs here; we authenticate and

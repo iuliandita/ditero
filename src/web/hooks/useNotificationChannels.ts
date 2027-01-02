@@ -10,6 +10,7 @@ import {
 	type InteractionsUrls,
 } from "../components/settings/channel-form.ts";
 import { channelSaveErrorMessage } from "../lib/channel-messages.ts";
+import { confirmationRefusal } from "../lib/factor-confirmation.ts";
 
 // The config column never syncs, so channels come from the server API rather
 // than Zero. What the client holds is always the MASKED view: secrets are
@@ -48,12 +49,17 @@ export function useChannelDeliveryStatus(): {
 	return useMemo(() => channelDeliveryStatus(rows), [rows]);
 }
 
-async function post(path: string, body: unknown): Promise<Response> {
+async function post(
+	path: string,
+	body: unknown,
+	signal?: AbortSignal,
+): Promise<Response> {
 	return await fetch(path, {
 		method: "POST",
 		credentials: "include",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify(body),
+		signal,
 	});
 }
 
@@ -66,9 +72,9 @@ export function useNotificationChannels(): {
 	// save/remove hand the failure BACK rather than only parking it in the shared
 	// `error`: five rows read one hook, so a shared error renders a role="alert"
 	// inside rows that never failed (shell doc 5 wants per-row regions).
-	save: (input: ChannelWrite) => Promise<string | null>;
+	save: (input: ChannelWrite, signal?: AbortSignal) => Promise<string | null>;
 	remove: (kind: ChannelKind) => Promise<string | null>;
-	test: (input: ChannelWrite) => Promise<TestResult>;
+	test: (input: ChannelWrite, signal?: AbortSignal) => Promise<TestResult>;
 } {
 	const [channels, setChannels] = useState<ChannelView[]>([]);
 	const [capabilities, setCapabilities] =
@@ -107,9 +113,13 @@ export function useNotificationChannels(): {
 		void reload();
 	}, [reload]);
 
-	const save = useCallback<(input: ChannelWrite) => Promise<string | null>>(
-		async (input) => {
-			const res = await post("/api/notifications/channel", input);
+	const save = useCallback<
+		(input: ChannelWrite, signal?: AbortSignal) => Promise<string | null>
+	>(
+		async (input, signal) => {
+			const res = await post("/api/notifications/channel", input, signal);
+			const refusal = await confirmationRefusal(res);
+			if (refusal) throw refusal;
 			if (!res.ok) {
 				return channelSaveErrorMessage((await res.text()).trim());
 			}
@@ -129,9 +139,13 @@ export function useNotificationChannels(): {
 		[reload],
 	);
 
-	const test = useCallback<(input: ChannelWrite) => Promise<TestResult>>(
-		async (input) => {
-			const res = await post("/api/notifications/channel/test", input);
+	const test = useCallback<
+		(input: ChannelWrite, signal?: AbortSignal) => Promise<TestResult>
+	>(
+		async (input, signal) => {
+			const res = await post("/api/notifications/channel/test", input, signal);
+			const refusal = await confirmationRefusal(res);
+			if (refusal) throw refusal;
 			if (!res.ok) {
 				const reason = channelSaveErrorMessage((await res.text()).trim());
 				await reload();
