@@ -20,27 +20,18 @@ type Schedule = {
 export function occurrenceOf(task: Schedule): Occurrence {
 	if (task.rrule == null) return null;
 	const consumed = task.recurrenceConsumed ?? 0;
-	// A series starts at its due date. Without one, the anchor is a clock reading
-	// that the server may replace, so the first occurrence says null instead.
+	// A series starts at its due date, or without one when the rule was set. The
+	// first occurrence has only the due date to go by.
 	const start = consumed === 0 ? task.dueAt : task.recurrenceAnchorAt;
 	// Far-off dates can come back from PostgreSQL with a fraction.
 	return { consumed, start: start == null ? null : Math.round(start) };
 }
 
-export function isCurrentOccurrence(
-	task: Schedule,
-	seen: Occurrence,
-	now: number,
-): boolean {
+export function isCurrentOccurrence(task: Schedule, seen: Occurrence): boolean {
 	const current = occurrenceOf(task);
 	if (!seen || !current) return seen === current;
 	if (seen.consumed !== current.consumed) return false;
 	if (seen.start === null || current.start === null)
 		return seen.start === current.start;
-	return (
-		Math.abs(seen.start - current.start) < 2 ||
-		// The anchor may come from a clock the server did not accept. Then only the
-		// count is left to compare.
-		(seen.consumed > 0 && !plausibleActionTime(seen.start, now))
-	);
+	return Math.abs(seen.start - current.start) < 2;
 }

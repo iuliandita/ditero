@@ -229,21 +229,16 @@ export const privateTask = {
 	update: definePrivateMutator(
 		"privateTask.update",
 		async (tx, actorId, args, { now, actionAt }) => {
-			const {
-				id,
-				workspaceId,
-				keyVersion: _,
-				actedAt: _actedAt,
-				done,
-				...patch
-			} = args;
+			const { id, workspaceId, keyVersion: _, actedAt, done, ...patch } = args;
 			const { task } = await assertPrivateGraph(tx, actorId, workspaceId, {
 				table: "task",
 				action: "update",
 				id,
 			});
 			if (!task) throw new PrivateWriteError("task");
-			const schedule = taskSchedulePatch(task, patch, actionAt);
+			// The series starts when the device says, even by a wrong clock. Its
+			// queued completions name that start, so the server must not change it.
+			const schedule = taskSchedulePatch(task, patch, actedAt);
 			const resetsRepeat = schedule.reset && task.rrule != null;
 			const reopens = task.done && (done === false || resetsRepeat);
 			if (
@@ -292,7 +287,7 @@ export const privateTask = {
 			if (!task) throw new PrivateWriteError("task");
 			// Like completing a finished task: someone was faster, or the schedule
 			// changed since the user acted.
-			if (!isCurrentOccurrence(task, occurrence, now)) return;
+			if (!isCurrentOccurrence(task, occurrence)) return;
 			await applyTaskCompletion(
 				tx,
 				actorId,
@@ -318,7 +313,7 @@ export const privateTask = {
 				},
 			);
 			if (!task) throw new PrivateWriteError("task");
-			if (!isCurrentOccurrence(task, occurrence, now)) return;
+			if (!isCurrentOccurrence(task, occurrence)) return;
 			await applyOccurrenceSkip(
 				tx,
 				actorId,

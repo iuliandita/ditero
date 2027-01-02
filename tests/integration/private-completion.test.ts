@@ -464,7 +464,7 @@ describe.each([
 				actions: (await history(task.id)).map((row) => row.action),
 			};
 		};
-		return { ...base, act, change, state };
+		return { ...base, taskId: task.id, act, change, state };
 	}
 
 	test.each([
@@ -505,7 +505,7 @@ describe.each([
 		["fixed", "reset", false, () => 1000],
 		["relative", "reset", true, () => 1000],
 	])("two offline taps on a %s rule count under a %s clock", async (_, _clock, recurrenceRelative, deviceTime) => {
-		const { token, act, change, state } = await repeating({ dueAt });
+		const { token, act, change, state, taskId } = await repeating({ dueAt });
 		const at = deviceTime();
 		expect(
 			await push(
@@ -522,6 +522,27 @@ describe.each([
 			points: 2 * karma,
 			actions: [action, action],
 		});
+		expect((await storedTask(taskId)).recurrence_anchor_at).toEqual(
+			new Date(at),
+		);
+	});
+
+	test("a tap from a series that began before 2026 is not for a new one", async () => {
+		const old = Date.UTC(2025, 11, 31);
+		const { token, act, change, state } = await repeating({ dueAt: old });
+		const stale = act({ consumed: 1, start: old });
+		expect(
+			await push(
+				token,
+				act({ consumed: 0, start: old }),
+				change({ dueAt }),
+				act({ consumed: 0, start: dueAt }),
+			),
+		).toEqual([{}, {}, {}]);
+		const before = await state();
+		expect(before).toMatchObject({ consumed: 1 });
+		expect(await push(token, stale)).toEqual([{}]);
+		expect(await state()).toEqual(before);
 	});
 
 	test.each([

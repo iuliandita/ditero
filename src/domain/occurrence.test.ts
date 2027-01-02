@@ -61,22 +61,22 @@ it.each([
 		false,
 	],
 	[
-		"a first one under a wrong clock",
+		"a first one without a due date, whenever the rule was set",
 		task(0, null, fast),
 		task(0, null, now),
 		true,
 	],
 	[
-		"a later one under a fast clock",
-		task(1, fast, fast),
+		"the same count after a start before 2026",
 		task(1, now, now),
-		true,
+		task(1, Date.UTC(2025, 11, 31), Date.UTC(2025, 11, 31)),
+		false,
 	],
 	[
-		"a later one under a clock from 1970",
-		task(1, 0, 0),
+		"the same count after a start in the future",
 		task(1, now, now),
-		true,
+		task(1, fast, fast),
+		false,
 	],
 	["one that stopped repeating", task(1, now, now), once, false],
 	["one that began to repeat", once, task(0, now, now), false],
@@ -87,5 +87,5 @@ it.each([
 		true,
 	],
 ])("matches %s as it should", (_, seen, stored, expected) => {
-	expect(isCurrentOccurrence(stored, occurrenceOf(seen), now)).toBe(expected);
+	expect(isCurrentOccurrence(stored, occurrenceOf(seen))).toBe(expected);
 });
