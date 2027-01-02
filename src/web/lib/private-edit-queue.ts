@@ -86,6 +86,8 @@ export type PrivateEditFailure = {
 export type PrivateQueueSnapshot = {
 	// Accepted, but not in Zero yet, so Zero and the sync status do not count them.
 	pending: number;
+	// Those not handed to Zero yet. Zero tracks the others.
+	unsent: number;
 	failed: PrivateEditFailure | null;
 	frozen: boolean;
 };
@@ -210,12 +212,18 @@ export function createPrivateQueue({
 	let running: Promise<void> | undefined;
 	let snapshot: PrivateQueueSnapshot = {
 		pending: 0,
+		unsent: 0,
 		failed: null,
 		frozen: false,
 	};
 
 	function publish() {
-		snapshot = { pending: entries.length, failed, frozen: holds.size > 0 };
+		snapshot = {
+			pending: entries.length,
+			unsent: entries.length - (entries[0]?.sent ? 1 : 0),
+			failed,
+			frozen: holds.size > 0,
+		};
 		// A broken view must not stop the queue. Its error may quote the text.
 		const report = () => console.error("Private edit listener failed");
 		for (const listener of [...listeners]) {
@@ -289,6 +297,7 @@ export function createPrivateQueue({
 		let result: unknown;
 		try {
 			mutation = mutate(request(entry.wire));
+			publish();
 			result = await mutation.client;
 		} catch {
 			// Zero's own record decides.

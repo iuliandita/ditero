@@ -185,6 +185,65 @@ describe("export saved boundary", () => {
 		expect(await aborted).toBe(false);
 	});
 
+	it("waits for edits that have not reached Zero, and refuses over a failed one", async () => {
+		let queue: { pending: number; failed: unknown } = {
+			pending: 1,
+			failed: null,
+		};
+		let changed = () => {};
+		const unsubscribe = vi.fn();
+		const tracker = createExportBoundary({
+			userID: "user",
+			clientID: "client",
+			storage: new Journal(),
+			isConnected: () => true,
+			queued: {
+				getSnapshot: () => queue,
+				subscribe(listener) {
+					changed = listener;
+					return unsubscribe;
+				},
+			},
+		});
+		const settled = vi.fn();
+		const waiting = wait(tracker);
+		void waiting.then(settled);
+		await flush();
+		expect(settled).not.toHaveBeenCalled();
+		queue = { pending: 0, failed: null };
+		changed();
+		expect(await waiting).toBe(true);
+
+		queue = { pending: 1, failed: null };
+		const blocked = wait(tracker);
+		queue = { pending: 1, failed: { reason: "refused" } };
+		changed();
+		expect(await blocked).toBe(false);
+		tracker.dispose();
+		expect(unsubscribe).toHaveBeenCalledOnce();
+	});
+
+	it("keeps its count when a listener throws before the edit is sent", async () => {
+		const log = vi.spyOn(console, "error").mockImplementation(() => {});
+		const storage = new Journal();
+		const tracker = boundary(storage);
+		const unsubscribe = tracker.subscribe(() => {
+			throw new Error("broken view");
+		});
+		const run = vi.fn(() => ({
+			client: Promise.resolve(success),
+			server: Promise.resolve(success),
+		}));
+		tracker.wrapMutation(run);
+		expect(run).toHaveBeenCalledOnce();
+		await flush();
+		unsubscribe();
+		expect(tracker.getSnapshot().pending).toBe(0);
+		expect(storage.length).toBe(0);
+		expect(await wait(tracker)).toBe(true);
+		log.mockRestore();
+	});
+
 	it("blocks offline and retired clients and retains dirty markers after dispose", async () => {
 		let connected = true;
 		const storage = new Journal();

@@ -37,6 +37,12 @@ function browserStorage(): Storage | undefined {
 	}
 }
 
+// Edits that wait outside Zero, so no mutation tells of them yet.
+type QueuedEdits = {
+	getSnapshot: () => { pending: number; failed: unknown };
+	subscribe: (listener: () => void) => () => void;
+};
+
 // This journal records uncertainty only. It never inspects or clears Zero's queue.
 export function createExportBoundary({
 	userID,
@@ -44,6 +50,7 @@ export function createExportBoundary({
 	clientID,
 	storage = browserStorage(),
 	isConnected,
+	queued,
 	generation = randomId(),
 }: {
 	userID: string;
@@ -52,6 +59,7 @@ export function createExportBoundary({
 	clientID: string;
 	storage?: Storage;
 	isConnected: () => boolean;
+	queued?: QueuedEdits;
 	generation?: string;
 }) {
 	const prefix = `ditero:export:v1:${encodeURIComponent(storageScope)}:`;
@@ -77,7 +85,14 @@ export function createExportBoundary({
 			)
 		) {
 			snapshot = next;
-			for (const listener of listeners) listener();
+			// A listener that throws must not stop the mutation being counted.
+			for (const listener of [...listeners]) {
+				try {
+					listener();
+				} catch {
+					console.error("Export status listener failed");
+				}
+			}
 			for (const wake of waits) wake();
 		}
 	}
@@ -124,9 +139,14 @@ export function createExportBoundary({
 	}
 	refreshJournal();
 
+	const stopQueued = queued?.subscribe(() => {
+		for (const wake of waits) wake();
+	});
+
 	function blocked() {
 		return (
 			retired ||
+			Boolean(queued?.getSnapshot().failed) ||
 			!isConnected() ||
 			snapshot.uncertain ||
 			snapshot.refused ||
@@ -220,7 +240,8 @@ export function createExportBoundary({
 					refreshJournal();
 					if (signal.aborted || blocked() || Date.now() >= deadline)
 						finish(false);
-					else if (snapshot.pending === 0) finish(true);
+					else if (snapshot.pending === 0 && !queued?.getSnapshot().pending)
+						finish(true);
 				};
 				timer = setTimeout(
 					() => finish(false),
@@ -234,6 +255,7 @@ export function createExportBoundary({
 		},
 		dispose() {
 			retired = true;
+			stopQueued?.();
 			listeners.clear();
 			for (const wake of waits) wake();
 			waits.clear();

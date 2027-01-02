@@ -1,4 +1,9 @@
-import { authoredText, isKeptMutator } from "../../domain/refused-edit.ts";
+import { isPrivateTextMutator } from "../../domain/private-mutation-input.ts";
+import {
+	authoredText,
+	isKeptMutator,
+	privateRefusal,
+} from "../../domain/refused-edit.ts";
 import { mutationResultFailure } from "./run-mutation.ts";
 
 // Zero refuses every mutation on the client once it has spent this long trying
@@ -135,6 +140,7 @@ export function createSyncTracker() {
 	let inFlight = 0;
 	let awaitingReconnect = 0;
 	let queued = 0;
+	let unsent = 0;
 	let rejected = false;
 	let sessionExpired = false;
 	let authRejected = false;
@@ -152,7 +158,7 @@ export function createSyncTracker() {
 
 	function publish() {
 		const next = {
-			pending: inFlight + awaitingReconnect + queued,
+			pending: inFlight + awaitingReconnect + queued + unsent,
 			rejected: rejected || textRejected,
 			sessionExpired,
 			authRejected,
@@ -172,7 +178,11 @@ export function createSyncTracker() {
 		for (const listener of listeners) listener();
 	}
 
-	async function settle(mutation: TrackedMutation, hasText: boolean) {
+	async function settle(
+		mutation: TrackedMutation,
+		hasText: boolean,
+		isPrivate: boolean,
+	) {
 		if (mutationResultFailure(await mutation.client) !== null) {
 			inFlight--;
 			publish();
@@ -182,7 +192,8 @@ export function createSyncTracker() {
 		inFlight--;
 		if (failure?.kind === "zero") awaitingReconnect++;
 		else if (failure?.kind === "app") {
-			if (hasText) textRejected = true;
+			// The list leaves private edits out, so it cannot take over the notice.
+			if (hasText && !isPrivate) textRejected = true;
 			else rejected = true;
 		}
 		publish();
@@ -190,10 +201,10 @@ export function createSyncTracker() {
 	}
 
 	return {
-		track(mutation: TrackedMutation, hasText = false) {
+		track(mutation: TrackedMutation, hasText = false, isPrivate = false) {
 			inFlight++;
 			publish();
-			void settle(mutation, hasText);
+			void settle(mutation, hasText, isPrivate);
 		},
 		onTextRefused(listener: () => void) {
 			onTextRefused = listener;
@@ -211,6 +222,11 @@ export function createSyncTracker() {
 			queued = Math.max(0, total - inFlight - awaitingReconnect);
 			publish();
 			return queued;
+		},
+		// Private edits Zero does not have yet.
+		setUnsent(count: number) {
+			unsent = count;
+			publish();
 		},
 		dismissRejection() {
 			rejected = false;
@@ -246,17 +262,19 @@ export function createSyncTracker() {
 
 export type SyncTracker = ReturnType<typeof createSyncTracker>;
 
-function carriesText(request: unknown): boolean {
+function textOf(request: unknown): { hasText: boolean; isPrivate: boolean } {
 	const { mutator, args } = (request ?? {}) as {
 		mutator?: { mutatorName?: unknown };
 		args?: unknown;
 	};
 	const name = mutator?.mutatorName;
-	return (
-		typeof name === "string" &&
-		isKeptMutator(name) &&
-		authoredText(name, args).length > 0
-	);
+	if (typeof name !== "string") return { hasText: false, isPrivate: false };
+	if (isPrivateTextMutator(name))
+		return { hasText: privateRefusal(name, args) !== null, isPrivate: true };
+	return {
+		hasText: isKeptMutator(name) && authoredText(name, args).length > 0,
+		isPrivate: false,
+	};
 }
 
 // Every write in the app goes through `zero.mutate(request)`, so wrapping it
@@ -269,7 +287,8 @@ export function trackMutations<Z extends { mutate: unknown }>(
 	const mutate = zero.mutate as (...args: unknown[]) => TrackedMutation;
 	const tracked = (...args: unknown[]) => {
 		const result = mutate(...args);
-		tracker.track(result, carriesText(args[0]));
+		const { hasText, isPrivate } = textOf(args[0]);
+		tracker.track(result, hasText, isPrivate);
 		return result;
 	};
 	Object.assign(tracked, mutate);
