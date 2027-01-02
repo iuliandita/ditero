@@ -92,7 +92,7 @@ const SERIAL_SPECS =
 	/(?:^|[/\\])(?:ack-live|auth-hardening|channels|dashboards|domain|e2e-invite-fragment|navigation|notifications|sharing|spine)\.spec\.ts$/;
 // Private workspaces are closed in every build. These specs open them in their
 // own API process, so they run alone: every other spec needs the closed server.
-const PRIVATE_SPEC = /private-(?:workspace|offline)\.spec\.ts$/;
+const PRIVATE_SPEC = /private-(?:exit|offline|workspace)\.spec\.ts$/;
 const privateRun = process.env.E2E_PRIVATE_WORKSPACES === "1";
 const CROSS_ENGINE_SPEC = /crypto-vectors\.spec\.ts$/;
 

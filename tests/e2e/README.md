@@ -50,14 +50,15 @@ runner on the critical path. They preserve all 79 serial cases without splitting
 file ordering or running serial suites concurrently.
 
 Private workspaces are closed in every build, and every other spec expects that.
-`private-workspace.spec.ts` and `private-offline.spec.ts` therefore need a run of
-their own. The preload script `open-private-workspaces.ts` opens them in that run's
+`private-workspace.spec.ts`, `private-offline.spec.ts` and `private-exit.spec.ts`
+therefore need a run of their own. The preload script `open-private-workspaces.ts` opens them in that run's
 API process only, and CI adds this run to shard 3:
 
 ```sh
 E2E_PRIVATE_WORKSPACES=1 \
   bun run test:e2e tests/e2e/private-workspace.spec.ts \
-  tests/e2e/private-offline.spec.ts --project=chromium
+  tests/e2e/private-offline.spec.ts tests/e2e/private-exit.spec.ts \
+  --project=chromium
 ```
 
 Starting offline and the checks of the service worker's cache need a built app.

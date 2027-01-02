@@ -7,8 +7,8 @@ import {
 	waitWorkspaceReady,
 } from "./helpers.ts";
 
-// Private workspaces are closed, so the queue is reached through the test build's
-// hook, or through the dev server's module. The dev server also runs effects
+// Nothing in the app queues a private edit yet, so the queue is reached through the
+// test build's hook, or through the dev server's module. The dev server also runs effects
 // twice, as Strict Mode does. The account owns no private workspace: its edits
 // are refused for real.
 type Lifecycle = typeof import("../../src/web/lib/zero-lifecycle.ts");

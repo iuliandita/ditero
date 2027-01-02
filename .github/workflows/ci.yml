@@ -197,7 +197,8 @@ jobs:
           PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/reports/private.json
         run: >-
           bun run test:e2e tests/e2e/private-workspace.spec.ts
-          tests/e2e/private-offline.spec.ts --project=chromium --workers=1
+          tests/e2e/private-offline.spec.ts
+          tests/e2e/private-exit.spec.ts --project=chromium --workers=1
           --fail-on-flaky-tests --reporter=list,json
           --output=test-results/private
       - name: Upload browser reports and failure evidence
