@@ -5,6 +5,7 @@ import { ConnectionRequired } from "./components/ConnectionRequired.tsx";
 import { OfflineUnlock } from "./components/e2e/OfflineUnlock.tsx";
 import { UnlockDialog } from "./components/e2e/UnlockDialog.tsx";
 import { BootSkeleton } from "./components/shell/AppSkeleton.tsx";
+import { HeldEditsNotice } from "./components/shell/HeldEditsNotice.tsx";
 import { ConfirmProvider } from "./components/ui/confirm.tsx";
 import { SnackbarProvider, useSnackbar } from "./components/ui/snackbar.tsx";
 import { useUserPref } from "./hooks/useUserPref.ts";
@@ -40,6 +41,7 @@ export function App({ children }: { children?: ReactNode }) {
 		<ConfirmProvider>
 			<SnackbarProvider>
 				<CarriedNotice />
+				<HeldEditsNotice />
 				{window.location.pathname.replace(/\/+$/, "") === "/reset-password" ? (
 					<DisplayPreferencesProvider userId={null}>
 						<ResetPassword />

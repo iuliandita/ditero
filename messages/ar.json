@@ -1771,6 +1771,50 @@
 			}
 		}
 	],
+	"private_edits_title": "تعديلات لم تُحفظ بعد",
+	"private_edits_refused": "يتعذّر على Ditero حفظ تعديل في مساحة عمل خاصة، والتعديلات التي تليه في الانتظار. تجاهله للمتابعة.",
+	"private_edits_waiting": "لم تُحفظ بعد بعض التعديلات في مساحة عمل خاصة. أبقِ هذه الصفحة مفتوحة وحاول مجددًا.",
+	"private_edits_locked": "افتح قفل مساحة العمل لرؤية ما كتبته.",
+	"private_edits_count": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "التعديلات غير المحفوظة: {countNum}"
+			}
+		}
+	],
+	"private_edits_discard": "تجاهل هذا التعديل",
+	"private_edits_discard_all": "تجاهل الكل",
+	"private_edits_discard_confirm": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "التعديلات التي سيجري تجاهلها: {countNum}. لا يمكنك استعادتها."
+			}
+		}
+	],
+	"private_edits_discard_confirm_action": "تجاهل",
+	"private_edits_leave_blocked": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "التعديلات غير المحفوظة في مساحات العمل الخاصة: {countNum}. احفظها أو تجاهلها، ثم حاول مجددًا."
+			}
+		}
+	],
+	"sync_store_stuck": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "التخزين في هذا المتصفح لا يستجيب. التعديلات غير المحفوظة: {countNum}. انتظر قليلًا وحاول مجددًا، أو تجاهلها وأعد تحميل الصفحة."
+			}
+		}
+	],
+	"sync_store_stuck_discard": "تجاهل وإعادة التحميل",
 	"sync_earlier_recovery_open": "عرض التعديلات غير المُزامَنة",
 	"sync_earlier_recovery_intro": "قارِن هذه التعديلات بما هو موجود على الخادم. انسخ النص الذي تريد إدخاله من جديد.",
 	"sync_earlier_recovery_refresh": "تحديث",

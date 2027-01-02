@@ -4,6 +4,7 @@ import {
 	useCallback,
 	useContext,
 	useEffect,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -16,6 +17,8 @@ import {
 	connectionRetry,
 	isConnectionFailure,
 } from "../connection-required.ts";
+import type { UnlockedKeys } from "../private-edit-queue.ts";
+import { provideUnlockedKeys } from "../unlocked-keys.ts";
 import { recoverCiphertextStages } from "./ciphertext-staging.ts";
 import { createDeriver } from "./derive.ts";
 import { deviceId } from "./device-id.ts";
@@ -94,6 +97,8 @@ export type KeyringContextValue = {
 		workspaceId: string,
 		keyVersion?: number,
 	) => Promise<WorkspaceKeyMaterial | null>;
+	/** The same key without waiting, or undefined unless it is open right now. */
+	activeKey: UnlockedKeys["activeKey"];
 	/** Fast-invite handoff after its fragment has passed the commitment check. */
 	cacheWorkspaceKey: (
 		workspaceId: string,
@@ -910,6 +915,28 @@ export function KeyringProvider({
 		workspaceRead,
 	]);
 
+	const activeKey = useCallback<UnlockedKeys["activeKey"]>(
+		(workspaceId) => {
+			if (retired.current) return undefined;
+			const row = workspaceKeys.current.find(
+				(key) => key.active && key.workspaceId === workspaceId,
+			);
+			const wdk = row && keyring.wdkFor(workspaceId, row.keyVersion);
+			return wdk && { keyVersion: row.keyVersion, wdk };
+		},
+		[keyring],
+	);
+
+	// The count changes with the keys themselves, which are not state.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: New keys must be announced again.
+	useLayoutEffect(
+		() =>
+			state === "ready"
+				? provideUnlockedKeys({ userId, activeKey })
+				: undefined,
+		[activeKey, offlineKeyCount, state, userId],
+	);
+
 	const value = useMemo<KeyringContextValue>(
 		() => ({
 			runtime,
@@ -1127,6 +1154,7 @@ export function KeyringProvider({
 						}
 					: null;
 			},
+			activeKey,
 			cacheWorkspaceKey(workspaceId, keyVersion, wdk) {
 				keyring.putWdk(workspaceId, keyVersion, wdk);
 			},
@@ -1135,6 +1163,7 @@ export function KeyringProvider({
 			userId,
 		}),
 		[
+			activeKey,
 			available,
 			fetcher,
 			hasSavedCopy,

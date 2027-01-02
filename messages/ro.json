@@ -1684,6 +1684,50 @@
 			}
 		}
 	],
+	"private_edits_title": "Modificări încă nesalvate",
+	"private_edits_refused": "Ditero nu poate salva o modificare dintr-un spațiu de lucru privat, iar modificările de după ea așteaptă. Renunță la ea ca să continui.",
+	"private_edits_waiting": "Unele modificări dintr-un spațiu de lucru privat nu sunt încă salvate. Ține pagina deschisă și încearcă din nou.",
+	"private_edits_locked": "Deblochează spațiul de lucru ca să vezi ce ai scris.",
+	"private_edits_count": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Modificări nesalvate: {countNum}"
+			}
+		}
+	],
+	"private_edits_discard": "Renunță la această modificare",
+	"private_edits_discard_all": "Renunță la toate",
+	"private_edits_discard_confirm": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Modificări la care renunți: {countNum}. Nu le mai poți recupera."
+			}
+		}
+	],
+	"private_edits_discard_confirm_action": "Renunță",
+	"private_edits_leave_blocked": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Modificări nesalvate în spații de lucru private: {countNum}. Salvează-le sau renunță la ele, apoi încearcă din nou."
+			}
+		}
+	],
+	"sync_store_stuck": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Stocarea din acest browser nu răspunde. Modificări nesalvate: {countNum}. Așteaptă puțin și încearcă din nou sau renunță la ele și reîncarcă pagina."
+			}
+		}
+	],
+	"sync_store_stuck_discard": "Renunță și reîncarcă",
 	"sync_earlier_recovery_open": "Vezi modificările nesincronizate",
 	"sync_earlier_recovery_intro": "Compară aceste modificări cu datele de pe server. Copiază textul pe care vrei să îl introduci din nou.",
 	"sync_earlier_recovery_refresh": "Reîmprospătează",

@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { SEALED_TEXT_PREFIX } from "../../domain/e2e/text.ts";
+import { encodeBytes } from "../../domain/e2e/wire.ts";
+import { newPrivateId } from "../../domain/private-workspace.ts";
 import {
 	createSyncTracker,
 	deriveSyncPhase,
@@ -11,6 +14,7 @@ import {
 } from "./sync-status.ts";
 
 const ok = { type: "success" };
+const SEALED = `${SEALED_TEXT_PREFIX}1.${encodeBytes(new Uint8Array(92))}`;
 const appError = { type: "error", error: { type: "app", message: "denied" } };
 const zeroError = {
 	type: "error",
@@ -281,6 +285,48 @@ describe("createSyncTracker", () => {
 		expect(onTextRefused).toHaveBeenCalledOnce();
 		tracker.textRefusalListed();
 		expect(tracker.getSnapshot().rejected).toBe(true);
+	});
+
+	it("counts private edits that Zero does not have yet", () => {
+		const tracker = createSyncTracker();
+		tracker.setUnsent(2);
+		expect(tracker.getSnapshot().pending).toBe(2);
+		tracker.setUnsent(0);
+		expect(tracker.getSnapshot().pending).toBe(0);
+	});
+
+	it("loads the list after a private refusal, and keeps the notice the list cannot replace", async () => {
+		const tracker = createSyncTracker();
+		const onTextRefused = vi.fn();
+		tracker.onTextRefused(onTextRefused);
+		const zero = {
+			mutate: (_request: unknown) => ({
+				client: Promise.resolve(ok),
+				server: Promise.resolve(appError),
+			}),
+		};
+		trackMutations(zero, tracker);
+		const edit = (args: object) =>
+			zero.mutate({
+				mutator: { mutatorName: "privateTask.update" },
+				args: {
+					workspaceId: newPrivateId(),
+					id: newPrivateId(),
+					keyVersion: 1,
+					actedAt: Date.now(),
+					...args,
+				},
+			});
+		edit({ priority: 1 });
+		await flush();
+		expect(onTextRefused).not.toHaveBeenCalled();
+		edit({ notes: SEALED });
+		await flush();
+		expect(onTextRefused).toHaveBeenCalledOnce();
+		tracker.textRefusalListed();
+		expect(tracker.getSnapshot().rejected).toBe(true);
+		tracker.dismissRejection();
+		expect(tracker.getSnapshot().rejected).toBe(false);
 	});
 
 	it("keeps a write dropped with the connection pending until reconnect", async () => {

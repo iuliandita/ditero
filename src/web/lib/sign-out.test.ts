@@ -2,7 +2,11 @@ import "fake-indexeddb/auto";
 import { randomUUID } from "node:crypto";
 import { createSchema, string, table, Zero } from "@rocicorp/zero";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { IDBStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/kv/idb-store.js";
+import { MemStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/kv/mem-store.js";
+import { IDBDatabasesStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/persist/idb-databases-store.js";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
+import { newPrivateId } from "../../domain/private-workspace.ts";
 import {
 	loadWrappedPrivateKey,
 	storeWrappedPrivateKey,
@@ -17,6 +21,13 @@ import {
 	eraseDatabase,
 	mayHoldUnsyncedEdits,
 } from "./earlier-edits.ts";
+import { createPrivateQueue } from "./private-edit-queue.ts";
+import {
+	edits,
+	gatedSeal,
+	settle,
+	unlocked,
+} from "./private-queue.test-util.ts";
 import { answerReplicaRemoval, withPeersClosed } from "./replica-peers.ts";
 import {
 	clearBrowserEncryptionAccount,
@@ -26,9 +37,11 @@ import {
 } from "./sign-out.ts";
 import {
 	createAfterZeroRetirement,
+	discardZeroClients,
 	duringReplicaRemoval,
 	liveClientIDs,
 	onlyPageWithReplica,
+	openPrivateQueues,
 	registerZeroClient,
 	replicaLockName,
 	retireZeroClients,
@@ -146,12 +159,16 @@ async function openClient(
 		...options
 	}: { storageKey?: string; schema?: unknown; detached?: boolean } = {},
 ) {
+	let storageFailed = false;
 	// @ts-expect-error This fixture schema differs from the app's DefaultTypes.
 	const zero = new Zero<typeof schema>({
 		userID,
 		cacheURL: null,
 		schema,
 		logLevel: "error",
+		onStorageFailure: () => {
+			storageFailed = true;
+		},
 		...options,
 	});
 	let rep: ReplicacheImpl | undefined;
@@ -171,12 +188,19 @@ async function openClient(
 			() => {},
 			() => false,
 			{
-				storageFailed: () => false,
+				storageFailed: () => storageFailed,
 				pendingMutations: () => zero.pendingMutations(),
 			},
 		);
 	return {
 		close: () => zero.close(),
+		abandon: () => zero.abandon(),
+		pending: () => zero.pendingMutations(),
+		persist: () => zero.persistNow(),
+		rows: async () =>
+			(await rep?.query((tx) => tx.scan({ prefix: "e/" }).keys().toArray())) as
+				| string[]
+				| undefined,
 		name: zero.idbName,
 		edit: (id: string) =>
 			options.schema
@@ -240,6 +264,91 @@ it("removes the account's synced data once every edit is confirmed", async () =>
 	expect(await holdsData(client.name)).toBe(false);
 });
 
+// The browser opens none of the accounts' databases, so Zero uses memory.
+function refuseReplicas() {
+	const open = indexedDB.open.bind(indexedDB);
+	return vi.spyOn(indexedDB, "open").mockImplementation((name, version) => {
+		if (!name.startsWith("rep:")) return open(name, version);
+		const request = {
+			error: new DOMException("refused", "UnknownError"),
+		} as IDBOpenDBRequest;
+		setTimeout(() => request.onerror?.(new Event("error")));
+		return request;
+	});
+}
+
+async function namesInMemory(): Promise<string[]> {
+	const registry = new IDBDatabasesStore((name: string) => new MemStore(name));
+	return Object.keys(await registry.getDatabases());
+}
+
+it.each([
+	"first",
+	"replacement",
+])("leaves none of an account's %s data in memory once its changes are deleted", async (kind) => {
+	const [userID, otherID] = [randomUUID(), randomUUID()];
+	if (kind === "replacement") {
+		const damaged = await openClient(userID, { detached: true });
+		await damaged.close();
+		const registry = new IDBDatabasesStore(
+			(name: string) => new IDBStore(name),
+		);
+		// @ts-expect-error The patched method is not in Zero's types.
+		await registry.markCorrupt(damaged.name);
+		await registry.close();
+	}
+	const refused = refuseReplicas();
+	try {
+		const fill = async (owner: string) => {
+			const client = await openClient(owner);
+			await client.edit("synced");
+			await client.ack(1);
+			await client.edit("unsent");
+			await client.persist();
+			return client;
+		};
+		await fill(userID);
+		const other = await fill(otherID);
+		await signOutAndRemoveReplicas(signOut, userID, true);
+
+		const again = await openClient(userID);
+		expect(await again.pending()).toBe(0);
+		expect(await again.rows()).toEqual([]);
+		await again.close();
+		expect(await other.pending()).toBe(1);
+		const beside = await openClient(otherID, { detached: true });
+		expect(await beside.rows()).toContain("e/item/unsent");
+		beside.abandon();
+		await discardZeroClients(userID);
+		await discardZeroClients(otherID);
+	} finally {
+		refused.mockRestore();
+	}
+});
+
+it("clears synced data from memory on an ordinary sign-out, but never an unsent edit", async () => {
+	const userID = randomUUID();
+	const refused = refuseReplicas();
+	try {
+		const client = await openClient(userID);
+		await client.edit("a");
+		await client.persist();
+		await expect(signOutAndRemoveReplicas(signOut, userID)).rejects.toThrow();
+		expect(await client.pending()).toBe(1);
+		expect(await namesInMemory()).toContain(client.name);
+
+		await client.ack(1);
+		await client.persist();
+		await signOutAndRemoveReplicas(signOut, userID);
+		expect(await namesInMemory()).not.toContain(client.name);
+		const again = await openClient(userID);
+		expect(await again.rows()).toEqual([]);
+		await discardZeroClients(userID);
+	} finally {
+		refused.mockRestore();
+	}
+});
+
 it("keeps unconfirmed edits by default and deletes them only on request", async () => {
 	const userID = randomUUID();
 	const kept = await openClient(userID);
@@ -257,6 +366,186 @@ it("keeps unconfirmed edits by default and deletes them only on request", async 
 		dataKept: false,
 	});
 	expect(await holdsData(kept.name)).toBe(false);
+});
+
+it("signs out over a private edit that cannot be saved only when told to delete it", async () => {
+	const userID = randomUUID();
+	const gate = gatedSeal();
+	const { keys } = unlocked(userID);
+	registerZeroClient(
+		userID,
+		{ userID, mutate: vi.fn(), close: async () => {} },
+		() => {},
+		undefined,
+		undefined,
+		(mutate) =>
+			createPrivateQueue({
+				userId: userID,
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			}),
+	);
+	const [queue] = openPrivateQueues(userID);
+	gate.hold("Broken").fail();
+	queue?.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
+	const leave = vi.fn(async () => {});
+	await expect(signOutAndRemoveReplicas(leave, userID)).rejects.toThrow();
+	expect(leave).not.toHaveBeenCalled();
+	expect(queue?.getSnapshot().pending).toBe(1);
+
+	await signOutAndRemoveReplicas(leave, userID, true);
+	expect(leave).toHaveBeenCalledOnce();
+	expect(openPrivateQueues(userID)).toEqual([]);
+});
+
+const never = new Promise<never>(() => {});
+
+// Clients that retirement refuses: one whose store never opened, and one whose
+// store failed while the server had not confirmed an edit.
+const refusing = {
+	"never opened": {
+		storeState: "opening" as const,
+		pendingMutations: () => never,
+		close: () => never,
+		client: never,
+	},
+	"cannot save": {
+		storeState: "open" as const,
+		pendingMutations: async () => 1,
+		close: async () => {
+			throw Object.assign(new Error("unsaved"), { pendingMutations: 1 });
+		},
+		client: Promise.resolve({ type: "success" }),
+	},
+};
+
+function registerRefusing(userID: string, kind: keyof typeof refusing) {
+	const { storeState, pendingMutations, close, client } = refusing[kind];
+	const zero = {
+		userID,
+		storeState,
+		close: vi.fn(close),
+		abandon: vi.fn(),
+		mutate: vi.fn((_request?: unknown) => ({ client, server: never })),
+	};
+	const sent = zero.mutate;
+	const gate = gatedSeal();
+	registerZeroClient(
+		userID,
+		zero,
+		() => {},
+		undefined,
+		{ storageFailed: () => false, pendingMutations },
+		(mutate) =>
+			createPrivateQueue({
+				userId: userID,
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			}),
+	);
+	zero.mutate();
+	return { zero, sent, gate };
+}
+
+it.each(
+	Object.keys(refusing) as (keyof typeof refusing)[],
+)("deletes the changes of a client that %s and signs out, for this account only", async (kind) => {
+	const [userID, otherID] = [randomUUID(), randomUUID()];
+	const { zero } = registerRefusing(userID, kind);
+	const other = registerRefusing(otherID, kind);
+	const held = vi.fn();
+	const leave = vi.fn(async () => {
+		held(zero.abandon.mock.calls.length, (await locksHeld(userID)).length);
+	});
+	expect(await signOutAndRemoveReplicas(leave, userID, true)).toEqual({
+		dataKept: false,
+	});
+	// Nothing was dropped before the server had ended the session.
+	expect(held).toHaveBeenCalledExactlyOnceWith(0, 1);
+	expect(zero.abandon).toHaveBeenCalledOnce();
+	expect(openPrivateQueues(userID)).toEqual([]);
+	expect(await locksHeld(userID)).toEqual([]);
+
+	expect(other.zero.abandon).not.toHaveBeenCalled();
+	expect(other.zero.close).not.toHaveBeenCalled();
+	expect(openPrivateQueues(otherID)).toHaveLength(1);
+	await discardZeroClients(otherID);
+});
+
+it.each(
+	Object.keys(refusing) as (keyof typeof refusing)[],
+)("keeps every change of a client that %s when signing out fails", async (kind) => {
+	const userID = randomUUID();
+	const { zero, sent, gate } = registerRefusing(userID, kind);
+	const [queue] = openPrivateQueues(userID);
+	gate.hold("Kept");
+	queue?.enqueue(edits.list(newPrivateId(), "Kept"), unlocked(userID).keys);
+	const offline = async () => {
+		throw new Error("offline");
+	};
+	await expect(signOutAndRemoveReplicas(offline, userID, true)).rejects.toThrow(
+		"offline",
+	);
+	expect(zero.abandon).not.toHaveBeenCalled();
+	expect(queue?.getSnapshot()).toMatchObject({ pending: 1, frozen: false });
+	// The user goes on working.
+	sent.mockClear();
+	zero.mutate();
+	expect(sent).toHaveBeenCalledOnce();
+	await discardZeroClients(userID);
+});
+
+it.each([
+	["holds back", "succeeds"],
+	["sends", "fails"],
+] as const)("%s a private edit that is sealed while a sign-out runs that %s", async (_, outcome) => {
+	const userID = randomUUID();
+	const client = Promise.resolve({ type: "success" });
+	const mutate = vi.fn((_request: unknown) => ({ client, server: never }));
+	const gate = gatedSeal();
+	registerZeroClient(
+		userID,
+		{ userID, mutate, close: async () => {} },
+		() => {},
+		undefined,
+		undefined,
+		(mutate) =>
+			createPrivateQueue({
+				userId: userID,
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			}),
+	);
+	const sent = mutate;
+	const [queue] = openPrivateQueues(userID);
+	const held = gate.hold("Slow");
+	const { keys } = unlocked(userID);
+	queue?.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+	queue?.enqueue(edits.list(newPrivateId(), "Next"), keys);
+	const leaving = signOutAndRemoveReplicas(
+		async () => {
+			held.release();
+			await settle();
+			expect(sent).not.toHaveBeenCalled();
+			if (outcome === "fails") throw new Error("offline");
+		},
+		userID,
+		true,
+	);
+	if (outcome === "fails") {
+		await expect(leaving).rejects.toThrow("offline");
+		await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(2));
+		await discardZeroClients(userID);
+	} else {
+		await leaving;
+		await settle();
+		expect(sent).not.toHaveBeenCalled();
+	}
+	expect(queue?.getSnapshot().pending).toBe(0);
 });
 
 it("waits for edits another client left behind while the server confirms them", async () => {

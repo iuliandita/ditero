@@ -86,6 +86,8 @@ export type PrivateEditFailure = {
 export type PrivateQueueSnapshot = {
 	// Accepted, but not in Zero yet, so Zero and the sync status do not count them.
 	pending: number;
+	// Those not handed to Zero yet. Zero tracks the others.
+	unsent: number;
 	failed: PrivateEditFailure | null;
 	frozen: boolean;
 };
@@ -205,17 +207,26 @@ export function createPrivateQueue({
 }) {
 	const entries: Entry[] = [];
 	const holds = new Set<symbol>();
+	// The holds that also keep accepted edits from Zero.
+	const stops = new Set<symbol>();
+	let wake = () => {};
 	const listeners = new Set<() => void>();
 	let failed: PrivateEditFailure | null = null;
 	let running: Promise<void> | undefined;
 	let snapshot: PrivateQueueSnapshot = {
 		pending: 0,
+		unsent: 0,
 		failed: null,
 		frozen: false,
 	};
 
 	function publish() {
-		snapshot = { pending: entries.length, failed, frozen: holds.size > 0 };
+		snapshot = {
+			pending: entries.length,
+			unsent: entries.length - (entries[0]?.sent ? 1 : 0),
+			failed,
+			frozen: holds.size > 0,
+		};
 		// A broken view must not stop the queue. Its error may quote the text.
 		const report = () => console.error("Private edit listener failed");
 		for (const listener of [...listeners]) {
@@ -273,7 +284,6 @@ export function createPrivateQueue({
 					// Before the edit is sent, only a discard settles this.
 					entry.promises.client.then(() => undefined),
 				]);
-				// Nothing may be awaited between this check and sending.
 				if (!wire || entries[0] !== entry) return undefined;
 				entry.wire = wire;
 				entry.key = undefined;
@@ -281,6 +291,16 @@ export function createPrivateQueue({
 				return "seal";
 			}
 		}
+		while (stops.size > 0 && entries[0] === entry)
+			await Promise.race([
+				new Promise<void>((resolve) => {
+					wake = resolve;
+				}),
+				// Before the edit is sent, only a discard settles this.
+				entry.promises.client,
+			]);
+		// Nothing may be awaited between this check and sending.
+		if (entries[0] !== entry) return undefined;
 		const request = mustGetMutator(mutators, entry.edit.name) as unknown as (
 			args: object,
 		) => unknown;
@@ -289,6 +309,7 @@ export function createPrivateQueue({
 		let result: unknown;
 		try {
 			mutation = mutate(request(entry.wire));
+			publish();
 			result = await mutation.client;
 		} catch {
 			// Zero's own record decides.
@@ -353,6 +374,20 @@ export function createPrivateQueue({
 		return true;
 	}
 
+	function drop(dropped: Entry[]): number {
+		if (dropped.length === 0) return 0;
+		failed = null;
+		const result = {
+			type: "error",
+			error: { type: "zero", message: "Private edit discarded" },
+		};
+		for (const entry of dropped)
+			entry.resolve({ client: result, server: result });
+		start();
+		publish();
+		return dropped.length;
+	}
+
 	return {
 		getSnapshot: () => snapshot,
 		subscribe(listener: () => void) {
@@ -391,13 +426,16 @@ export function createPrivateQueue({
 			publish();
 			return entry.promises;
 		},
-		// Refuses new edits until every hold is released. Accepted ones go on.
-		freeze(): { resume: () => void } {
+		// Refuses new edits until every hold is released. Accepted ones go on,
+		// unless `stopSending` keeps those that Zero does not have yet here.
+		freeze({ stopSending = false } = {}): { resume: () => void } {
 			const hold = Symbol();
 			holds.add(hold);
+			if (stopSending) stops.add(hold);
 			publish();
 			return {
 				resume() {
+					if (stops.delete(hold)) wake();
 					if (holds.delete(hold)) publish();
 				},
 			};
@@ -436,18 +474,13 @@ export function createPrivateQueue({
 		discard(scope: "first" | "all"): number {
 			const from = entries[0]?.sent ? 1 : 0;
 			const count = scope === "all" ? entries.length : 1 - from;
-			const dropped = entries.splice(from, count);
-			if (dropped.length === 0) return 0;
-			failed = null;
-			const result = {
-				type: "error",
-				error: { type: "zero", message: "Private edit discarded" },
-			};
-			for (const entry of dropped)
-				entry.resolve({ client: result, server: result });
-			start();
-			publish();
-			return dropped.length;
+			return drop(entries.splice(from, count));
+		},
+		// For a client that is gone for good: drops every edit, also one that it
+		// took but will never answer, and refuses new ones.
+		close(): void {
+			holds.add(Symbol());
+			drop(entries.splice(0));
 		},
 	};
 }

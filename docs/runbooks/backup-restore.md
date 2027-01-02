@@ -602,6 +602,11 @@ Updated clients write an edit to the browser's database right after it is made
 instead of when the browser is idle. The database format is the same: upgrade,
 backup and rollback need no extra step, and older clients keep reading it.
 
+If that database never opens, updated clients no longer wait for it forever when
+the user leaves. With nothing unsaved, leaving finishes by itself after about ten
+seconds. Otherwise they show how many edits are unsaved, and only the user can
+discard them. Edits in other databases and on the server are not affected.
+
 ## Private Workspace ID Reservation
 
 Take the usual coordinated backup and apply migration 0102 with the migration

@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
 	effects: [] as (() => void)[],
 	listAccounts: vi.fn(),
 	unlinkAccount: vi.fn(),
+	linkSocial: vi.fn(),
 }));
 vi.mock("react", async (original) => ({
 	...(await original<typeof import("react")>()),
@@ -40,12 +41,27 @@ vi.mock("../../lib/auth-client.ts", () => ({
 	authClient: {
 		listAccounts: state.listAccounts,
 		unlinkAccount: state.unlinkAccount,
+		linkSocial: state.linkSocial,
 	},
 }));
 vi.mock("../../lib/public-config.ts", () => ({
 	fetchPublicConfig: async () => ({ socialProviders: ["github"] }),
 }));
 
+import { newPrivateId } from "../../../domain/private-workspace.ts";
+import {
+	createPrivateQueue,
+	type PrivateQueue,
+} from "../../lib/private-edit-queue.ts";
+import {
+	edits,
+	gatedSeal,
+	unlocked,
+} from "../../lib/private-queue.test-util.ts";
+import {
+	registerZeroClient,
+	retireZeroClients,
+} from "../../lib/zero-lifecycle.ts";
 import { LinkedProvidersPanel } from "./LinkedProvidersPanel.tsx";
 
 function button(
@@ -142,4 +158,59 @@ test("the panel unlinks the listed local row through the real Better Auth endpoi
 		accountId: linked?.id,
 	});
 	expect(h.store.account.some((a) => a.providerId === "credential")).toBe(true);
+});
+
+test("linking goes to the provider only once private edits are saved", async () => {
+	vi.stubGlobal("window", {
+		location: { search: "", href: `${BASE}/settings` },
+		addEventListener: () => {},
+		removeEventListener: () => {},
+	});
+	state.listAccounts.mockResolvedValue({ data: [] });
+	state.linkSocial.mockResolvedValue({ data: {} });
+	const gate = gatedSeal();
+	let queue!: PrivateQueue;
+	registerZeroClient(
+		"a",
+		{
+			userID: "a",
+			mutate: () => ({
+				client: Promise.resolve({ type: "success" }),
+				server: Promise.resolve({ type: "success" }),
+			}),
+			close: async () => {},
+		},
+		() => {},
+		undefined,
+		undefined,
+		(mutate) => {
+			queue = createPrivateQueue({
+				userId: "a",
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			});
+			return queue;
+		},
+	);
+	const sealing = gate.hold("Title");
+	sealing.fail();
+	queue.enqueue(edits.list(newPrivateId(), "Title"), unlocked().keys);
+	render();
+	for (const effect of state.effects) effect();
+	await vi.waitFor(() => expect(button(render(), "Link GitHub")).toBeDefined());
+
+	button(render(), "Link GitHub")?.();
+	await vi.waitFor(() =>
+		expect(state.values).toContain(
+			"Unsaved changes in private workspaces: 1. Save or discard them, then try again.",
+		),
+	);
+	expect(state.linkSocial).not.toHaveBeenCalled();
+
+	sealing.clear();
+	button(render(), "Link GitHub")?.();
+	await vi.waitFor(() => expect(state.linkSocial).toHaveBeenCalledOnce());
+	expect(queue.getSnapshot().pending).toBe(0);
+	await retireZeroClients();
 });

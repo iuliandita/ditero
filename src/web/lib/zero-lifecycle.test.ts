@@ -738,6 +738,411 @@ describe("Zero retirement with private edits", () => {
 		});
 	});
 
+	describe("edits that cannot be saved", () => {
+		// A client whose local store never opens: nothing it was asked settles.
+		const stuckClient = () => {
+			const never = new Promise<never>(() => {});
+			return {
+				...client(),
+				mutate: vi.fn(() => ({ client: never, server: never })),
+				pendingMutations: vi.fn(() => never as Promise<number>),
+			};
+		};
+		const storageOf = (zero: { pendingMutations: () => Promise<number> }) => ({
+			storageFailed: () => false,
+			pendingMutations: zero.pendingMutations,
+		});
+		const late = async (ms: number) => {
+			await vi.advanceTimersByTimeAsync(ms);
+		};
+
+		it.each([
+			"private",
+			"ordinary",
+		] as const)("gives up on a store that never opens (%s), and drops the edits only when told", async (kind) => {
+			const zero = stuckClient();
+			const { queue, keys, onRetire } = register("a", zero, storageOf(zero));
+			const sent = zero.mutate;
+			if (kind === "private") {
+				queue.enqueue(edits.list(newPrivateId(), "First"), keys);
+				queue.enqueue(edits.list(newPrivateId(), "Second"), keys);
+			} else {
+				(zero.mutate as () => unknown)();
+				(zero.mutate as () => unknown)();
+			}
+			await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			let failure: unknown;
+			try {
+				const leaving = lifecycle.retireZeroClients().catch((error) => {
+					failure = error;
+				});
+				await late(10_999);
+				expect(failure).toBeUndefined();
+				await late(1);
+				await leaving;
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(failure).toMatchObject({ count: 2 });
+			expect(lifecycle.retirementErrorMessage(failure)).toContain("2");
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(onRetire).not.toHaveBeenCalled();
+			expect(lifecycle.heldEdits()).toMatchObject([{ userID: "a", stuck: 2 }]);
+			const [shown] = lifecycle.heldEdits();
+			expect(shown && lifecycle.discardStuckEdits(shown)).toBe(true);
+			expect(onRetire).toHaveBeenCalledOnce();
+			expect(lifecycle.heldEdits()).toEqual([]);
+			await lifecycle.retireZeroClients();
+		});
+
+		it("keeps waiting for a slow commit while the store answers", async () => {
+			const local = deferred<{ type: string }>();
+			const zero = client();
+			zero.mutate.mockReturnValueOnce({
+				client: local.promise,
+				server: new Promise<unknown>(() => {}),
+			});
+			register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: async () => 1,
+			});
+			zero.mutate();
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const leaving = lifecycle.retireZeroClients();
+			try {
+				await late(60_000);
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(lifecycle.heldEdits()).toEqual([]);
+			local.resolve({ type: "success" });
+			await leaving;
+			expect(zero.close).toHaveBeenCalledOnce();
+		});
+
+		// Runs `work` on a clock that only `late` moves.
+		async function onFakeClock<T>(work: () => Promise<T>): Promise<T> {
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+			try {
+				return await work();
+			} finally {
+				vi.useRealTimers();
+			}
+		}
+		const outcomeOf = (work: Promise<unknown>) => {
+			const outcome: { value?: unknown; error?: unknown } = {};
+			work.then(
+				(value) => Object.assign(outcome, { value: value ?? "done" }),
+				(error: unknown) => Object.assign(outcome, { error }),
+			);
+			return outcome;
+		};
+		const never = new Promise<never>(() => {});
+
+		it("calls edits unsynced when the store does not answer in time", async () => {
+			const zero = stuckClient();
+			register("a", zero, storageOf(zero));
+			await onFakeClock(async () => {
+				const unsynced = outcomeOf(lifecycle.hasUnsyncedEdits());
+				await late(1_999);
+				expect(unsynced).toEqual({});
+				await late(1_001);
+				expect(unsynced).toEqual({ value: true });
+			});
+		});
+
+		it("lets go of a client without edits whose store never opens", async () => {
+			const abandon = vi.fn();
+			const zero = {
+				...stuckClient(),
+				storeState: "opening" as const,
+				close: vi.fn(() => never),
+				abandon,
+			};
+			const { owner, onRetire } = register("a", zero, storageOf(zero));
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(owner.retire());
+				const next = outcomeOf(
+					lifecycle.createAfterZeroRetirement(
+						"a",
+						() => "next",
+						() => false,
+					),
+				);
+				await late(10_999);
+				expect(leaving).toEqual({});
+				expect(next).toEqual({});
+				await late(1);
+				expect(leaving).toEqual({ value: "done" });
+				expect(next).toEqual({ value: "next" });
+			});
+			expect(abandon).toHaveBeenCalledOnce();
+			expect(onRetire).toHaveBeenCalledOnce();
+			expect(lifecycle.heldEdits()).toEqual([]);
+		});
+
+		it("never lets go of a store that opened, however long it takes to close", async () => {
+			const closing = deferred<void>();
+			const zero = {
+				...client(),
+				storeState: "opening" as "opening" | "open",
+				close: vi.fn(() => closing.promise),
+				abandon: vi.fn(),
+			};
+			register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: () => never,
+			});
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(lifecycle.retireZeroClients());
+				await late(10_000);
+				zero.storeState = "open";
+				await late(60_000);
+				expect(leaving).toEqual({});
+				closing.resolve();
+				await late(0);
+				expect(leaving).toEqual({ value: "done" });
+			});
+			expect(zero.abandon).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			["failed", 1_000, { error: { count: 1 } }],
+			["open", 60_000, {}],
+		] as const)("tells a count that fails because the store %s", async (storeState, ms, expected) => {
+			const zero = { ...stuckClient(), storeState };
+			register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: async () => {
+					throw new Error("cannot count");
+				},
+			});
+			(zero.mutate as () => unknown)();
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(lifecycle.retireZeroClients());
+				await late(ms);
+				expect(leaving).toMatchObject(expected);
+				expect(Object.keys(leaving)).toEqual(Object.keys(expected));
+			});
+		});
+
+		it("notices a private edit that was sealed after the store failed", async () => {
+			const zero = { ...stuckClient(), storeState: "failed" as const };
+			const { queue, gate, keys } = register("a", zero, storageOf(zero));
+			const held = gate.hold("Slow");
+			queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(lifecycle.retireZeroClients());
+				await late(5_000);
+				expect(leaving).toEqual({});
+				held.release();
+				await vi.waitFor(() => expect(zero.mutate).toHaveBeenCalledOnce());
+				await late(1_000);
+				expect(leaving).toMatchObject({ error: { count: 1 } });
+			});
+		});
+
+		it("leaves no timer or listener behind while a slow store answers", async () => {
+			const zero = {
+				...stuckClient(),
+				pendingMutations: vi.fn(async () => 1),
+			};
+			const local = deferred<{ type: string }>();
+			zero.mutate.mockReturnValueOnce({
+				client: local.promise as Promise<never>,
+				server: never,
+			});
+			register("a", zero, storageOf(zero));
+			(zero.mutate as () => unknown)();
+			const added = vi.spyOn(AbortSignal.prototype, "addEventListener");
+			const removed = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+			const listening = () =>
+				added.mock.calls.length - removed.mock.calls.length;
+			try {
+				await onFakeClock(async () => {
+					const leaving = outcomeOf(lifecycle.retireZeroClients());
+					await late(60_500);
+					expect(leaving).toEqual({});
+					expect(zero.pendingMutations.mock.calls.length).toBeGreaterThan(50);
+					expect(vi.getTimerCount()).toBe(1);
+					expect(listening()).toBe(1);
+					local.resolve({ type: "success" });
+					await late(0);
+					expect(leaving).toEqual({ value: "done" });
+					expect(vi.getTimerCount()).toBe(0);
+					expect(listening()).toBe(0);
+				});
+			} finally {
+				added.mockRestore();
+				removed.mockRestore();
+			}
+		});
+
+		it("settles a private edit Zero took but never answered when the client is dropped", async () => {
+			const zero = stuckClient();
+			const { queue, keys } = register("a", zero, storageOf(zero));
+			const first = queue.enqueue(edits.list(newPrivateId(), "First"), keys);
+			const second = queue.enqueue(edits.list(newPrivateId(), "Second"), keys);
+			await vi.waitFor(() => expect(zero.mutate).toHaveBeenCalledOnce());
+			expect(queue.getSnapshot()).toMatchObject({ pending: 2, unsent: 1 });
+			await onFakeClock(async () => {
+				void lifecycle.retireZeroClients().catch(() => {});
+				await late(11_000);
+			});
+			const [shown] = lifecycle.heldEdits();
+			expect(shown && lifecycle.discardStuckEdits(shown)).toBe(true);
+			expect(queue.getSnapshot()).toMatchObject({ pending: 0, unsent: 0 });
+			for (const { client, server } of [first, second]) {
+				const settled = Promise.race([client, settle()]);
+				expect(await settled).toMatchObject({ type: "error" });
+				expect(await server).toMatchObject({ type: "error" });
+			}
+			expect(() => queue.enqueue(edits.list(newPrivateId()), keys)).toThrow(
+				"frozen",
+			);
+		});
+
+		it("counts what leaving would lose as it changes", async () => {
+			const zero = stuckClient();
+			const { queue, keys } = register("a", zero, storageOf(zero));
+			const edit = zero.mutate as () => unknown;
+			edit();
+			await onFakeClock(async () => {
+				void lifecycle.retireZeroClients().catch(() => {});
+				await late(11_000);
+			});
+			const [shown] = lifecycle.heldEdits();
+			expect(shown).toMatchObject({ stuck: 1 });
+			edit();
+			expect(lifecycle.heldEdits()).toMatchObject([{ stuck: 2 }]);
+			queue.enqueue(edits.list(newPrivateId()), keys);
+			expect(lifecycle.heldEdits()).toMatchObject([{ stuck: 3 }]);
+			expect(lifecycle.heldEdits()).not.toContain(shown);
+		});
+
+		it("drops discarded edits even if the client never finishes", async () => {
+			const zero = {
+				...stuckClient(),
+				storeState: "open" as const,
+				abandon: vi.fn(),
+			};
+			const { onRetire } = register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: async () => 1,
+			});
+			(zero.mutate as () => unknown)();
+			await onFakeClock(async () => {
+				const discarding = outcomeOf(lifecycle.discardZeroClients("a"));
+				await late(5_000);
+				expect(discarding).toEqual({ value: "done" });
+			});
+			expect(zero.abandon).toHaveBeenCalledOnce();
+			expect(onRetire).toHaveBeenCalledOnce();
+			await lifecycle.retireZeroClients();
+		});
+
+		it("gives a slow store time to answer", async () => {
+			const local = deferred<{ type: string }>();
+			const zero = client();
+			zero.mutate.mockReturnValueOnce({
+				client: local.promise,
+				server: never,
+			});
+			register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: () =>
+					new Promise((resolve) => setTimeout(() => resolve(1), 8_000)),
+			});
+			zero.mutate();
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(lifecycle.retireZeroClients());
+				await late(60_000);
+				expect(leaving).toEqual({});
+				local.resolve({ type: "success" });
+				await late(0);
+				expect(leaving).toEqual({ value: "done" });
+			});
+		});
+
+		it("refuses to leave when a failed store does not say what is pending", async () => {
+			const zero = client();
+			register("a", zero, {
+				storageFailed: () => true,
+				pendingMutations: () => never,
+			});
+			await onFakeClock(async () => {
+				const leaving = outcomeOf(lifecycle.retireZeroClients());
+				await late(11_000);
+				expect(leaving).toHaveProperty("error");
+			});
+			expect(zero.close).not.toHaveBeenCalled();
+		});
+
+		it("shows a failed edit at once, also after its page is gone", async () => {
+			const zero = client();
+			const { owner, queue, gate, keys } = register("a", zero);
+			const changed = vi.fn();
+			const unsubscribe = lifecycle.subscribeToHeldEdits(changed);
+			gate.hold("Broken").fail();
+			queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+			await vi.waitFor(() =>
+				expect(lifecycle.heldEdits()).toMatchObject([
+					{ userID: "a", pending: 1, stuck: 0, failed: { reason: "seal" } },
+				]),
+			);
+			expect(changed).toHaveBeenCalledOnce();
+			await expect(owner.retire()).rejects.toMatchObject({ count: 1 });
+			expect(lifecycle.heldEdits()).toHaveLength(1);
+			lifecycle.heldEdits()[0]?.queue?.discard("first");
+			expect(lifecycle.heldEdits()).toEqual([]);
+			unsubscribe();
+			await lifecycle.retireZeroClients();
+		});
+
+		it("shows an edit that is still sealing once leaving gave up on it", async () => {
+			const zero = client();
+			const { queue, gate, keys } = register("a", zero);
+			const held = gate.hold("Slow");
+			queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+			expect(lifecycle.heldEdits()).toEqual([]);
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const leaving = lifecycle.retireZeroClients().catch(() => {});
+				await late(10_000);
+				await leaving;
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(lifecycle.heldEdits()).toMatchObject([
+				{ pending: 1, failed: null, stuck: 0 },
+			]);
+			held.release();
+			await vi.waitFor(() => expect(lifecycle.heldEdits()).toEqual([]));
+			await lifecycle.retireZeroClients();
+		});
+
+		it("saves the accepted edits for an exit that keeps the client open", async () => {
+			const zero = client();
+			const { queue, gate, keys } = register("a", zero);
+			const mutate = vi.spyOn(zero, "mutate");
+			queue.enqueue(edits.list(newPrivateId()), keys);
+			await lifecycle.saveAcceptedEdits();
+			expect(mutate).toHaveBeenCalledOnce();
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(queue.getSnapshot()).toMatchObject({ pending: 0, frozen: false });
+			gate.hold("Broken").fail();
+			queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+			await expect(lifecycle.saveAcceptedEdits()).rejects.toMatchObject({
+				cause: { count: 1 },
+			});
+			expect(queue.getSnapshot()).toMatchObject({ pending: 1, frozen: false });
+			queue.discard("all");
+			await lifecycle.retireZeroClients();
+		});
+	});
+
 	it("lets a subscriber ask for retirement from both notifications", async () => {
 		const zero = client();
 		const { owner, queue, gate, keys } = register("a", zero);

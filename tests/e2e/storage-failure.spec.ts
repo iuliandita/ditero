@@ -1,6 +1,7 @@
 import { expect, type Page, test, type WebSocketRoute } from "@playwright/test";
 import { Pool } from "pg";
 import {
+	confirmPassword,
 	goToSettings,
 	sidebarLists,
 	signUp,
@@ -210,6 +211,7 @@ async function openStorageList(page: Page) {
 		.last()
 		.click();
 	await expect(page.getByTestId("list")).toBeVisible();
+	return list;
 }
 
 test("desktop: memory fallback retirement waits for server acknowledgement", async ({
@@ -534,6 +536,97 @@ function replicasContaining(page: Page, text: string): Promise<string[]> {
 		return found;
 	}, text);
 }
+
+test("desktop: changes deleted at sign-out do not come back from memory", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	let holding = false;
+	await page.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
+		const server = socket.connectToServer();
+		server.onMessage((message) => socket.send(message));
+		socket.onMessage((message) => {
+			const data: unknown = JSON.parse(message.toString());
+			if (holding && Array.isArray(data) && data[0] === "push") return;
+			server.send(message);
+		});
+	});
+	// From the reload on, the browser refuses Zero's database.
+	await page.addInitScript(() => {
+		const open = IDBFactory.prototype.open;
+		IDBFactory.prototype.open = function (name, version) {
+			if (
+				!name.startsWith("rep:zero-") ||
+				sessionStorage.getItem("refused") !== "1"
+			)
+				return open.call(this, name, version);
+			const request = {} as IDBOpenDBRequest;
+			setTimeout(() => {
+				Object.defineProperty(request, "error", {
+					value: new DOMException("Injected open failure", "UnknownError"),
+				});
+				request.onerror?.(new Event("error"));
+			});
+			return request;
+		};
+	});
+	const cdp = await page.context().newCDPSession(page);
+	await cdp.send("WebAuthn.enable");
+	await cdp.send("WebAuthn.addVirtualAuthenticator", {
+		options: {
+			protocol: "ctap2",
+			transport: "internal",
+			hasResidentKey: true,
+			hasUserVerification: true,
+			isUserVerified: true,
+			automaticPresenceSimulation: true,
+		},
+	});
+	await signUp(page, uniqueEmail("memory-discard"));
+	await waitWorkspaceReady(page);
+	await goToSettings(page);
+	await page.getByTestId("add-passkey").click();
+	await confirmPassword(page);
+	await expect(page.getByTestId("passkey-item")).toHaveCount(1);
+	await page.evaluate(() => sessionStorage.setItem("refused", "1"));
+	await page.reload();
+	const list = await openStorageList(page);
+	const indicator = page.getByTestId("sync-indicator");
+	await expect(indicator).toHaveAttribute("data-phase", "storage-failed");
+	const synced = `Synced ${crypto.randomUUID()}`;
+	await addTask(page, synced);
+	await expect.poll(() => serverHasTask(synced)).toBe(true);
+	holding = true;
+	const deleted = `Deleted ${crypto.randomUUID()}`;
+	await addTask(page, deleted);
+	const row = (title: string) =>
+		page.getByTestId("list").getByText(title, { exact: true });
+	await expect(row(deleted)).toBeVisible();
+	await page.evaluate(() => Object.assign(window, { samePage: true }));
+	await goToSettings(page);
+	await page.getByTestId("sign-out").click();
+	// The database that will not open may hold edits too, so the user is asked.
+	await page.getByTestId("sign-out-delete-changes").click();
+	await expect(page.getByTestId("signin")).toBeVisible();
+
+	holding = false;
+	// Unlike a password, a passkey signs in without loading the page again.
+	await page.getByTestId("signin-passkey").click();
+	await waitWorkspaceReady(page);
+	expect(await page.evaluate(() => "samePage" in window)).toBe(true);
+	await expect(indicator).toHaveAttribute("data-phase", "storage-failed");
+	await sidebarLists(page)
+		.getByRole("button", { name: list, exact: true })
+		.last()
+		.click();
+	await expect(row(synced)).toBeVisible();
+	await expect(row(deleted)).toHaveCount(0);
+	// An edit made now would be sent after the deleted one.
+	const next = `Next ${crypto.randomUUID()}`;
+	await addTask(page, next);
+	await expect.poll(() => serverHasTask(next)).toBe(true);
+	expect(await serverHasTask(deleted)).toBe(false);
+});
 
 test("desktop: sign-out removes synced data and asks before dropping unsynced edits", async ({
 	page,

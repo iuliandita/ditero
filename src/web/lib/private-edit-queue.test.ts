@@ -107,6 +107,7 @@ it("keeps the order when a long note seals slower than the edits behind it", asy
 	expect(JSON.stringify([sent, stored])).not.toContain("canary");
 	expect(queue.getSnapshot()).toEqual({
 		pending: 0,
+		unsent: 0,
 		failed: null,
 		frozen: false,
 	});
@@ -448,6 +449,7 @@ it("stops at a failed seal, keeps the values, and sends each edit once on retry"
 	await expect(queue.drain()).rejects.toEqual(new PrivateEditsUnsavedError(2));
 	expect(queue.getSnapshot()).toEqual({
 		pending: 2,
+		unsent: 2,
 		failed: { workspaceId, id: listId, reason: "seal" },
 		frozen: false,
 	});
@@ -920,4 +922,26 @@ it("stays frozen until every hold is released", async () => {
 	two.resume();
 	queue.enqueue(edits.list(newPrivateId()), keys);
 	await queue.drain();
+});
+
+it("tells which accepted edits Zero does not know about yet", async () => {
+	const local = Promise.withResolvers<unknown>();
+	const mutate = vi.fn(() => ({
+		client: local.promise,
+		server: new Promise(() => {}),
+	}));
+	const queue = createPrivateQueue({
+		userId: "a",
+		mutate,
+		isStored: () => false,
+	});
+	const { keys } = unlocked();
+	queue.enqueue(edits.list(newPrivateId()), keys);
+	queue.enqueue(edits.list(newPrivateId()), keys);
+	expect(queue.getSnapshot()).toMatchObject({ pending: 2, unsent: 2 });
+	await vi.waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+	expect(queue.getSnapshot()).toMatchObject({ pending: 2, unsent: 1 });
+	local.resolve({ type: "success" });
+	await queue.drain();
+	expect(queue.getSnapshot()).toMatchObject({ pending: 0, unsent: 0 });
 });

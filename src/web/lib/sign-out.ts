@@ -14,9 +14,12 @@ import {
 import { withPeersClosed } from "./replica-peers.ts";
 import {
 	currentReplica,
+	discardZeroClients,
+	dropMemoryReplicas,
 	duringReplicaRemoval,
 	hasUnsyncedEdits,
 	liveClientIDs,
+	openPrivateQueues,
 	runAfterZeroRetirement,
 } from "./zero-lifecycle.ts";
 
@@ -82,8 +85,10 @@ export async function removeLocalReplicas(
 	discardEdits = false,
 ): Promise<{ dataKept: boolean }> {
 	try {
-		return await duringReplicaRemoval(
-			withPeersClosed(userID, async (closed) => {
+		const removal = async () => {
+			// First: the browser may refuse to open any database below.
+			await dropMemoryReplicas(userID);
+			return withPeersClosed(userID, async (closed) => {
 				if (!closed && !discardEdits) return { dataKept: true };
 				const erased = await Promise.all(
 					(await replicasOf(userID)).map(async (database) => {
@@ -104,8 +109,9 @@ export async function removeLocalReplicas(
 					}),
 				);
 				return { dataKept: !closed || erased.includes(false) };
-			}),
-		);
+			});
+		};
+		return await duringReplicaRemoval(removal());
 	} catch (error) {
 		console.error("Removing local synced data failed", error);
 		return { dataKept: true };
@@ -119,7 +125,21 @@ export async function signOutAndRemoveReplicas(
 	userID: string,
 	discardEdits = false,
 ): Promise<{ dataKept: boolean }> {
-	await runAfterZeroRetirement(signOut);
+	if (discardEdits) {
+		// The clients go on until the server has ended the session, so a sign-out
+		// that fails loses nothing and leaves the account usable. Private edits
+		// wait for that: they are about to be deleted, so none may still be sent.
+		const holds = openPrivateQueues(userID).map((queue) =>
+			queue.freeze({ stopSending: true }),
+		);
+		try {
+			await signOut();
+		} catch (error) {
+			for (const hold of holds) hold.resume();
+			throw error;
+		}
+		await discardZeroClients(userID);
+	} else await runAfterZeroRetirement(signOut);
 	return removeLocalReplicas(userID, discardEdits);
 }
 

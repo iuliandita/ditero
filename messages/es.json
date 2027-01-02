@@ -1684,6 +1684,50 @@
 			}
 		}
 	],
+	"private_edits_title": "Cambios aún sin guardar",
+	"private_edits_refused": "Ditero no puede guardar un cambio en un espacio de trabajo privado, y los cambios posteriores están en espera. Descártalo para continuar.",
+	"private_edits_waiting": "Algunos cambios en un espacio de trabajo privado aún no se han guardado. Mantén esta página abierta e inténtalo de nuevo.",
+	"private_edits_locked": "Desbloquea el espacio de trabajo para ver lo que escribiste.",
+	"private_edits_count": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Cambios sin guardar: {countNum}"
+			}
+		}
+	],
+	"private_edits_discard": "Descartar este cambio",
+	"private_edits_discard_all": "Descartar todo",
+	"private_edits_discard_confirm": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Cambios que se descartarán: {countNum}. No podrás recuperarlos."
+			}
+		}
+	],
+	"private_edits_discard_confirm_action": "Descartar",
+	"private_edits_leave_blocked": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "Cambios sin guardar en espacios de trabajo privados: {countNum}. Guárdalos o descártalos e inténtalo de nuevo."
+			}
+		}
+	],
+	"sync_store_stuck": [
+		{
+			"declarations": ["input count", "local countNum = count: number"],
+			"selectors": [],
+			"match": {
+				"*": "El almacenamiento de este navegador no responde. Cambios sin guardar: {countNum}. Espera un momento e inténtalo de nuevo, o descártalos y recarga la página."
+			}
+		}
+	],
+	"sync_store_stuck_discard": "Descartar y recargar",
 	"sync_earlier_recovery_open": "Ver cambios sin sincronizar",
 	"sync_earlier_recovery_intro": "Compara estos cambios con lo que hay en el servidor. Copia el texto que quieras volver a introducir.",
 	"sync_earlier_recovery_refresh": "Actualizar",
