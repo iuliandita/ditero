@@ -944,6 +944,66 @@ describe("Zero retirement with private edits", () => {
 			});
 		});
 
+		it("leaves no timer or listener behind while a slow store answers", async () => {
+			const zero = {
+				...stuckClient(),
+				pendingMutations: vi.fn(async () => 1),
+			};
+			const local = deferred<{ type: string }>();
+			zero.mutate.mockReturnValueOnce({
+				client: local.promise as Promise<never>,
+				server: never,
+			});
+			register("a", zero, storageOf(zero));
+			(zero.mutate as () => unknown)();
+			const added = vi.spyOn(AbortSignal.prototype, "addEventListener");
+			const removed = vi.spyOn(AbortSignal.prototype, "removeEventListener");
+			const listening = () =>
+				added.mock.calls.length - removed.mock.calls.length;
+			try {
+				await onFakeClock(async () => {
+					const leaving = outcomeOf(lifecycle.retireZeroClients());
+					await late(60_500);
+					expect(leaving).toEqual({});
+					expect(zero.pendingMutations.mock.calls.length).toBeGreaterThan(50);
+					expect(vi.getTimerCount()).toBe(1);
+					expect(listening()).toBe(1);
+					local.resolve({ type: "success" });
+					await late(0);
+					expect(leaving).toEqual({ value: "done" });
+					expect(vi.getTimerCount()).toBe(0);
+					expect(listening()).toBe(0);
+				});
+			} finally {
+				added.mockRestore();
+				removed.mockRestore();
+			}
+		});
+
+		it("settles a private edit Zero took but never answered when the client is dropped", async () => {
+			const zero = stuckClient();
+			const { queue, keys } = register("a", zero, storageOf(zero));
+			const first = queue.enqueue(edits.list(newPrivateId(), "First"), keys);
+			const second = queue.enqueue(edits.list(newPrivateId(), "Second"), keys);
+			await vi.waitFor(() => expect(zero.mutate).toHaveBeenCalledOnce());
+			expect(queue.getSnapshot()).toMatchObject({ pending: 2, unsent: 1 });
+			await onFakeClock(async () => {
+				void lifecycle.retireZeroClients().catch(() => {});
+				await late(11_000);
+			});
+			const [shown] = lifecycle.heldEdits();
+			expect(shown && lifecycle.discardStuckEdits(shown)).toBe(true);
+			expect(queue.getSnapshot()).toMatchObject({ pending: 0, unsent: 0 });
+			for (const { client, server } of [first, second]) {
+				const settled = Promise.race([client, settle()]);
+				expect(await settled).toMatchObject({ type: "error" });
+				expect(await server).toMatchObject({ type: "error" });
+			}
+			expect(() => queue.enqueue(edits.list(newPrivateId()), keys)).toThrow(
+				"frozen",
+			);
+		});
+
 		it("counts what leaving would lose as it changes", async () => {
 			const zero = stuckClient();
 			const { queue, keys } = register("a", zero, storageOf(zero));

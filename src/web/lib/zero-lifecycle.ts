@@ -1,3 +1,4 @@
+import { dropDatabase } from "@rocicorp/zero";
 import { m } from "../../paraglide/messages.js";
 import {
 	type Mutation,
@@ -46,6 +47,8 @@ type Entry = {
 const clients = new Set<Entry>();
 // The replica each account opened last on this page, even after it retired.
 const opened = new Map<string, string>();
+// Every name under which the clients of an account kept data on this page.
+const replicaNames = new Map<string, Set<string>>();
 const removals = new Set<Promise<unknown>>();
 const owners = new WeakMap<ManagedZero, Entry>();
 
@@ -107,12 +110,24 @@ const neverOpened = ({ zero }: Entry) =>
 const unsavedEdits = ({ commits, privateQueue }: Entry) =>
 	commits.size + (privateQueue?.getSnapshot().unsent ?? 0);
 
-// Never settles once `signal` is aborted.
-const after = (ms: number, signal: AbortSignal) =>
-	new Promise<void>((resolve) => {
+// Resolves with true after `ms`, or with false as soon as `until` settles. Never
+// settles once `signal` is aborted.
+const after = (ms: number, signal: AbortSignal, until?: Promise<unknown>) =>
+	new Promise<boolean>((resolve) => {
 		if (signal.aborted) return;
-		const timer = setTimeout(resolve, ms);
-		signal.addEventListener("abort", () => clearTimeout(timer));
+		const stop = () => {
+			clearTimeout(timer);
+			signal.removeEventListener("abort", stop);
+		};
+		const settle = (late: boolean) => {
+			if (signal.aborted) return;
+			stop();
+			resolve(late);
+		};
+		const timer = setTimeout(() => settle(true), ms);
+		signal.addEventListener("abort", stop);
+		const answered = () => settle(false);
+		until?.then(answered, answered);
 	});
 
 // Settles once waiting for the local store is pointless: it failed to open, or
@@ -121,12 +136,8 @@ async function storeGivesUp({ zero, storage }: Entry, signal: AbortSignal) {
 	for (;;) {
 		await after(STORE_ASK_MS, signal);
 		if (zero.storeState === "failed") return;
-		const answer = storage?.pendingMutations().then(
-			() => true,
-			() => true,
-		);
-		const silence = after(STORE_SILENCE_MS, signal).then(() => false);
-		if (!(await Promise.race([answer ?? silence, silence]))) return;
+		if (await after(STORE_SILENCE_MS, signal, storage?.pendingMutations()))
+			return;
 	}
 }
 
@@ -250,7 +261,25 @@ function retire(entry: Entry, retry = false): Promise<void> {
 	return completion;
 }
 
+// Zero picks another name while it opens if the first database is damaged.
+function rememberReplica({ userID, idbName }: ManagedZero) {
+	if (!userID || !idbName) return;
+	const names = replicaNames.get(userID) ?? new Set();
+	replicaNames.set(userID, names.add(idbName));
+}
+
+// When the browser's storage fails, Zero keeps the account's data in memory for
+// as long as the page lives, and the next client of the account goes on with it.
+// A client is released only without unsent edits, or once the user gave them up.
+export async function dropMemoryReplicas(userID: string): Promise<void> {
+	if ([...clients].some(({ zero }) => zero.userID === userID)) return;
+	for (const name of replicaNames.get(userID) ?? [])
+		await dropDatabase(name, { kvStore: "mem" });
+	replicaNames.delete(userID);
+}
+
 function release(entry: Entry) {
+	rememberReplica(entry.zero);
 	clients.delete(entry);
 	entry.unlock();
 	updateHeldEdits();
@@ -320,7 +349,7 @@ function abandon(entry: Entry) {
 	entry.retiring = true;
 	entry.failed = false;
 	entry.completion = Promise.resolve();
-	entry.privateQueue?.discard("all");
+	entry.privateQueue?.close();
 	entry.zero.abandon?.();
 	if (!entry.stopped) entry.onRetire();
 	entry.stopped = true;
@@ -434,6 +463,7 @@ export function registerZeroClient(
 	};
 	clients.add(entry);
 	if (zero.idbName) opened.set(accountId, zero.idbName);
+	rememberReplica(zero);
 	owners.set(zero, entry);
 	const mutate = zero.mutate as (...args: unknown[]) => Mutation;
 	const refuse = (message: string): Mutation => {

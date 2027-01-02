@@ -394,7 +394,8 @@ The browser also keeps a plaintext copy of the account's synced data (tasks, not
 lists, member names) in IndexedDB so the app works offline. Signing out from Settings, switching
 accounts from an invite or a device approval, and deleting the account remove that copy from the
 current browser and close the account's other open tabs. In a native app only the copy for the
-connected server is removed.
+connected server is removed. If the browser refuses local storage, the copy is only in the memory of
+the open page and is removed in the same way.
 
 Some data can stay behind. If edits have not reached the server, signing out from Settings asks
 whether to keep or delete them; keeping them leaves the copy on the device, readable to anyone who
