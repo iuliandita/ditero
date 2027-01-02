@@ -175,7 +175,7 @@ const privateRecoverySchema = z.strictObject({
 		"task.category": z.string().optional(),
 	}),
 });
-type PrivateRecovery = z.infer<typeof privateRecoverySchema>;
+export type PrivateRecovery = z.infer<typeof privateRecoverySchema>;
 
 export function privateRefusal(
 	mutator: PrivateTextMutator,

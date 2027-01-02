@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { watchIdleActivity } from "./idle-activity.ts";
+import { watchDeadline, watchIdleActivity } from "./idle-activity.ts";
 import { createKeyring } from "./keyring.ts";
 
 class SharedChannel {
@@ -17,8 +17,8 @@ class SharedChannel {
 	}
 }
 
-function openRing() {
-	const ring = createKeyring({ now: Date.now, maxAgeMs: 60_000 });
+function openRing(maxAgeMs = 60_000) {
+	const ring = createKeyring({ now: Date.now, maxAgeMs });
 	ring.discover({
 		userId: "user-1",
 		passphraseWrapped: {
@@ -74,4 +74,35 @@ it("shares trusted input across tabs of the same account and checks expiry when 
 		stopOther();
 		stop();
 	}
+});
+
+it.each([
+	["an hour", 3_600_000],
+	["longer than a timer can wait", 2 ** 31 + 5_000],
+])("checks the lock once, when %s is over", (_, maxAgeMs) => {
+	vi.useFakeTimers({ now: 0 });
+	const ring = openRing(maxAgeMs);
+	const check = vi.fn(ring.state);
+	const wait = vi.spyOn(globalThis, "setTimeout");
+	const stop = watchDeadline(ring, check);
+	vi.advanceTimersByTime(maxAgeMs - 1);
+	// A browser runs anything longer at once.
+	for (const [, delay] of wait.mock.calls)
+		expect(delay).toBeLessThanOrEqual(2 ** 31 - 1);
+	wait.mockRestore();
+	expect(check).not.toHaveBeenCalled();
+	vi.advanceTimersByTime(1);
+	expect(check).toHaveBeenCalledOnce();
+	expect(check).toHaveLastReturnedWith("locked");
+	stop();
+});
+
+it("sets no timer for a keyring that never locks, and leaves none behind", () => {
+	vi.useFakeTimers({ now: 0 });
+	watchDeadline(openRing(Number.POSITIVE_INFINITY), () => {});
+	expect(vi.getTimerCount()).toBe(0);
+	const stop = watchDeadline(openRing(), () => {});
+	expect(vi.getTimerCount()).toBe(1);
+	stop();
+	expect(vi.getTimerCount()).toBe(0);
 });

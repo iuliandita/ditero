@@ -27,6 +27,7 @@ export function MobileListIndex({
 	switcher,
 	createList,
 	groups,
+	privateNav,
 	progressByList,
 	canEditList,
 	onMoveList,
@@ -46,6 +47,7 @@ export function MobileListIndex({
 	switcher: ReactNode;
 	createList: ReactNode;
 	groups: ListGroup[];
+	privateNav?: ReactNode;
 	progressByList: Map<string, { done: number; total: number }>;
 	canEditList: (id: string) => boolean;
 	onMoveList: (id: string, sortKey: string) => void;
@@ -257,6 +259,7 @@ export function MobileListIndex({
 					)}
 				</div>
 			</NavGroup>
+			{privateNav}
 		</div>
 	);
 }

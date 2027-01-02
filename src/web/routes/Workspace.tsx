@@ -32,6 +32,10 @@ import type { Folder, List, schema } from "../../zero/schema.gen.ts";
 import { DashboardView } from "../components/dashboard/DashboardView.tsx";
 import { ErrorBoundary } from "../components/ErrorBoundary.tsx";
 import { FocusTimer } from "../components/focus/FocusTimer.tsx";
+import {
+	PrivateList,
+	PrivateNav,
+} from "../components/private/PrivateRowsProvider.tsx";
 import { AccountSetupDialog } from "../components/setup/AccountSetupDialog.tsx";
 import { AccountSetupPanel } from "../components/setup/AccountSetupPanel.tsx";
 import {
@@ -246,6 +250,8 @@ function NormalWorkspace({
 			);
 	}, [contentState.kind]);
 	const openListId = contentState.kind === "list" ? contentState.id : null;
+	const openPrivateListId =
+		contentState.kind === "private-list" ? contentState.id : null;
 	const openDashboardId =
 		contentState.kind === "dashboard" ? contentState.id : null;
 	const section: Section =
@@ -303,9 +309,11 @@ function NormalWorkspace({
 		[cancelNavigationRestore],
 	);
 	const openQuickAdd = useCallback(() => {
+		// It adds to a standard list, which is not what is on screen.
+		if (openPrivateListId) return;
 		cancelNavigationRestore();
 		setQuickAddOpen(true);
-	}, [cancelNavigationRestore]);
+	}, [cancelNavigationRestore, openPrivateListId]);
 	const newView = useCallback(() => {
 		cancelNavigationRestore();
 		setViewManager({ mode: "create" });
@@ -582,6 +590,14 @@ function NormalWorkspace({
 			recordRecent(storageScope, { kind: "list", id });
 		},
 		[storageScope, navigateContent],
+	);
+	// Not recorded as recent or as the last place: both are stored.
+	const openPrivateList = useCallback(
+		(id: string) => {
+			setDetailTaskId(null);
+			navigateContent({ kind: "private-list", id });
+		},
+		[navigateContent],
 	);
 	const openView = useCallback(
 		(id: string) => {
@@ -1023,6 +1039,15 @@ function NormalWorkspace({
 				/>
 			</PageFrame>
 		);
+	} else if (openPrivateListId) {
+		content = (
+			<PageFrame measure="reading">
+				<PrivateList
+					listId={openPrivateListId}
+					onBack={!isDesktop ? openIndex : undefined}
+				/>
+			</PageFrame>
+		);
 	} else if (!isDesktop && contentState.kind === "index") {
 		content = (
 			<MobileListIndex
@@ -1040,6 +1065,9 @@ function NormalWorkspace({
 				}
 				createList={createListForm}
 				groups={groups}
+				privateNav={
+					<PrivateNav openListId={null} onOpenList={openPrivateList} touch />
+				}
 				progressByList={progressByList}
 				canEditList={canEditList}
 				onMoveList={moveList}
@@ -1293,6 +1321,13 @@ function NormalWorkspace({
 								onCreateWorkspace={openCreateWorkspace}
 								canManageMembers={canManageMembers}
 								groups={groups}
+								privateNav={
+									<PrivateNav
+										openListId={openPrivateListId}
+										onOpenList={openPrivateList}
+										collapsed={collapsed}
+									/>
+								}
 								progressByList={progressByList}
 								openListId={openListId}
 								onOpenList={openList}
@@ -1340,9 +1375,9 @@ function NormalWorkspace({
 						/>
 					}
 					// Settings is not a place to add tasks, and the button would sit on
-					// its controls.
+					// its controls. A private list cannot be added to yet.
 					fab={
-						contentState.kind === "settings" ? null : (
+						contentState.kind === "settings" || openPrivateListId ? null : (
 							<Fab onOpen={openQuickAdd} />
 						)
 					}

@@ -1775,6 +1775,16 @@
 	"private_edits_refused": "يتعذّر على Ditero حفظ تعديل في مساحة عمل خاصة، والتعديلات التي تليه في الانتظار. تجاهله للمتابعة.",
 	"private_edits_waiting": "لم تُحفظ بعد بعض التعديلات في مساحة عمل خاصة. أبقِ هذه الصفحة مفتوحة وحاول مجددًا.",
 	"private_edits_locked": "افتح قفل مساحة العمل لرؤية ما كتبته.",
+	"nav_private": "خاص",
+	"private_lists_locked": "افتح القفل لرؤية قوائمك الخاصة.",
+	"private_lists_load_failed": "تعذّر تحميل القوائم الخاصة. حاول مجددًا أو أعد تحميل الصفحة.",
+	"private_list_not_found": "لم يُعثر على هذه القائمة الخاصة.",
+	"private_text_missing_key": "لا يملك هذا الجهاز مفتاح هذا النص بعد.",
+	"private_text_unsupported": "كُتب هذا النص بإصدار أحدث من Ditero. حدّث التطبيق لقراءته.",
+	"private_text_malformed": "هذا النص تالف ولا يمكن قراءته.",
+	"private_text_not_verified": "تعذّر على Ditero التأكد من صحة هذا النص، لذلك لا يُعرض.",
+	"refused_edits_private_unavailable": "لم يُحفظ نص هذا التعديل، أو لا يستطيع هذا الإصدار قراءته.",
+	"sync_earlier_recovery_private_left_out": "التعديلات في مساحات العمل الخاصة ليست في الملف. انسخها من القائمة.",
 	"private_edits_count": [
 		{
 			"declarations": ["input count", "local countNum = count: number"],

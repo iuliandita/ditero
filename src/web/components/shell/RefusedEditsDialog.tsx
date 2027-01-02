@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useZero } from "@rocicorp/zero/react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -13,10 +14,17 @@ import type {
 } from "../../../domain/refused-edit.ts";
 import { m } from "../../../paraglide/messages.js";
 import { getLocale } from "../../../paraglide/runtime.js";
-import { useRefusedEdits } from "../../hooks/useSyncStatus.ts";
+import { usePrivateText } from "../../hooks/usePrivateField.ts";
+import {
+	usePrivateRefusedEdits,
+	useRefusedEdits,
+} from "../../hooks/useSyncStatus.ts";
 import { copyText } from "../../lib/clipboard.ts";
+import { type PrivateText, writtenIn } from "../../lib/e2e/private-text.ts";
 import { contentLimitMessage } from "../../lib/mutator-messages.ts";
-import { EditTextField, editTextLabel } from "./EditTextField.tsx";
+import type { PrivateRefusedEdit } from "../../lib/refused-edits.ts";
+import { EditTextField, privateEditLabel } from "./EditTextField.tsx";
+import { PrivateEditFields, UnlockToRead } from "./PrivateEditText.tsx";
 
 const REASONS: Record<Exclude<RefusalReason, "content_limit">, () => string> = {
 	denied: m.refused_reason_denied,
@@ -26,7 +34,9 @@ const REASONS: Record<Exclude<RefusalReason, "content_limit">, () => string> = {
 	other: m.refused_reason_other,
 };
 
-function reasonText({ reason, limit }: RefusedEdit): string {
+type Refusal = RefusedEdit | PrivateRefusedEdit;
+
+function reasonText({ reason, limit }: Refusal): string {
 	if (reason !== "content_limit") return REASONS[reason]();
 	return limit
 		? contentLimitMessage(limit.unit, limit.count)
@@ -42,29 +52,7 @@ export function RefusedEditsDialog({
 	onOpenChange: (open: boolean) => void;
 	onClosed: () => void;
 }) {
-	const { store, edits, failed } = useRefusedEdits();
-	const [status, setStatus] = useState("");
-	const list = useRef<HTMLUListElement>(null);
 	const title = useRef<HTMLHeadingElement>(null);
-
-	useEffect(() => {
-		if (!open) return;
-		setStatus("");
-		void store?.load();
-	}, [open, store]);
-
-	// The dismissed row takes the focused button with it.
-	function dismissed(index: number) {
-		setStatus(m.refused_edits_dismissed());
-		requestAnimationFrame(() => {
-			const buttons = list.current?.querySelectorAll<HTMLElement>(
-				"[data-refused-dismiss]",
-			);
-			const next = buttons?.[Math.min(index, buttons.length - 1)];
-			(next ?? title.current)?.focus();
-		});
-	}
-
 	return (
 		<Dialog open={open} onOpenChange={onOpenChange}>
 			<DialogContent
@@ -81,60 +69,115 @@ export function RefusedEditsDialog({
 					</DialogTitle>
 					<DialogDescription>{m.refused_edits_intro()}</DialogDescription>
 				</DialogHeader>
-				<p role="status" className="sr-only">
-					{status}
-				</p>
-				{failed && (
-					<div role="alert" className="flex flex-col items-start gap-2">
-						<p className="text-destructive">{m.refused_edits_load_failed()}</p>
-						<Button
-							variant="outline"
-							className="min-h-11 md:min-h-8"
-							onClick={() => void store?.load()}
-						>
-							{m.action_retry()}
-						</Button>
-					</div>
-				)}
-				{!edits && !failed && (
-					<p className="text-muted-foreground">{m.app_loading()}</p>
-				)}
-				{edits?.length === 0 && !failed && (
-					<p className="text-muted-foreground">{m.refused_edits_empty()}</p>
-				)}
-				{edits && edits.length > 0 && (
-					<ul ref={list} className="flex flex-col divide-y">
-						{edits.map((edit, index) => (
-							<RefusedEditRow
-								key={edit.id}
-								edit={edit}
-								onCopied={() => setStatus(m.channel_copied_announcement())}
-								dismiss={async () => {
-									await store?.dismiss(edit.id);
-									dismissed(index);
-								}}
-							/>
-						))}
-					</ul>
-				)}
+				<RefusedEditsContent title={title} />
 			</DialogContent>
 		</Dialog>
 	);
 }
 
+// Mounted while the dialog is open, and so is the private text it opened.
+function RefusedEditsContent({
+	title,
+}: {
+	title: RefObject<HTMLHeadingElement | null>;
+}) {
+	const standard = useRefusedEdits();
+	const sealed = usePrivateRefusedEdits();
+	const userId = useZero().userID ?? "";
+	const text = usePrivateText(userId);
+	const [status, setStatus] = useState("");
+	const list = useRef<HTMLUListElement>(null);
+	const lists = [standard, sealed];
+	const failed = lists.some((one) => one.failed);
+	const loading = lists.some((one) => one.store && !one.edits && !one.failed);
+	const edits = [
+		...(standard.edits ?? []).map((edit) => ({ edit, store: standard.store })),
+		...(sealed.edits ?? []).map((edit) => ({ edit, store: sealed.store })),
+	].sort((a, b) => b.edit.createdAt - a.edit.createdAt);
+
+	useEffect(() => {
+		void standard.store?.load();
+		void sealed.store?.load();
+	}, [standard.store, sealed.store]);
+
+	// The text of a dismissed edit goes with it.
+	useEffect(() => {
+		text.retain(writtenIn(sealed.edits?.map((edit) => edit.recovery) ?? []));
+	}, [text, sealed.edits]);
+
+	// The dismissed row takes the focused button with it.
+	function dismissed(index: number) {
+		setStatus(m.refused_edits_dismissed());
+		requestAnimationFrame(() => {
+			const buttons = list.current?.querySelectorAll<HTMLElement>(
+				"[data-refused-dismiss]",
+			);
+			const next = buttons?.[Math.min(index, buttons.length - 1)];
+			(next ?? title.current)?.focus();
+		});
+	}
+
+	return (
+		<>
+			<p role="status" className="sr-only">
+				{status}
+			</p>
+			{failed && (
+				<div role="alert" className="flex flex-col items-start gap-2">
+					<p className="text-destructive">{m.refused_edits_load_failed()}</p>
+					<Button
+						variant="outline"
+						className="min-h-11 md:min-h-8"
+						onClick={() => {
+							for (const one of lists) if (one.failed) void one.store?.load();
+						}}
+					>
+						{m.action_retry()}
+					</Button>
+				</div>
+			)}
+			{loading && <p className="text-muted-foreground">{m.app_loading()}</p>}
+			{edits.length === 0 && !loading && !failed && (
+				<p className="text-muted-foreground">{m.refused_edits_empty()}</p>
+			)}
+			{sealed.edits?.some((edit) => edit.recovery) && (
+				<UnlockToRead userId={userId} message={m.private_edits_locked()} />
+			)}
+			{edits.length > 0 && (
+				<ul ref={list} className="flex flex-col divide-y">
+					{edits.map(({ edit, store }, index) => (
+						<RefusedEditRow
+							key={edit.id}
+							edit={edit}
+							privateText={text}
+							onCopied={() => setStatus(m.channel_copied_announcement())}
+							dismiss={async () => {
+								await store?.dismiss(edit.id);
+								dismissed(index);
+							}}
+						/>
+					))}
+				</ul>
+			)}
+		</>
+	);
+}
+
 function RefusedEditRow({
 	edit,
+	privateText,
 	onCopied,
 	dismiss,
 }: {
-	edit: RefusedEdit;
+	edit: Refusal;
+	privateText: PrivateText;
 	onCopied: () => void;
 	dismiss: () => Promise<void>;
 }) {
 	const [copied, setCopied] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const name = editTextLabel(edit.mutator, m.refused_edit_unknown);
+	const name = privateEditLabel(edit.mutator, m.refused_edit_unknown);
 
 	async function copy(field: string, text: string) {
 		setError(null);
@@ -192,21 +235,38 @@ function RefusedEditRow({
 				</Button>
 			</div>
 			<p>{reasonText(edit)}</p>
-			{edit.fields === null && (
-				<p className="text-muted-foreground">
-					{m.refused_edits_text_dropped()}
-				</p>
+			{"recovery" in edit ? (
+				edit.recovery ? (
+					<PrivateEditFields
+						text={privateText}
+						recovery={edit.recovery}
+						onCopied={onCopied}
+						testId="refused-edit-text"
+					/>
+				) : (
+					<p className="text-muted-foreground">
+						{m.refused_edits_private_unavailable()}
+					</p>
+				)
+			) : (
+				<>
+					{edit.fields === null && (
+						<p className="text-muted-foreground">
+							{m.refused_edits_text_dropped()}
+						</p>
+					)}
+					{edit.fields?.map(({ field, text }) => (
+						<EditTextField
+							key={field}
+							field={field}
+							text={text}
+							copied={copied === field}
+							onCopy={() => void copy(field, text)}
+							testId="refused-edit-text"
+						/>
+					))}
+				</>
 			)}
-			{edit.fields?.map(({ field, text }) => (
-				<EditTextField
-					key={field}
-					field={field}
-					text={text}
-					copied={copied === field}
-					onCopy={() => void copy(field, text)}
-					testId="refused-edit-text"
-				/>
-			))}
 			{error && (
 				<p role="alert" className="text-destructive">
 					{error}

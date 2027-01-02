@@ -39,6 +39,8 @@ export class KeyringError extends Error {
 
 export type KeyringOptions = {
 	clearDeviceStore?: () => Promise<void>;
+	/** Called when a workspace key was added, replaced or removed. Not on lock. */
+	onKeysChanged?: () => void;
 	// Injected so the max-age transition is testable. Nothing in this module
 	// reads Date.now() directly: a module-scope clock cannot be pinned, and an
 	// unpinnable expiry is an untestable one.
@@ -77,12 +79,16 @@ export type Keyring = {
 	 * LONGER timeout would lock the user out -- the opposite of the request.
 	 */
 	setMaxAge: (ms: number) => void;
+	/** Time until it locks by itself. Undefined unless it is unlocked. */
+	remainingMs: () => number | undefined;
 	/** Records activity from this account's tab, using the event's time. */
 	recordActivity: (at: number) => void;
 	clear: () => Promise<void>;
 	privateKey: () => Uint8Array;
 	putWdk: (workspaceId: string, version: number, wdk: Uint8Array) => void;
 	wdkFor: (workspaceId: string, version: number) => Uint8Array | undefined;
+	/** A new number for every unlock. Undefined while there is none. */
+	generation: () => number | undefined;
 	retainWdks: (
 		held: readonly { workspaceId: string; keyVersion: number }[],
 	) => void;
@@ -186,6 +192,10 @@ export function createKeyring(options: KeyringOptions): Keyring {
 		setMaxAge(ms) {
 			maxAgeMs = ms;
 		},
+		remainingMs() {
+			if (state() !== "ready") return undefined;
+			return lastActivity + maxAgeMs - options.now();
+		},
 		recordActivity(at) {
 			// A tab can receive a delayed event on resume. Accept it only if
 			// activity was continuous across the idle deadline.
@@ -222,20 +232,26 @@ export function createKeyring(options: KeyringOptions): Keyring {
 			if (previous?.every((byte, index) => byte === wdk[index])) return;
 			previous?.fill(0);
 			wdks.set(id, wdk.slice());
+			options.onKeysChanged?.();
 		},
 		wdkFor(workspaceId, version) {
 			if (state() !== "ready") return undefined;
 			return wdks.get(`${workspaceId}:${version}`);
 		},
+		generation() {
+			return state() === "ready" ? epoch : undefined;
+		},
 		retainWdks(held) {
 			const ids = new Set(
 				held.map((row) => `${row.workspaceId}:${row.keyVersion}`),
 			);
+			const before = wdks.size;
 			for (const [id, wdk] of wdks) {
 				if (ids.has(id)) continue;
 				wdk.fill(0);
 				wdks.delete(id);
 			}
+			if (wdks.size !== before) options.onKeysChanged?.();
 		},
 	};
 }

@@ -62,6 +62,7 @@ it.each<[string, Partial<EarlierEditsScan>, string[]]>([
 			<EarlierEditsNotice
 				scan={{ found: [], incomplete: false, ...scan }}
 				recovery={{
+					userId: "a",
 					load: async () => ({ edits: [], incomplete: false }),
 					canDownload: true,
 					isCurrent: () => true,

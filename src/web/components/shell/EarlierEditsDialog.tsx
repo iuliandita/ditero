@@ -9,17 +9,22 @@ import {
 	DialogTrigger,
 } from "@/components/ui/dialog";
 import { m } from "../../../paraglide/messages.js";
+import { usePrivateText } from "../../hooks/usePrivateField.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { FilePickerCancelledError } from "../../lib/e2e/download.ts";
+import { type PrivateText, writtenIn } from "../../lib/e2e/private-text.ts";
 import type { AttachmentRuntime } from "../../lib/e2e/runtime.ts";
 import {
 	type EarlierEditRecovery,
 	earlierEditRecoveryJson,
+	exportableEdits,
 } from "../../lib/earlier-edit-recovery.ts";
 import { downloadLocalTextFile } from "../../lib/local-file-download.ts";
-import { EditTextField, editTextLabel } from "./EditTextField.tsx";
+import { EditTextField, privateEditLabel } from "./EditTextField.tsx";
+import { PrivateEditFields, UnlockToRead } from "./PrivateEditText.tsx";
 
 type RecoveryActions = {
+	userId: string;
 	load: (signal: AbortSignal) => Promise<EarlierEditRecovery>;
 	canDownload: boolean;
 	pickFile?: AttachmentRuntime["pickFile"];
@@ -58,6 +63,7 @@ export function EarlierEditsDialog(actions: RecoveryActions) {
 }
 
 function EarlierEditsContent({
+	userId,
 	load,
 	canDownload,
 	pickFile,
@@ -69,6 +75,7 @@ function EarlierEditsContent({
 	const [saveFailed, setSaveFailed] = useState(false);
 	const [saving, setSaving] = useState(false);
 	const save = useRef<AbortController | null>(null);
+	const text = usePrivateText(userId);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Refresh rereads the same local databases.
 	useEffect(() => {
@@ -85,9 +92,13 @@ function EarlierEditsContent({
 		return () => controller.abort();
 	}, [load, revision, isCurrent]);
 	useEffect(() => () => save.current?.abort(), []);
+	// A refresh can find fewer edits. The text of the others goes.
+	useEffect(() => {
+		text.retain(writtenIn(recovery?.edits.map((edit) => edit.sealed) ?? []));
+	}, [text, recovery]);
 
 	async function download() {
-		if (!recovery?.edits.length || save.current || !isCurrent()) return;
+		if (!recovery || !downloadable || save.current || !isCurrent()) return;
 		const controller = new AbortController();
 		save.current = controller;
 		setSaving(true);
@@ -123,7 +134,9 @@ function EarlierEditsContent({
 	}
 
 	const waiting = !recovery || saving;
-	const downloadable = canDownload && !!recovery?.edits.length;
+	const exported = recovery ? exportableEdits(recovery).length : 0;
+	const downloadable = canDownload && exported > 0;
+	const sealed = recovery?.edits.some((edit) => edit.sealed);
 	return (
 		<>
 			<div className="flex flex-wrap gap-2">
@@ -159,7 +172,13 @@ function EarlierEditsContent({
 					className="text-muted-foreground"
 				>
 					{m.sync_earlier_recovery_plaintext()}
+					{recovery && exported < recovery.edits.length && (
+						<> {m.sync_earlier_recovery_private_left_out()}</>
+					)}
 				</p>
+			)}
+			{sealed && (
+				<UnlockToRead userId={userId} message={m.private_edits_locked()} />
 			)}
 			{saveFailed && (
 				<p role="alert" className="text-destructive">
@@ -189,6 +208,7 @@ function EarlierEditsContent({
 							// biome-ignore lint/suspicious/noArrayIndexKey: The chain position identifies this row within the snapshot.
 							key={index}
 							edit={edit}
+							privateText={text}
 							isCurrent={isCurrent}
 							onCopied={() => setStatus(m.channel_copied_announcement())}
 						/>
@@ -201,10 +221,12 @@ function EarlierEditsContent({
 
 function EarlierEditRow({
 	edit,
+	privateText,
 	isCurrent,
 	onCopied,
 }: {
 	edit: EarlierEditRecovery["edits"][number];
+	privateText: PrivateText;
 	isCurrent: () => boolean;
 	onCopied: () => void;
 }) {
@@ -225,7 +247,7 @@ function EarlierEditRow({
 			<div className="flex min-w-0 flex-col gap-2">
 				<h3 className="font-medium">
 					{edit.mutator
-						? editTextLabel(edit.mutator, m.sync_earlier_recovery_no_text)
+						? privateEditLabel(edit.mutator, m.sync_earlier_recovery_no_text)
 						: m.sync_earlier_recovery_unsupported()}
 				</h3>
 				{edit.fields.map(({ field, text }) => (
@@ -238,6 +260,15 @@ function EarlierEditRow({
 						testId="earlier-edit-text"
 					/>
 				))}
+				{edit.sealed && (
+					<PrivateEditFields
+						text={privateText}
+						recovery={edit.sealed}
+						isCurrent={isCurrent}
+						onCopied={onCopied}
+						testId="earlier-edit-text"
+					/>
+				)}
 				{failed && (
 					<p role="alert" className="text-destructive">
 						{m.refused_edits_copy_failed()}

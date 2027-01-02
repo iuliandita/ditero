@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SEALED_TEXT_PREFIX } from "../../domain/e2e/text.ts";
+import { encodeBytes } from "../../domain/e2e/wire.ts";
+import { newPrivateId } from "../../domain/private-workspace.ts";
 import {
+	browserPrivateRefusedEdits,
 	browserRefusedEdits,
 	createRefusedEdits,
 	type RefusedEditSource,
 } from "./refused-edits.ts";
+
+const SEALED = `${SEALED_TEXT_PREFIX}1.${encodeBytes(new Uint8Array(92))}`;
 
 const edit = (id: string) => ({
 	id,
@@ -147,4 +153,48 @@ it("refuses another account's list and reuses an unchanged one", async () => {
 	);
 	fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
 	await expect(source.load(null)).rejects.toThrow("503");
+});
+
+it("asks for private edits by themselves, as the account on this page", async () => {
+	const recovery = {
+		workspaceId: newPrivateId(),
+		id: newPrivateId(),
+		keyVersion: 1,
+		fields: { "task.title": SEALED },
+	};
+	const listed = { ...edit("a"), mutator: "privateTask.update" };
+	const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+		Response.json({
+			owner: "me",
+			edits: [
+				{ ...listed, recovery },
+				// Something only a later version can read.
+				{ ...listed, id: "b", recovery: { ...recovery, keyVersion: 2 } },
+			],
+		}),
+	);
+	vi.stubGlobal("fetch", fetch);
+	const source = browserPrivateRefusedEdits("me");
+	const loaded = await source.load('"1"');
+	expect(loaded?.edits.map(({ recovery }) => recovery)).toEqual([
+		recovery,
+		null,
+	]);
+	await source.dismiss("a");
+	const account = { "x-ditero-e2e-account": "me" };
+	expect(fetch.mock.calls.map(([url, { headers }]) => [url, headers])).toEqual([
+		["/api/refused-edits?private=1", { ...account, "if-none-match": '"1"' }],
+		[
+			"/api/refused-edits/private/dismiss",
+			{ ...account, "content-type": "application/json" },
+		],
+	]);
+	await expect(browserPrivateRefusedEdits("other").load(null)).rejects.toThrow(
+		"changed accounts",
+	);
+	// A server without this list answers with the ordinary one.
+	fetch.mockResolvedValueOnce(
+		Response.json({ owner: "me", edits: [edit("a")] }),
+	);
+	await expect(source.load(null)).rejects.toThrow();
 });

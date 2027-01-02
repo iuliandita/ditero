@@ -8,6 +8,7 @@ import {
 	deriveSyncPhase,
 	OFFLINE_EDIT_WINDOW_MS,
 	refuseUnsavedOfflineEdits,
+	type TextKind,
 	trackMutations,
 	watchQueuedEdits,
 	ZERO_HIDDEN_REASON,
@@ -268,22 +269,22 @@ describe("createSyncTracker", () => {
 	it("flags a refused text until the list of kept edits shows it", async () => {
 		const tracker = createSyncTracker();
 		const onTextRefused = vi.fn();
-		tracker.onTextRefused(onTextRefused);
-		const refuse = (hasText: boolean) => {
+		tracker.onTextRefused("standard", onTextRefused);
+		const refuse = (text: TextKind | null) => {
 			tracker.track(
 				{ client: Promise.resolve(ok), server: Promise.resolve(appError) },
-				hasText,
+				text,
 			);
 			return flush();
 		};
-		await refuse(true);
+		await refuse("standard");
 		expect(onTextRefused).toHaveBeenCalledOnce();
 		expect(tracker.getSnapshot().rejected).toBe(true);
-		tracker.textRefusalListed();
+		tracker.textRefusalListed("standard");
 		expect(tracker.getSnapshot().rejected).toBe(false);
-		await refuse(false);
+		await refuse(null);
 		expect(onTextRefused).toHaveBeenCalledOnce();
-		tracker.textRefusalListed();
+		tracker.textRefusalListed("standard");
 		expect(tracker.getSnapshot().rejected).toBe(true);
 	});
 
@@ -295,10 +296,15 @@ describe("createSyncTracker", () => {
 		expect(tracker.getSnapshot().pending).toBe(0);
 	});
 
-	it("loads the list after a private refusal, and keeps the notice the list cannot replace", async () => {
+	it.each([
+		["hands a private refusal over to the list of private edits", true],
+		["keeps the notice of a private refusal that no list can show", false],
+	])("%s", async (_, hasList) => {
 		const tracker = createSyncTracker();
 		const onTextRefused = vi.fn();
-		tracker.onTextRefused(onTextRefused);
+		const onStandardRefused = vi.fn();
+		tracker.onTextRefused("standard", onStandardRefused);
+		if (hasList) tracker.onTextRefused("private", onTextRefused);
 		const zero = {
 			mutate: (_request: unknown) => ({
 				client: Promise.resolve(ok),
@@ -317,13 +323,21 @@ describe("createSyncTracker", () => {
 					...args,
 				},
 			});
-		edit({ priority: 1 });
-		await flush();
-		expect(onTextRefused).not.toHaveBeenCalled();
 		edit({ notes: SEALED });
 		await flush();
-		expect(onTextRefused).toHaveBeenCalledOnce();
-		tracker.textRefusalListed();
+		expect(onTextRefused).toHaveBeenCalledTimes(hasList ? 1 : 0);
+		expect(tracker.getSnapshot().rejected).toBe(true);
+		tracker.textRefusalListed("standard");
+		expect(tracker.getSnapshot().rejected).toBe(true);
+		tracker.textRefusalListed("private");
+		expect(tracker.getSnapshot().rejected).toBe(!hasList);
+
+		// Without text there is nothing to list.
+		edit({ priority: 1 });
+		await flush();
+		expect(onTextRefused).toHaveBeenCalledTimes(hasList ? 1 : 0);
+		expect(onStandardRefused).not.toHaveBeenCalled();
+		tracker.textRefusalListed("private");
 		expect(tracker.getSnapshot().rejected).toBe(true);
 		tracker.dismissRejection();
 		expect(tracker.getSnapshot().rejected).toBe(false);
@@ -424,7 +438,7 @@ it.each([
 ])("looks for a kept edit after %s %j is refused: %i", async (mutatorName, args, calls) => {
 	const tracker = createSyncTracker();
 	const onTextRefused = vi.fn();
-	tracker.onTextRefused(onTextRefused);
+	tracker.onTextRefused("standard", onTextRefused);
 	const zero = {
 		mutate: (_request: unknown) => ({
 			client: Promise.resolve(ok),

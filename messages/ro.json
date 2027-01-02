@@ -1688,6 +1688,16 @@
 	"private_edits_refused": "Ditero nu poate salva o modificare dintr-un spațiu de lucru privat, iar modificările de după ea așteaptă. Renunță la ea ca să continui.",
 	"private_edits_waiting": "Unele modificări dintr-un spațiu de lucru privat nu sunt încă salvate. Ține pagina deschisă și încearcă din nou.",
 	"private_edits_locked": "Deblochează spațiul de lucru ca să vezi ce ai scris.",
+	"nav_private": "Privat",
+	"private_lists_locked": "Deblochează ca să-ți vezi listele private.",
+	"private_lists_load_failed": "Listele private nu au putut fi încărcate. Încearcă din nou sau reîncarcă pagina.",
+	"private_list_not_found": "Lista aceasta privată nu a fost găsită.",
+	"private_text_missing_key": "Dispozitivul acesta nu are încă cheia pentru acest text.",
+	"private_text_unsupported": "Textul acesta a fost scris cu o versiune mai nouă de Ditero. Actualizează ca să-l citești.",
+	"private_text_malformed": "Textul acesta este deteriorat și nu poate fi citit.",
+	"private_text_not_verified": "Ditero nu a putut confirma că textul acesta este autentic, așa că nu îl afișează.",
+	"refused_edits_private_unavailable": "Textul acestei modificări nu a fost păstrat sau versiunea aceasta nu îl poate citi.",
+	"sync_earlier_recovery_private_left_out": "Modificările din spațiile de lucru private nu sunt în fișier. Copiază-le din listă.",
 	"private_edits_count": [
 		{
 			"declarations": ["input count", "local countNum = count: number"],

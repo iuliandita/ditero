@@ -10,6 +10,9 @@ import {
 	Zero,
 } from "@rocicorp/zero";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { SEALED_TEXT_PREFIX } from "../../domain/e2e/text.ts";
+import { encodeBytes } from "../../domain/e2e/wire.ts";
+import { newPrivateId } from "../../domain/private-workspace.ts";
 import {
 	earlierEditRecoveryJson,
 	readRecoveryGroups,
@@ -18,6 +21,8 @@ import {
 	readEarlierUnsyncedEdits,
 	scanEarlierUnsyncedEdits,
 } from "./earlier-edits.ts";
+
+const SEALED = `${SEALED_TEXT_PREFIX}1.${encodeBytes(new Uint8Array(92))}`;
 
 const original = createSchema({
 	tables: [table("item").columns({ id: string() }).primaryKey("id")],
@@ -50,6 +55,11 @@ const mutators = defineMutators({
 		complete: defineMutator(async () => {}),
 	},
 	future: { publish: defineMutator(async () => {}) },
+	privateList: { create: defineMutator(async () => {}) },
+	privateTask: {
+		update: defineMutator(async () => {}),
+		delete: defineMutator(async () => {}),
+	},
 	template: {
 		save: defineMutator(async () => {}),
 		instantiateContent: defineMutator(async () => {}),
@@ -685,4 +695,71 @@ it("projects only known authored fields into the viewer and the versioned export
 	const file = earlierEditRecoveryJson(recovery);
 	expect(file).not.toContain("secret-");
 	expect(JSON.parse(file)).toEqual({ version: 1, ...recovery });
+});
+
+it("keeps private edits sealed for the viewer and out of the export", async () => {
+	const user = randomUUID();
+	const earlier = open(user);
+	await add(earlier, "Standard edit");
+	const row = {
+		workspaceId: newPrivateId(),
+		id: newPrivateId(),
+		keyVersion: 1,
+	};
+	const actedAt = 1_700_000_000_000;
+	await mutate(earlier, mutators.privateTask.update, {
+		...row,
+		actedAt,
+		title: SEALED,
+		notes: null,
+	});
+	await mutate(earlier, mutators.privateTask.update, {
+		...row,
+		actedAt,
+		priority: 1,
+	});
+	// The row is gone. Its text is not.
+	await mutate(earlier, mutators.privateTask.delete, row);
+	await close(earlier);
+	const current = open(user, updated);
+	await current.pendingMutations();
+	await close(current);
+	const recovery = await readEarlierUnsyncedEdits(current.idbName);
+	const textless = { mutator: "privateTask.update", fields: [] };
+	expect(recovery).toEqual({
+		edits: [
+			task("Standard edit"),
+			{ ...textless, sealed: { ...row, fields: { "task.title": SEALED } } },
+			textless,
+			{ mutator: "privateTask.delete", fields: [] },
+		],
+		incomplete: false,
+	});
+	const file = earlierEditRecoveryJson(recovery);
+	expect(JSON.parse(file)).toEqual({
+		version: 1,
+		edits: [task("Standard edit")],
+		incomplete: false,
+	});
+	expect(file).not.toMatch(/dtxt|dpriv|private/);
+});
+
+it("says the list is incomplete when a private edit cannot be read", async () => {
+	const user = randomUUID();
+	const earlier = open(user);
+	await mutate(earlier, mutators.privateTask.update, {
+		workspaceId: newPrivateId(),
+		id: newPrivateId(),
+		keyVersion: 1,
+		actedAt: 1_700_000_000_000,
+		title: "never sealed",
+	});
+	await close(earlier);
+	const current = open(user, updated);
+	await current.pendingMutations();
+	await close(current);
+	expect(await readEarlierUnsyncedEdits(current.idbName)).toEqual({
+		edits: [{ mutator: "privateTask.update", fields: [] }],
+		incomplete: true,
+	});
 });

@@ -116,6 +116,8 @@ export function deriveSyncPhase({
 	return refusals === "unknown" ? "unchecked" : "synced";
 }
 
+export type TextKind = "standard" | "private";
+
 type TrackedMutation = { client: Promise<unknown>; server: Promise<unknown> };
 
 export type SyncSnapshot = {
@@ -134,9 +136,10 @@ export type SyncSnapshot = {
 // counted until the next connect, when Zero pushes the queue. From then on,
 // and for writes queued before this page loaded, `watchQueuedEdits` counts them.
 export function createSyncTracker() {
-	let onTextRefused: (() => void) | undefined;
-	// A refused edit with text, until it shows up in the list of kept edits.
-	let textRejected = false;
+	// Private edits are kept in a list of their own.
+	const onTextRefused: Partial<Record<TextKind, () => void>> = {};
+	// Refused edits with text, until they show up in the list of kept edits.
+	const textRejected = new Set<TextKind>();
 	let inFlight = 0;
 	let awaitingReconnect = 0;
 	let queued = 0;
@@ -159,7 +162,7 @@ export function createSyncTracker() {
 	function publish() {
 		const next = {
 			pending: inFlight + awaitingReconnect + queued + unsent,
-			rejected: rejected || textRejected,
+			rejected: rejected || textRejected.size > 0,
 			sessionExpired,
 			authRejected,
 			storageFailed,
@@ -178,11 +181,7 @@ export function createSyncTracker() {
 		for (const listener of listeners) listener();
 	}
 
-	async function settle(
-		mutation: TrackedMutation,
-		hasText: boolean,
-		isPrivate: boolean,
-	) {
+	async function settle(mutation: TrackedMutation, text: TextKind | null) {
 		if (mutationResultFailure(await mutation.client) !== null) {
 			inFlight--;
 			publish();
@@ -192,25 +191,26 @@ export function createSyncTracker() {
 		inFlight--;
 		if (failure?.kind === "zero") awaitingReconnect++;
 		else if (failure?.kind === "app") {
-			// The list leaves private edits out, so it cannot take over the notice.
-			if (hasText && !isPrivate) textRejected = true;
+			// Without a list of private edits nothing can take over the notice.
+			if (text && (text === "standard" || onTextRefused.private))
+				textRejected.add(text);
 			else rejected = true;
 		}
 		publish();
-		if (failure?.kind === "app" && hasText) onTextRefused?.();
+		if (failure?.kind === "app" && text) onTextRefused[text]?.();
 	}
 
 	return {
-		track(mutation: TrackedMutation, hasText = false, isPrivate = false) {
+		track(mutation: TrackedMutation, text: TextKind | null = null) {
 			inFlight++;
 			publish();
-			void settle(mutation, hasText, isPrivate);
+			void settle(mutation, text);
 		},
-		onTextRefused(listener: () => void) {
-			onTextRefused = listener;
+		onTextRefused(kind: TextKind, listener: () => void) {
+			onTextRefused[kind] = listener;
 		},
-		textRefusalListed() {
-			textRejected = false;
+		textRefusalListed(kind: TextKind) {
+			textRejected.delete(kind);
 			publish();
 		},
 		connected() {
@@ -230,7 +230,7 @@ export function createSyncTracker() {
 		},
 		dismissRejection() {
 			rejected = false;
-			textRejected = false;
+			textRejected.clear();
 			publish();
 		},
 		setAuthRejected(value: boolean) {
@@ -262,19 +262,19 @@ export function createSyncTracker() {
 
 export type SyncTracker = ReturnType<typeof createSyncTracker>;
 
-function textOf(request: unknown): { hasText: boolean; isPrivate: boolean } {
+// Which list keeps the text of this edit, or null when it carries none.
+function textOf(request: unknown): TextKind | null {
 	const { mutator, args } = (request ?? {}) as {
 		mutator?: { mutatorName?: unknown };
 		args?: unknown;
 	};
 	const name = mutator?.mutatorName;
-	if (typeof name !== "string") return { hasText: false, isPrivate: false };
+	if (typeof name !== "string") return null;
 	if (isPrivateTextMutator(name))
-		return { hasText: privateRefusal(name, args) !== null, isPrivate: true };
-	return {
-		hasText: isKeptMutator(name) && authoredText(name, args).length > 0,
-		isPrivate: false,
-	};
+		return privateRefusal(name, args) ? "private" : null;
+	return isKeptMutator(name) && authoredText(name, args).length > 0
+		? "standard"
+		: null;
 }
 
 // Every write in the app goes through `zero.mutate(request)`, so wrapping it
@@ -287,8 +287,7 @@ export function trackMutations<Z extends { mutate: unknown }>(
 	const mutate = zero.mutate as (...args: unknown[]) => TrackedMutation;
 	const tracked = (...args: unknown[]) => {
 		const result = mutate(...args);
-		const { hasText, isPrivate } = textOf(args[0]);
-		tracker.track(result, hasText, isPrivate);
+		tracker.track(result, textOf(args[0]));
 		return result;
 	};
 	Object.assign(tracked, mutate);

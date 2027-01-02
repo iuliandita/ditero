@@ -21,7 +21,11 @@ import {
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 import { m } from "../../../paraglide/messages.js";
-import { useRefusedEdits, useSyncStatus } from "../../hooks/useSyncStatus.ts";
+import {
+	usePrivateRefusedEdits,
+	useRefusedEdits,
+	useSyncStatus,
+} from "../../hooks/useSyncStatus.ts";
 import { syncEndpointDetail } from "../../lib/sync-endpoint.ts";
 import type { SyncPhase } from "../../lib/sync-status.ts";
 import { confirmDraftDeparture } from "../../lib/task-draft-navigation.ts";
@@ -149,8 +153,12 @@ export function SyncIndicator({
 }) {
 	const { phase, pending, sessionExpired, rejected, dismissRejection } =
 		useSyncStatus();
-	const { store: refusedStore, edits, failed } = useRefusedEdits();
-	const refused = edits?.length ?? 0;
+	const refusedLists = [useRefusedEdits(), usePrivateRefusedEdits()];
+	const failed = refusedLists.some((list) => list.failed);
+	const refused = refusedLists.reduce(
+		(count, list) => count + (list.edits?.length ?? 0),
+		0,
+	);
 	const [listOpen, setListOpen] = useState(false);
 	const trigger = useRef<HTMLButtonElement>(null);
 	const confirm = useConfirm();
@@ -347,7 +355,10 @@ export function SyncIndicator({
 							size="sm"
 							className="self-start"
 							data-testid="sync-refused-retry"
-							onClick={() => void refusedStore?.load()}
+							onClick={() => {
+								for (const list of refusedLists)
+									if (list.failed) void list.store?.load();
+							}}
 						>
 							{m.action_retry()}
 						</Button>

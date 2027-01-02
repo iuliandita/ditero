@@ -179,6 +179,23 @@ describe("keyring", () => {
 		await ring.unlock("correct-horse");
 		expect(ring.wdkFor("ws_1", 1)).toBeUndefined();
 	});
+
+	it("numbers every unlock, and has no number while it is locked", async () => {
+		const ring = keyring(1_000);
+		expect(ring.generation()).toBeUndefined();
+		ring.discover(await enrolled());
+		expect(ring.generation()).toBeUndefined();
+		await ring.unlock("correct-horse");
+		const first = ring.generation();
+		expect(first).toBeDefined();
+		ring.lockNow();
+		expect(ring.generation()).toBeUndefined();
+		await ring.unlock("correct-horse");
+		expect(ring.generation()).not.toBe(first);
+		// Expiry counts as a lock as soon as it is due, without a poll.
+		clock += 1_000;
+		expect(ring.generation()).toBeUndefined();
+	});
 });
 
 // Walks every record in every store of every database and looks for the bytes.

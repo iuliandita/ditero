@@ -1,13 +1,17 @@
 import { useConnectionState } from "@rocicorp/zero/react";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { NO_REFUSED_EDITS } from "../lib/refused-edits.ts";
+import { NO_REFUSED_EDITS, type RefusedEdits } from "../lib/refused-edits.ts";
 import {
 	deriveSyncPhase,
 	OFFLINE_GRACE_MS,
 	SYNCING_DELAY_MS,
 	type SyncPhase,
 } from "../lib/sync-status.ts";
-import { useRefusedEditsStore, useSyncTracker } from "../lib/zero.tsx";
+import {
+	usePrivateRefusedEditsStore,
+	useRefusedEditsStore,
+	useSyncTracker,
+} from "../lib/zero.tsx";
 
 function subscribeOnline(onChange: () => void) {
 	window.addEventListener("online", onChange);
@@ -25,14 +29,19 @@ function subscribeVisibility(onChange: () => void) {
 
 const noSubscription = () => () => {};
 
-export function useRefusedEdits() {
-	const store = useRefusedEditsStore();
+function useRefusedList<Edit extends { id: string }>(
+	store: RefusedEdits<Edit> | null,
+) {
 	const { edits, failed } = useSyncExternalStore(
 		store?.subscribe ?? noSubscription,
 		() => store?.getSnapshot() ?? NO_REFUSED_EDITS,
 	);
 	return { store, edits, failed };
 }
+
+export const useRefusedEdits = () => useRefusedList(useRefusedEditsStore());
+export const usePrivateRefusedEdits = () =>
+	useRefusedList(usePrivateRefusedEditsStore());
 
 // True once `active` has held for `delayMs`; drops back immediately.
 function useHeld(active: boolean, delayMs: number): boolean {
@@ -56,6 +65,7 @@ export function useSyncStatus(): {
 	const connection = useConnectionState();
 	const tracker = useSyncTracker();
 	const refused = useRefusedEdits();
+	const refusedPrivate = usePrivateRefusedEdits();
 	const {
 		pending,
 		rejected,
@@ -87,11 +97,12 @@ export function useSyncStatus(): {
 			tabHidden,
 			pending: pendingShown,
 			rejected,
-			refusals: refused.edits?.length
-				? "kept"
-				: refused.failed
-					? "unknown"
-					: "none",
+			refusals:
+				refused.edits?.length || refusedPrivate.edits?.length
+					? "kept"
+					: refused.failed || refusedPrivate.failed
+						? "unknown"
+						: "none",
 			sessionExpired,
 			authRejected,
 			offlineSettled: graceElapsed || !browserOnline,

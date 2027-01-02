@@ -3,7 +3,9 @@ import { fetchWithConnectionCheck } from "./connection-required.ts";
 import type { AttachmentRuntime } from "./e2e/runtime.ts";
 import { fetchPublicConfig } from "./public-config.ts";
 import {
+	browserPrivateRefusedEdits,
 	browserRefusedEdits,
+	type PrivateRefusedEdit,
 	type RefusedEditSource,
 } from "./refused-edits.ts";
 import { fetchZeroToken } from "./zero-auth.ts";
@@ -14,6 +16,8 @@ type ZeroRuntimeOperations = {
 	// Absent on native hosts, which have no operation for these routes yet. A
 	// refused edit is then only announced.
 	refusedEdits?(userID: string): RefusedEditSource;
+	// The same for private workspaces. Only used where they are enabled.
+	privateRefusedEdits?(userID: string): RefusedEditSource<PrivateRefusedEdit>;
 };
 
 export type BrowserZeroRuntime = ZeroRuntimeOperations & {
@@ -47,6 +51,7 @@ export const browserZeroRuntime: BrowserZeroRuntime = {
 	fetchConfig: fetchPublicConfig,
 	getAuth: fetchZeroToken,
 	refusedEdits: browserRefusedEdits,
+	privateRefusedEdits: browserPrivateRefusedEdits,
 };
 
 // Browser storage stays keyed by the canonical userID alone.

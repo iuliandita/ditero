@@ -18,12 +18,12 @@ import {
 	isConnectionFailure,
 } from "../connection-required.ts";
 import type { UnlockedKeys } from "../private-edit-queue.ts";
-import { provideUnlockedKeys } from "../unlocked-keys.ts";
+import { type OpenKeys, provideUnlockedKeys } from "../unlocked-keys.ts";
 import { recoverCiphertextStages } from "./ciphertext-staging.ts";
 import { createDeriver } from "./derive.ts";
 import { deviceId } from "./device-id.ts";
 import { createDeviceStore } from "./device-store.ts";
-import { watchIdleActivity } from "./idle-activity.ts";
+import { watchDeadline, watchIdleActivity } from "./idle-activity.ts";
 import { startKeyPoll } from "./key-poll.ts";
 import { createKeyring, KeyringError, type KeyringState } from "./keyring.ts";
 import {
@@ -114,9 +114,8 @@ const KeyringContext = createContext<KeyringContextValue | null>(null);
 
 // The keyring's expiry is evaluated on READ, deliberately (a timer that never
 // fires in a backgrounded tab would leave a key readable past its max age).
-// Nothing re-renders on its own, so the surfaces that display the state poll
-// for it. 15s is granular enough for a control whose shortest option is 15
-// minutes, and costs one comparison.
+// Nothing re-renders on its own: a timer checks at the deadline, and this poll
+// covers a tab whose timers were throttled or asleep then.
 const STATE_POLL_MS = 15_000;
 // Members request grants while the granter is already open, and no synced row
 // announces it, so an unlocked granter checks on the state poll's cadence.
@@ -205,6 +204,7 @@ export function KeyringProvider({
 	const deriver = useMemo(() => createDeriver(), []);
 	useEffect(() => () => deriver.dispose(), [deriver]);
 
+	const [heldKeys, setHeldKeys] = useState(0);
 	// Built once. `autoLockMinutes` is applied through setAutoLockMinutes below
 	// rather than by rebuilding on change: a rebuild drops the unlocked key, so
 	// choosing a LONGER timeout would lock the user out -- the opposite of the
@@ -219,6 +219,7 @@ export function KeyringProvider({
 					? CLOCK_ROLLBACK_TOLERANCE_MS
 					: undefined,
 				clearDeviceStore: scopeStore.clearDeviceKey,
+				onKeysChanged: () => setHeldKeys((count) => count + 1),
 				derive: (secret, salt, version) =>
 					deriver.derive(secret, salt, "passphrase", version),
 			}),
@@ -250,6 +251,7 @@ export function KeyringProvider({
 	);
 
 	const [state, setState] = useState<KeyringState>("unenrolled");
+	const [generation, setGeneration] = useState<number>();
 	const [identity, setIdentity] = useState<IdentityResponse | null>(null);
 	const [ready, setReady] = useState(false);
 	const [available, setAvailable] = useState(true);
@@ -315,7 +317,8 @@ export function KeyringProvider({
 			previous.current = next;
 		}
 		setState(next);
-	}, [session]);
+		setGeneration(keyring.generation());
+	}, [keyring, session]);
 
 	// Dropping an identity retires every operation started with its private key.
 	const retireWorkspaceKeys = useCallback(() => {
@@ -802,6 +805,12 @@ export function KeyringProvider({
 		if (browser) return watchIdleActivity(userId, keyring, sync);
 	}, [browser, keyring, sync, userId]);
 
+	// After the effect above, which applies a changed auto-lock time.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: A shorter time needs an earlier timer.
+	useEffect(() => {
+		if (state === "ready") return watchDeadline(keyring, sync);
+	}, [autoLockMinutes, keyring, state, sync]);
+
 	useEffect(() => {
 		const timer = setInterval(sync, STATE_POLL_MS);
 		return () => clearInterval(timer);
@@ -927,15 +936,44 @@ export function KeyringProvider({
 		[keyring],
 	);
 
-	// The count changes with the keys themselves, which are not state.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: New keys must be announced again.
-	useLayoutEffect(
-		() =>
-			state === "ready"
-				? provideUnlockedKeys({ userId, activeKey })
-				: undefined,
-		[activeKey, offlineKeyCount, state, userId],
+	const key = useCallback<OpenKeys["key"]>(
+		(workspaceId, keyVersion) =>
+			retired.current ? undefined : keyring.wdkFor(workspaceId, keyVersion),
+		[keyring],
 	);
+	const settled = workspaceRead !== "pending";
+
+	// The keys themselves are not state, so their changes are counted. The
+	// generation changes when a lock and an unlock are rendered as one.
+	const withdraw = useRef<() => void>(undefined);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: New keys must be announced again.
+	useLayoutEffect(() => {
+		const previous = withdraw.current;
+		withdraw.current =
+			state === "ready"
+				? provideUnlockedKeys({
+						userId,
+						activeKey,
+						key,
+						generation: () =>
+							retired.current ? undefined : keyring.generation(),
+						settled,
+					})
+				: undefined;
+		// Only now: no keys in between would read as a lock and close all text.
+		previous?.();
+	}, [
+		activeKey,
+		generation,
+		heldKeys,
+		key,
+		keyring,
+		offlineKeyCount,
+		settled,
+		state,
+		userId,
+	]);
+	useLayoutEffect(() => () => withdraw.current?.(), []);
 
 	const value = useMemo<KeyringContextValue>(
 		() => ({

@@ -130,6 +130,11 @@ const logged = (...texts: string[]) =>
 const logs = (...texts: string[]) =>
 	vi.waitFor(() => expect(logged(...texts)).toBe(true), 3000);
 
+const privateRefusedEdits = vi.fn(() => ({
+	load: async () => ({ version: null, edits: [] }),
+	dismiss: async () => {},
+}));
+
 async function startApp(userID = randomUUID(), privateWorkspaces?: true) {
 	let shown = true;
 	const runtime = {
@@ -142,6 +147,7 @@ async function startApp(userID = randomUUID(), privateWorkspaces?: true) {
 				privateWorkspaces,
 			}) as never,
 		getAuth: async () => "unused",
+		privateRefusedEdits,
 	};
 	const App = () =>
 		shown ? (
@@ -168,12 +174,14 @@ async function startApp(userID = randomUUID(), privateWorkspaces?: true) {
 it.each([
 	true,
 	undefined,
-] as const)("mounts the private Karma subscription according to the server capability (%s)", async (capability) => {
+] as const)("mounts the private Karma subscription and refusal list according to the server capability (%s)", async (capability) => {
 	made.useQuery.mockClear();
+	privateRefusedEdits.mockClear();
 	await startApp(randomUUID(), capability);
 	expect(
 		made.useQuery.mock.calls.map(([request]) => request.query.queryName),
 	).toEqual(capability ? ["karma.mine", "privateKarmaEvents.mine"] : []);
+	expect(privateRefusedEdits).toHaveBeenCalledTimes(capability ? 1 : 0);
 });
 
 function done<T>(request: IDBRequest<T>) {
