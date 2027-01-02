@@ -1386,6 +1386,8 @@
 	"member_remove_confirm_body": "{name} verliert den Zugriff auf alle Listen in {workspace} und wird von zugewiesenen Aufgaben entfernt. Von {name} erstellte Listen, Ansichten und Kommentare bleiben erhalten.",
 	"member_remove_confirm_action": "Entfernen",
 	"member_last_owner_reason": "Der letzte Inhaber kann nicht geändert oder entfernt werden.",
+	"member_role_unconfirmed": "Die Rolle Inhaber oder Admin muss bestätigt werden. Wähle die Rolle unter „Mitglieder“ noch einmal aus.",
+	"member_role_browser_note": "Die Rolle Inhaber oder Admin kannst du nur im Browser vergeben. Öffne dort deinen Server und ändere die Rolle unter „Mitglieder“. Möglicherweise musst du dich anmelden.",
 	"person_you_suffix": "(du)",
 	"copied_to_clipboard": "In die Zwischenablage kopiert.",
 	"email_placeholder": "name@example.com",

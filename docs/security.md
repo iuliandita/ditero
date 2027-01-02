@@ -104,11 +104,20 @@ the same confirmation. Without it the server returns 403, creates nothing, sends
 mail and leaves the invitation limit untouched. An invitation that is refused for
 another reason keeps the confirmation until it expires. A managed account spends it
 just before the account is created, so a later failure asks again. Member and
-Viewer invitations, revoking an invitation, changing the role of an existing member
-and notification channels need no confirmation. Closing either dialog stops a request
-that was not sent yet. One the server already accepted stays: the invitation is
-listed as pending, the account as a member. Reload tabs that were open during the
-upgrade.
+Viewer invitations, revoking an invitation and notification channels need no
+confirmation. Closing either dialog stops a request that was not sent yet. One the
+server already accepted stays: the invitation is listed as pending, the account as a
+member. Reload tabs that were open during the upgrade.
+
+Raising an existing member to Admin or Owner, including Admin to Owner, needs the same
+confirmation. It goes through `POST /api/membership/role`, which applies the rules of
+every other role change and spends the confirmation in the transaction that changes
+the role. Sync cannot carry a confirmation, so the server refuses a raise that arrives
+there, whichever client sent it, and the member keeps the earlier role. A raise that an
+older client queued while offline is refused the same way and appears under refused
+edits. Lowering a role and changing between Member and Viewer need no confirmation and
+still work offline. A raise needs a connection. The Android and desktop apps cannot
+confirm it and offer to open the browser instead.
 
 Passkey enrollment checks the confirmation before issuing and before accepting
 the WebAuthn challenge. Browser cookies carry the confirmation only to the

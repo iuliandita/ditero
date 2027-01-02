@@ -393,6 +393,65 @@ test("keeps the names and template outline of newly supported refusals in the ex
 	);
 });
 
+test("a raise that was queued for sync is refused and listed, and works once confirmed", async () => {
+	const owner = await person();
+	const member = await person();
+	const id = `member-${randomUUID()}`;
+	await admin.query(
+		"insert into membership (id, user_id, workspace_id, role) values ($1, $2, $3, 'member')",
+		[id, member.userId, owner.workspaceId],
+	);
+	const role = async () =>
+		(await admin.query("select role from membership where id = $1", [id]))
+			.rows[0].role;
+	const edit = (role: string) => ({
+		name: "membership.setRole",
+		args: { id, role },
+	});
+	expect(await push(owner, pushBody([edit("admin"), edit("viewer")]))).toEqual([
+		"app",
+		"ok",
+	]);
+	expect(await role()).toBe("viewer");
+	expect((await list(owner)).edits).toMatchObject([
+		{
+			mutator: "membership.setRole",
+			reason: "role_confirmation_required",
+			fields: [],
+		},
+	]);
+
+	const secret = "pw-123456";
+	const context = await auth.$context;
+	await admin.query(
+		`insert into account (id, account_id, provider_id, user_id, password, created_at, updated_at)
+		 values ($1, $2, 'credential', $2, $3, now(), now())`,
+		[randomUUID(), owner.userId, await context.password.hash(secret)],
+	);
+	const raise = (cookie = owner.cookie) =>
+		call(owner, "/api/membership/role", {
+			headers: { cookie },
+			body: { id, role: "admin" },
+		});
+	const refused = await raise();
+	expect(refused.status).toBe(403);
+	expect(await refused.json()).toMatchObject({
+		code: "PASSWORD_CONFIRMATION_REQUIRED",
+	});
+	expect(await role()).toBe("viewer");
+	const confirmed = await call(owner, "/api/auth/confirm-sign-in-factor", {
+		body: { action: "raise-member-role", password: secret },
+	});
+	expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+	const proof = confirmed.headers
+		.getSetCookie()
+		.map((line) => line.split(";", 1)[0])
+		.join("; ");
+	const raised = await raise(`${owner.cookie}; ${proof}`);
+	expect(raised.status, await raised.clone().text()).toBe(200);
+	expect(await role()).toBe("admin");
+});
+
 test("another user can neither read nor dismiss a row, in the routes or in SQL", async () => {
 	const [author, other] = [await person(), await person()];
 	await push(

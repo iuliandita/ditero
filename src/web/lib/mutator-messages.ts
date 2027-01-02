@@ -32,6 +32,7 @@ const MUTATOR_ERROR_MESSAGES: Record<MutatorErrorCode, (e: unknown) => string> =
 		label_name_taken: () => m.mutator_error_label_name_taken(),
 		habit_date_invalid: () => m.mutator_error_habit_date_invalid(),
 		habit_list_required: () => m.mutator_error_habit_list_required(),
+		role_confirmation_required: () => m.member_role_unconfirmed(),
 	};
 
 export function contentLimitMessage(

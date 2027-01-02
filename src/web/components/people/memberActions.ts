@@ -10,10 +10,10 @@ export type MemberActionHandlers = {
 	leave: (membershipId: string) => void;
 };
 
-// Client mirror of the membership mutator's gates. It never grants anything --
-// the mutator re-checks every rule -- it only keeps the menu from offering an
-// action that would be rejected. Keep in step with mutators.ts's membership
-// namespace; the two must agree or the UI offers dead controls.
+// Client mirror of the membership mutator's gates, which the raise route shares.
+// It never grants anything -- the server re-checks every rule -- it only keeps the
+// menu from offering an action that would be rejected. Keep in step with mutators.ts's
+// membership namespace; the two must agree or the UI offers dead controls.
 export function memberActions({
 	membershipId,
 	memberName,
@@ -23,6 +23,7 @@ export function memberActions({
 	ownerCount,
 	workspaceKind,
 	callerOwnsWorkspace = false,
+	savingRole = false,
 	handlers,
 }: {
 	membershipId: string;
@@ -33,6 +34,8 @@ export function memberActions({
 	ownerCount: number;
 	workspaceKind: "personal" | "shared" | null | undefined;
 	callerOwnsWorkspace?: boolean;
+	/** A raise is on its way; another change could overtake it. */
+	savingRole?: boolean;
 	handlers: MemberActionHandlers;
 }): RowAction[] {
 	const isAdmin = callerRole !== null && ADMIN_ROLES.has(callerRole);
@@ -67,6 +70,7 @@ export function memberActions({
 				label: ROLE_LABELS[r](),
 				// Only an owner may grant owner.
 				hidden: r === "owner" && !isOwner,
+				disabledReason: savingRole ? m.quiet_hours_saving() : undefined,
 				onSelect: () => handlers.setRole(membershipId, r),
 			})),
 		},

@@ -53,7 +53,8 @@ function push({
 	const refusals = refusalRecorder(
 		provider as never,
 		"user",
-		(candidate) => candidate === "task.update" || candidate === "task.move",
+		(candidate) =>
+			["task.update", "task.move", "membership.setRole"].includes(candidate),
 		() => false,
 	);
 	const response = handleMutateRequest({
@@ -186,4 +187,22 @@ it.each([
 	["", "other"],
 ])("reduces %j to a code", (message, reason) => {
 	expect(refusalReason(message)).toBe(reason);
+});
+
+it("keeps a role change only when it was refused for its confirmation", async () => {
+	const name = "membership.setRole";
+	const unconfirmed = push({
+		name,
+		mutate: () => {
+			throw new MutatorError("role_confirmation_required", "must be confirmed");
+		},
+	});
+	await unconfirmed.response;
+	expect(unconfirmed.inserts).toHaveLength(1);
+	expect(unconfirmed.inserts[0]).toContain("role_confirmation_required");
+	expect(unconfirmed.inserts[0]).toContain("{}");
+
+	const denied = push({ name, mutate: deny });
+	await denied.response;
+	expect(denied.inserts).toEqual([]);
 });

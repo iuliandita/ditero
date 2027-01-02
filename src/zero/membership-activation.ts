@@ -1,6 +1,7 @@
 import type { Transaction } from "@rocicorp/zero";
 import { canIssueInvite } from "../domain/invite.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
+import { type Role, raisesToAdmin } from "../domain/role.ts";
 import type { Schema } from "./schema.gen.ts";
 
 type Tx = Transaction<Schema>;
@@ -58,6 +59,7 @@ async function context(tx: Tx, actorId: string): Promise<void> {
 type Authority = {
 	workspaceId: string;
 	targetUserId: string;
+	targetRole: Role;
 	callerRole: string;
 	replacementUserId: string | null;
 };
@@ -192,20 +194,37 @@ async function lockAuthority(
 		throw new Error("access denied: cannot change your own membership");
 	if (remove && workspace[0].owner_id === targetUserId && !replacementUserId)
 		throw new Error("cannot remove the last owner");
-	return { workspaceId, targetUserId, callerRole, replacementUserId };
+	return {
+		workspaceId,
+		targetUserId,
+		targetRole: target.role as Role,
+		callerRole,
+		replacementUserId,
+	};
 }
 
-export async function lockMembershipRoleChange(
+export const roleConfirmationRequired = () =>
+	new MutatorError(
+		"role_confirmation_required",
+		"raising a role to owner or admin must be confirmed",
+	);
+
+// The HTTP route passes `confirm`, which spends the caller's proof. It runs after
+// lockAuthority, which holds the caller's user row as the proof check requires.
+export async function changeMembershipRole(
 	tx: Tx,
 	actorId: string,
-	membershipId: string,
-	nextRole: string,
-): Promise<string> {
-	const authority = await lockAuthority(tx, actorId, membershipId, false);
-	if (nextRole === "owner" && authority.callerRole !== "owner")
+	change: { id: string; role: Role },
+	confirm?: () => Promise<void>,
+): Promise<void> {
+	const authority = await lockAuthority(tx, actorId, change.id, false);
+	if (change.role === "owner" && authority.callerRole !== "owner")
 		throw new Error("access denied: only an owner may grant owner");
-	await revokeCreatorInvites(tx, authority, nextRole);
-	return authority.callerRole;
+	if (confirm) await confirm();
+	else if (raisesToAdmin(authority.targetRole, change.role))
+		throw roleConfirmationRequired();
+	await revokeCreatorInvites(tx, authority, change.role);
+	await tx.mutate.membership.update(change);
 }
 
 async function revokeCreatorInvites(

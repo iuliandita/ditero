@@ -25,12 +25,15 @@ unavailable in preview, redemption and invitation email.
 These are browser links. The Android and desktop `ditero://task` handlers accept
 task navigation only; invitation changes do not add native scheme destinations.
 
-`POST /api/invite/create` for the `owner` or `admin` role, and every
-`POST /api/account/managed`, need a one-use confirmation from the browser session.
-Without it they return 403 with `PASSWORD_CONFIRMATION_REQUIRED` or
-`SIGN_IN_CONFIRMATION_REQUIRED`; the page confirms the `create-admin-invite` or
-`create-managed-account` action and repeats the request. Both need a browser: the
-Android and desktop apps have no native operation for them. See
+`POST /api/invite/create` for the `owner` or `admin` role, every
+`POST /api/account/managed` and every `POST /api/membership/role` need a one-use
+confirmation from the browser session. Without it they return 403 with
+`PASSWORD_CONFIRMATION_REQUIRED` or `SIGN_IN_CONFIRMATION_REQUIRED`; the page confirms
+the `create-admin-invite`, `create-managed-account` or `raise-member-role` action and
+repeats the request. All three need a browser: the Android and desktop apps have no
+native operation for them. `POST /api/membership/role` takes `{ "id", "role" }` with a
+membership ID and `owner` or `admin`. Sync refuses those raises with
+`role_confirmation_required`. See
 [security](../security.md#authentication).
 
 The client generates a random PKCE verifier with 43 to 128 unreserved ASCII

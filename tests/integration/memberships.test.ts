@@ -230,18 +230,21 @@ describe("membership.setRole", () => {
 		);
 	});
 
-	test("owner can change a member to admin", async () => {
-		await call(
-			mutators.membership.setRole,
-			{ id: "mem-owner" },
-			{ id: membershipIds.member, role: "admin" },
-		);
-		expect((await membershipRow(membershipIds.member))?.role).toBe("admin");
-		await call(
-			mutators.membership.setRole,
-			{ id: "mem-owner" },
-			{ id: membershipIds.member, role: "member" },
-		);
+	// The HTTP route covers the same raises with a proof, in action-proof.test.ts.
+	test.each([
+		["mem-admin", "member", "admin"],
+		["mem-owner", "viewer", "admin"],
+		["mem-owner", "member", "owner"],
+		["mem-owner", "admin", "owner"],
+	] as const)("sync refuses %s raising the %s to %s", async (caller, target, role) => {
+		await expect(
+			call(
+				mutators.membership.setRole,
+				{ id: caller },
+				{ id: membershipIds[target], role },
+			),
+		).rejects.toThrow(/\[code:role_confirmation_required\]$/);
+		expect((await membershipRow(membershipIds[target]))?.role).toBe(target);
 	});
 
 	test("member cannot change anyone's role", async () => {
@@ -277,21 +280,6 @@ describe("membership.setRole", () => {
 		expect((await membershipRow(membershipIds.member))?.role).toBe("member");
 	});
 
-	test("owner can grant owner", async () => {
-		await call(
-			mutators.membership.setRole,
-			{ id: "mem-owner" },
-			{ id: membershipIds.viewer, role: "owner" },
-		);
-		expect((await membershipRow(membershipIds.viewer))?.role).toBe("owner");
-		// Restore: demote back to viewer (owner acting, another owner still exists).
-		await call(
-			mutators.membership.setRole,
-			{ id: "mem-owner" },
-			{ id: membershipIds.viewer, role: "viewer" },
-		);
-	});
-
 	test("admin cannot change an owner's role", async () => {
 		await expect(
 			call(
@@ -321,12 +309,10 @@ describe("membership.setRole", () => {
 			{ id: membershipIds.owner2, role: "admin" },
 		);
 		expect((await membershipRow(membershipIds.owner2))?.role).toBe("admin");
-		// Restore: owner promotes owner2 back (owner acting, so grant-owner is legal).
-		await call(
-			mutators.membership.setRole,
-			{ id: "mem-owner" },
-			{ id: membershipIds.owner2, role: "owner" },
-		);
+		await db
+			.update(tables.membership)
+			.set({ role: "owner" })
+			.where(eq(tables.membership.id, membershipIds.owner2));
 	});
 
 	test("caller cannot change their own role", async () => {

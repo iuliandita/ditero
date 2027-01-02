@@ -28,6 +28,7 @@ export const REFUSAL_REASONS = [
 	"content_limit",
 	"label_name_taken",
 	"unsupported",
+	"role_confirmation_required",
 	"other",
 ] as const;
 export type RefusalReason = (typeof REFUSAL_REASONS)[number];

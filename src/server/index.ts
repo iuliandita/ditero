@@ -95,6 +95,7 @@ import {
 	securityHeaders,
 } from "./http-policy.ts";
 import { sendInviteMail } from "./mail/invite-mail.ts";
+import { raiseMemberRole } from "./member-role.ts";
 import { nativeAttachmentRoutes } from "./native-auth/attachment-routes.ts";
 import { readJsonObject } from "./native-auth/contracts.ts";
 import { nativeE2ERoutes } from "./native-auth/e2e-routes.ts";
@@ -592,6 +593,26 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 			if (typeof token !== "string" || !token) return { valid: false };
 			return await previewInvite(token, db);
 		},
+		{ parse: "none" },
+	)
+	// Raising a member to Owner or Admin. Sync refuses it, because only an HTTP
+	// request can carry the confirmation. Every other role change stays in sync.
+	.post(
+		"/api/membership/role",
+		guardedPost(async (request, session) => {
+			const body = await readJsonObject(request);
+			if (!body.ok) return new Response("Bad Request", { status: body.status });
+			return raiseMemberRole(zdb, body.value, session.user.id, async (client) =>
+				(
+					await requireActionProof(
+						client,
+						request,
+						session,
+						"raise-member-role",
+					)
+				)(),
+			);
+		}),
 		{ parse: "none" },
 	)
 	// Managed ("kid") account: guardian session. Creates a restricted account under

@@ -14,6 +14,7 @@ export const MUTATOR_ERROR_CODES = [
 	"guardian_has_managed_members",
 	"habit_date_invalid",
 	"habit_list_required",
+	"role_confirmation_required",
 ] as const;
 
 export type MutatorErrorCode = (typeof MUTATOR_ERROR_CODES)[number];

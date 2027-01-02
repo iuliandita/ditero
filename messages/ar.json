@@ -1494,6 +1494,8 @@
 	"member_remove_confirm_body": "سيفقد {name} الوصول إلى كل قائمة في {workspace} ويُلغى تعيينه من مهامه. تبقى القوائم والعروض والتعليقات التي أنشأها كما هي.",
 	"member_remove_confirm_action": "إزالة",
 	"member_last_owner_reason": "لا يمكن تغيير آخر مالك أو إزالته.",
+	"member_role_unconfirmed": "يجب تأكيد دور المالك أو المشرف. اختر الدور من جديد في الأعضاء.",
+	"member_role_browser_note": "لا يمكنك منح دور المالك أو المشرف إلا في المتصفح. افتح خادمك هناك، ثم غيّر الدور في الأعضاء. قد تحتاج إلى تسجيل الدخول.",
 	"person_you_suffix": "(أنت)",
 	"copied_to_clipboard": "تم النسخ إلى الحافظة.",
 	"email_placeholder": "name@example.com",

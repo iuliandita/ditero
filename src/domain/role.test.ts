@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { ADMIN_ROLES, ROLES, WRITE_ROLES } from "./role.ts";
+import { ADMIN_ROLES, ROLES, raisesToAdmin, WRITE_ROLES } from "./role.ts";
 
 describe("role sets", () => {
 	test("ROLES lists every role exactly once", () => {
@@ -20,4 +20,17 @@ describe("role sets", () => {
 	test("every admin role is also a write role", () => {
 		for (const role of ADMIN_ROLES) expect(WRITE_ROLES.has(role)).toBe(true);
 	});
+});
+
+test("only a step up to admin or owner is a raise", () => {
+	const raises = ROLES.flatMap((from) =>
+		ROLES.filter((to) => raisesToAdmin(from, to)).map((to) => `${from}>${to}`),
+	);
+	expect(raises).toEqual([
+		"admin>owner",
+		"member>owner",
+		"member>admin",
+		"viewer>owner",
+		"viewer>admin",
+	]);
 });

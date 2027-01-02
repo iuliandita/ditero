@@ -994,6 +994,58 @@ test("membership: owner changes a member's role, then removes them", async ({
 	await b.close();
 });
 
+test("membership: making a member an admin confirms the password", async ({
+	page,
+	browser,
+}) => {
+	const ownerId = await signUp(page, uniqueEmail("raise-owner"));
+	await joinShared(ownerId, "owner");
+	const memberEmail = uniqueEmail("raise-member");
+	const other = await browser.newContext();
+	await joinShared(await signUp(await other.newPage(), memberEmail), "member");
+	await other.close();
+	await openSharedDesktop(page);
+	await openMembers(page);
+	const panel = page.getByTestId("members-panel");
+	const row = panel
+		.getByTestId("member-row")
+		.filter({ hasText: nameOf(memberEmail) });
+	const badge = (role: string) => row.getByText(role, { exact: true });
+	const choose = async (role: string) => {
+		await row.getByTestId("row-actions").click();
+		await page.locator('[data-slot="dropdown-menu-sub-trigger"]').click();
+		await page.getByTestId(`row-action-role:${role}`).click();
+		await expect(
+			page.locator('[data-slot="dropdown-menu-content"]'),
+		).toHaveCount(0);
+	};
+	await expect(badge("Member")).toBeVisible({ timeout: 15000 });
+
+	await page.context().setOffline(true);
+	await choose("admin");
+	await expect(panel.getByRole("alert")).toContainText("You're offline");
+	await page.context().setOffline(false);
+
+	await choose("admin");
+	const confirmation = passwordConfirmation(page);
+	await expect(confirmation.getByLabel("Current password")).toBeFocused();
+	await confirmation
+		.getByRole("button", { name: "Close", exact: true })
+		.click();
+	await expect(confirmation).toHaveCount(0);
+	await expect(row.getByTestId("row-actions")).toBeFocused();
+	await expect(badge("Member")).toBeVisible();
+
+	await choose("admin");
+	await confirmPassword(page);
+	await expect(badge("Admin")).toBeVisible({ timeout: 15000 });
+	await expect(panel.getByRole("alert")).toHaveCount(0);
+
+	await choose("member");
+	await expect(badge("Member")).toBeVisible();
+	await expect(confirmation).toHaveCount(0);
+});
+
 // --- Step 2: axe merge gate on the four sharing surfaces ---
 test("a11y: no serious/critical violations on the sharing surfaces", async ({
 	browser,

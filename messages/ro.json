@@ -1413,6 +1413,8 @@
 	"member_remove_confirm_body": "{name} pierde accesul la toate listele din {workspace} și este scos din sarcinile asignate. Listele, vizualizările și comentariile create rămân neatinse.",
 	"member_remove_confirm_action": "Elimină",
 	"member_last_owner_reason": "Ultimul proprietar nu poate fi schimbat sau eliminat.",
+	"member_role_unconfirmed": "Rolul de proprietar sau administrator trebuie confirmat. Alege din nou rolul în Membri.",
+	"member_role_browser_note": "Poți acorda rolul de proprietar sau administrator doar în browser. Deschide acolo serverul tău, apoi schimbă rolul în Membri. Este posibil să fie nevoie să te autentifici.",
 	"person_you_suffix": "(tu)",
 	"copied_to_clipboard": "Copiat în clipboard.",
 	"email_placeholder": "name@example.com",

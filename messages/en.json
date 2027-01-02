@@ -1386,6 +1386,8 @@
 	"member_remove_confirm_body": "{name} loses access to every list in {workspace} and is unassigned from their tasks. Lists, views and comments they created stay.",
 	"member_remove_confirm_action": "Remove",
 	"member_last_owner_reason": "The last owner cannot be changed or removed.",
+	"member_role_unconfirmed": "An Owner or Admin role has to be confirmed. Choose the role again under Members.",
+	"member_role_browser_note": "You can only give someone the Owner or Admin role in your browser. Open your server there, then change the role under Members. You may need to sign in.",
 	"person_you_suffix": "(you)",
 	"copied_to_clipboard": "Copied to clipboard.",
 	"email_placeholder": "name@example.com",
