@@ -397,6 +397,13 @@ device cannot learn that access has been removed. With the app shell cached, the
 can unlock saved keys for the last signed-in account after a reload. Files that must be fetched
 still need a connection. After **Forget this device**, unlock again while connected to save a
 fresh copy.
+
+Private workspaces are not available yet. The browser is ready to save their wrapped keys in a
+separate entry with the same scope, so neither key list can overwrite the other. A failed request
+for private keys, including an HTTP 401, 403 or 404, keeps the saved wraps and does not lock the
+browser. A valid private key list replaces them, even when the list is empty. Everything above that
+clears the local wraps clears this entry too.
+
 If the browser refuses to remove the saved keys, the site's storage settings can clear them.
 Android and desktop use their existing key storage and bridges. They still
 need a connection to discover the identity on startup, and their lock timer
