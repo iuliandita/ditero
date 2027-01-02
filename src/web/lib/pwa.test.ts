@@ -1,6 +1,15 @@
-import { describe, expect, it, vi } from "vitest";
-import { isPublicNavigation, navigationResponse } from "../service-worker.ts";
-import { activatePwaUpdate, canRegisterPwa } from "./pwa.ts";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+	hadPrivateFiles,
+	isPublicNavigation,
+	keepPrivateFiles,
+	navigationResponse,
+} from "../service-worker.ts";
+import {
+	activatePwaUpdate,
+	canRegisterPwa,
+	keepPrivateUiOffline,
+} from "./pwa.ts";
 
 describe("public PWA shell", () => {
 	it("never substitutes cached HTML for API, consent, queries, or HTTP failures", async () => {
@@ -215,4 +224,71 @@ it("asks about drafts before a PWA update retires the client", async () => {
 	await activatePwaUpdate(worker, retire, events, reload, confirm);
 	expect(confirm).toHaveBeenCalledBefore(retire);
 	expect(retire).toHaveBeenCalledBefore(reload);
+});
+
+describe("the private part of the app offline", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	function browserCaches(initial: Record<string, string[]>) {
+		const stores = new Map(
+			Object.entries(initial).map(([name, paths]) => [name, new Set(paths)]),
+		);
+		vi.stubGlobal("caches", {
+			keys: async () => [...stores.keys()],
+			open: async (name: string) => {
+				const paths = stores.get(name) ?? new Set<string>();
+				stores.set(name, paths);
+				return {
+					keys: async () =>
+						[...paths].map((path) => ({ url: `https://example.com${path}` })),
+					match: async (path: string) =>
+						paths.has(path) ? new Response() : undefined,
+					put: async (path: string) => void paths.add(path),
+				};
+			},
+		});
+		const fetched = vi.fn(async () => new Response("code"));
+		vi.stubGlobal("fetch", fetched);
+		return { stores, fetched };
+	}
+	const chunk = "/assets/private-ui-abcdefgh.js";
+
+	it("is kept once, and not at all if the server answers with a page", async () => {
+		const { stores, fetched } = browserCaches({});
+		await keepPrivateFiles("shell", [chunk]);
+		await keepPrivateFiles("shell", [chunk]);
+		expect(fetched).toHaveBeenCalledOnce();
+		expect([...(stores.get("shell") ?? [])]).toEqual([chunk]);
+
+		fetched.mockResolvedValueOnce(
+			new Response("", { headers: { "content-type": "text/html" } }),
+		);
+		const next = "/assets/private-ui-ijklmnop.js";
+		await expect(keepPrivateFiles("shell", [next])).rejects.toThrow();
+		expect([...(stores.get("shell") ?? [])]).toEqual([chunk]);
+	});
+
+	it("is recognized in an earlier version, whatever its hash", async () => {
+		browserCaches({ "ditero-public-shell-1": ["/assets/index-abcdefgh.js"] });
+		expect(await hadPrivateFiles()).toBe(false);
+		browserCaches({ "ditero-public-shell-1": [chunk] });
+		expect(await hadPrivateFiles()).toBe(true);
+		browserCaches({ "another-app": [chunk] });
+		expect(await hadPrivateFiles()).toBe(false);
+	});
+
+	it("is asked for through the worker, where there is one", async () => {
+		const postMessage = vi.fn();
+		vi.stubGlobal("navigator", {});
+		keepPrivateUiOffline();
+		vi.stubGlobal("navigator", {
+			serviceWorker: { ready: Promise.resolve({ active: { postMessage } }) },
+		});
+		keepPrivateUiOffline();
+		await vi.waitFor(() =>
+			expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+				type: "KEEP_PRIVATE_UI",
+			}),
+		);
+	});
 });
