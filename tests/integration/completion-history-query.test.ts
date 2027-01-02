@@ -123,7 +123,7 @@ beforeAll(async () => {
 	]);
 	await db.insert(tables.taskCompletionEvent).values(
 		Array.from({ length: 102 }, (_, index) => ({
-			id: `00000000-0000-4000-8000-${index.toString().padStart(12, "0")}`,
+			id: `00000000-0000-4000-8001-${index.toString().padStart(12, "0")}`,
 			taskId: TASK,
 			actorUserId: OWNER,
 			recordedAt: new Date(STAMP),
@@ -150,13 +150,13 @@ test("bounded pages preserve timestamp ties and exact millisecond cursors", asyn
 	const first = await page(VIEWER);
 	expect(first).toHaveLength(100);
 	expect(first[0]?.recordedAt).toBe(STAMP);
-	expect(first[0]?.id).toBe("00000000-0000-4000-8000-000000000101");
+	expect(first[0]?.id).toBe("00000000-0000-4000-8001-000000000101");
 	const last = first.at(-1);
 	if (!last) throw new Error("First page is unexpectedly empty");
 	const second = await page(VIEWER, TASK, cursor(last));
 	expect(second.map((row) => row.id)).toEqual([
-		"00000000-0000-4000-8000-000000000001",
-		"00000000-0000-4000-8000-000000000000",
+		"00000000-0000-4000-8001-000000000001",
+		"00000000-0000-4000-8001-000000000000",
 	]);
 	expect(new Set([...first, ...second].map((row) => row.id)).size).toBe(102);
 	const end = second.at(-1);
@@ -167,15 +167,15 @@ test("bounded pages preserve timestamp ties and exact millisecond cursors", asyn
 test("latest completion is capped at one row and preserves timestamp tie ordering", async () => {
 	const rows = await latest(VIEWER);
 	expect(rows).toHaveLength(1);
-	expect(rows[0]?.id).toBe("00000000-0000-4000-8000-000000000101");
+	expect(rows[0]?.id).toBe("00000000-0000-4000-8001-000000000101");
 	expect(rows[0]?.actor?.id).toBe(OWNER);
 });
 
 test("latest retains invalidating transitions and isolates the displayed habit date", async () => {
 	const ids = [
-		"10000000-0000-4000-8000-000000000001",
-		"10000000-0000-4000-8000-000000000002",
-		"10000000-0000-4000-8000-000000000003",
+		"10000000-0000-4000-8001-000000000001",
+		"10000000-0000-4000-8001-000000000002",
+		"10000000-0000-4000-8001-000000000003",
 	];
 	await db.insert(tables.taskCompletionEvent).values([
 		{
