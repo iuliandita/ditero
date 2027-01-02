@@ -601,6 +601,25 @@ test("an admin invite for a task spends its proof only when it is created", asyn
 	]);
 });
 
+test("a managed account password over the limit keeps the proof", async () => {
+	const { userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	const response = await confirm(cookie, {
+		action: "create-managed-account",
+		password: PASSWORD,
+	});
+	const create = (password: string) =>
+		routes.handle(
+			post(MANAGED_PATH, `${cookie}; ${cookies(response)}`, {
+				workspaceId,
+				displayName: "Maya",
+				password,
+			}),
+		);
+	expect((await create("x".repeat(129))).status).toBe(400);
+	expect((await create("x".repeat(128))).status).toBe(200);
+});
+
 test("a sign-in completed for a device request approves it without the password", async () => {
 	const { email, cookie: earlier } = await passwordAccount();
 	const verifier = randomBytes(32).toString("base64url");

@@ -105,8 +105,10 @@ mail and leaves the invitation limit untouched. An invitation that is refused fo
 another reason keeps the confirmation until it expires. A managed account spends it
 just before the account is created, so a later failure asks again. Member and
 Viewer invitations, revoking an invitation, changing the role of an existing member
-and notification channels need no confirmation. Reload tabs that were open during
-the upgrade.
+and notification channels need no confirmation. Closing either dialog stops a request
+that was not sent yet. One the server already accepted stays: the invitation is
+listed as pending, the account as a member. Reload tabs that were open during the
+upgrade.
 
 Passkey enrollment checks the confirmation before issuing and before accepting
 the WebAuthn challenge. Browser cookies carry the confirmation only to the

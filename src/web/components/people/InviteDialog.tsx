@@ -78,11 +78,12 @@ export function InviteDialog({
 	const [copied, setCopied] = useState(false);
 	const [confirming, setConfirming] = useState(false);
 	const submitButton = useRef<HTMLButtonElement>(null);
-	const attempt = useRef(0);
+	const attempt = useRef<AbortController | null>(null);
 	const emailId = useId();
 
 	function reset() {
-		attempt.current++;
+		attempt.current?.abort();
+		setBusy(false);
 		setConfirming(false);
 		setEmail("");
 		setError(null);
@@ -94,7 +95,9 @@ export function InviteDialog({
 
 	async function submit() {
 		if (busy) return;
-		const current = attempt.current;
+		const controller = new AbortController();
+		attempt.current = controller;
+		const { signal } = controller;
 		setBusy(true);
 		setError(null);
 		try {
@@ -102,6 +105,7 @@ export function InviteDialog({
 			// A locked or unprovisioned inviter still creates the ordinary async
 			// invite. The fragment is an optimization over that path, never a gate.
 			const key = intendedEmail ? await workspaceKey(workspaceId) : null;
+			if (signal.aborted) return;
 			const { response: res, error: refused } = await withRecentSignIn(
 				"create-admin-invite",
 				async () => {
@@ -118,10 +122,12 @@ export function InviteDialog({
 					});
 					return { response, error: await confirmationRefusal(response) };
 				},
+				undefined,
+				signal,
 			);
+			if (signal.aborted && !res.ok) return;
 			if (passwordRequired(refused)) {
-				// Closing the dialog meanwhile abandons the invite.
-				if (current === attempt.current) setConfirming(true);
+				setConfirming(true);
 				return;
 			}
 			if (refused) {
@@ -129,12 +135,11 @@ export function InviteDialog({
 				return;
 			}
 			if (!res.ok) {
-				setError(
-					await httpErrorMessage(
-						res,
-						m.invite_create_failed_status({ status: res.status }),
-					),
+				const message = await httpErrorMessage(
+					res,
+					m.invite_create_failed_status({ status: res.status }),
 				);
+				if (!signal.aborted) setError(message);
 				return;
 			}
 			const data = (await res.json()) as {
@@ -167,14 +172,18 @@ export function InviteDialog({
 					console.error("e2e: invite fragment unavailable", error);
 				}
 			}
+			// The invite exists even if the dialog was closed: keep its link for the
+			// pending list, but leave a reopened form alone.
+			onCreated({ id: data.id, link: createdLink });
+			if (signal.aborted) return;
 			setSentTo(intendedEmail);
 			setMail(data.mail);
 			setLink(createdLink);
-			onCreated({ id: data.id, link: createdLink });
 		} catch (e) {
-			setError(mutationErrorMessage(e, m.invite_create_failed));
+			const message = mutationErrorMessage(e, m.invite_create_failed);
+			if (!signal.aborted) setError(message);
 		} finally {
-			setBusy(false);
+			if (!signal.aborted) setBusy(false);
 		}
 	}
 

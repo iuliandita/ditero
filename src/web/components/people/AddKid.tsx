@@ -55,12 +55,13 @@ export function AddKid({
 	const [copied, setCopied] = useState(false);
 	const [confirming, setConfirming] = useState(false);
 	const submitButton = useRef<HTMLButtonElement>(null);
-	const attempt = useRef(0);
+	const attempt = useRef<AbortController | null>(null);
 	const nameId = useId();
 	const passwordId = useId();
 
 	function reset() {
-		attempt.current++;
+		attempt.current?.abort();
+		setBusy(false);
 		setConfirming(false);
 		setDisplayName("");
 		setPassword("");
@@ -79,7 +80,9 @@ export function AddKid({
 			setError(m.account_name_invalid());
 			return;
 		}
-		const current = attempt.current;
+		const controller = new AbortController();
+		attempt.current = controller;
+		const { signal } = controller;
 		setBusy(true);
 		setError(null);
 		try {
@@ -99,10 +102,12 @@ export function AddKid({
 					});
 					return { response, error: await confirmationRefusal(response) };
 				},
+				undefined,
+				signal,
 			);
+			if (signal.aborted) return;
 			if (passwordRequired(refused)) {
-				// Closing the dialog meanwhile abandons the account.
-				if (current === attempt.current) setConfirming(true);
+				setConfirming(true);
 				return;
 			}
 			const refusal = confirmationMessage(refused);
@@ -111,21 +116,21 @@ export function AddKid({
 				return;
 			}
 			if (!res.ok) {
-				setError(
-					await httpErrorMessage(
-						res,
-						m.add_kid_failed_status({ status: res.status }),
-						true,
-					),
+				const message = await httpErrorMessage(
+					res,
+					m.add_kid_failed_status({ status: res.status }),
+					true,
 				);
+				if (!signal.aborted) setError(message);
 				return;
 			}
 			const data = (await res.json()) as { userId: string; email: string };
-			setHandle(data.email);
+			if (!signal.aborted) setHandle(data.email);
 		} catch (e) {
-			setError(mutationErrorMessage(e, m.add_kid_failed));
+			const message = mutationErrorMessage(e, m.add_kid_failed);
+			if (!signal.aborted) setError(message);
 		} finally {
-			setBusy(false);
+			if (!signal.aborted) setBusy(false);
 		}
 	}
 
