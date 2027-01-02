@@ -106,13 +106,20 @@ export default defineConfig(({ mode }) => ({
 			name: "public-pwa-shell",
 			apply: "build",
 			generateBundle(_options, bundle) {
-				const assets = Object.values(bundle).filter((item) =>
-					// Installing the app must not fetch what most accounts never use.
-					// The accounts that do get it from the network.
-					item.type === "chunk"
-						? item.name !== "private-ui"
-						: item.fileName.startsWith("assets/"),
+				// Installing the app must not fetch what most accounts never use. The
+				// worker adds it on the devices that do.
+				const isPrivate = (item: (typeof bundle)[string]) =>
+					item.type === "chunk" && item.name === "private-ui";
+				const assets = Object.values(bundle).filter(
+					(item) =>
+						!isPrivate(item) &&
+						(item.type === "chunk" || item.fileName.startsWith("assets/")),
 				);
+				const privateFiles = Object.values(bundle)
+					.filter(isPrivate)
+					.map((item) => `/${item.fileName}`);
+				if (privateFiles.length === 0)
+					throw new Error("PWA shell has no private chunk");
 				const bytes = assets.reduce(
 					(sum, item) =>
 						sum +
@@ -133,7 +140,7 @@ export default defineConfig(({ mode }) => ({
 					...assets.map((item) => `/${item.fileName}`),
 				].sort();
 				const version = createHash("sha256")
-					.update(JSON.stringify(files))
+					.update(JSON.stringify([files, privateFiles]))
 					.update(readFileSync("index.html"))
 					.update(readFileSync("public/manifest.webmanifest"))
 					.update(readFileSync("public/icon-192.png"))
@@ -149,6 +156,7 @@ export default defineConfig(({ mode }) => ({
 						},
 					})
 					.outputText.replaceAll("__PWA_FILES__", JSON.stringify(files))
+					.replaceAll("__PWA_PRIVATE_FILES__", JSON.stringify(privateFiles))
 					.replaceAll("__PWA_VERSION__", JSON.stringify(version));
 				this.emitFile({ type: "asset", fileName: "sw.js", source });
 			},

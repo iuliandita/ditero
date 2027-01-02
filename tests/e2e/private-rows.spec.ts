@@ -56,7 +56,7 @@ test("private rows can be read while unlocked, and are gone with the lock", asyn
 
 	// Unlocked, but without the key of this workspace.
 	await call(page, "unlock", false);
-	await expect(page.locator("nav")).toContainText("does not have the key");
+	await expect(page.locator("nav")).toContainText("has no key");
 	await expect(page.locator("body")).not.toContainText(/Canary|dtxt1/);
 	await call(page, "lock");
 

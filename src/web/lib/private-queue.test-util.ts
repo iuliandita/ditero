@@ -90,7 +90,7 @@ export function unlocked(userId = "a", keyVersion = 1) {
 		},
 		key: (_, version) => (open && version === keyVersion ? wdk : undefined),
 		generation: () => (open ? 1 : undefined),
-		settled: true,
+		privateKeys: { status: () => "settled", want: () => {}, retry: () => {} },
 	};
 	return {
 		keys,

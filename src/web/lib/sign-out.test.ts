@@ -117,7 +117,9 @@ it("clears the previous browser account's offline copy and device key when switc
 	const next = createOfflineKeyStore("next-key-owner");
 	const copies = new Map([
 		[old.key, "old saved ciphertext"],
+		[old.privateKey, "old private ciphertext"],
 		[next.key, "next saved ciphertext"],
+		[next.privateKey, "next private ciphertext"],
 	]);
 	vi.stubGlobal("localStorage", {
 		getItem: (key: string) => copies.get(key) ?? null,
@@ -134,7 +136,9 @@ it("clears the previous browser account's offline copy and device key when switc
 	expect(readOfflineAccount()?.userId).toBe("old-key-owner");
 	await clearBrowserEncryptionAccount("old-key-owner");
 	expect(old.read().kind).toBe("forgotten");
+	expect(copies.has(old.privateKey)).toBe(false);
 	expect(copies.get(next.key)).toBe("next saved ciphertext");
+	expect(copies.get(next.privateKey)).toBe("next private ciphertext");
 	expect(readOfflineAccount()).toBeNull();
 	await expect(
 		loadWrappedPrivateKey("old-key-owner", "device-test"),

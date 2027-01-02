@@ -105,11 +105,14 @@ export function AppZeroProvider({
 	runtime = browserZeroRuntime,
 	children,
 	connectionFallback,
+	onPrivateWorkspaces,
 }: {
 	userID: string;
 	runtime?: ZeroRuntime;
 	children: ReactNode;
 	connectionFallback?: ReactNode;
+	/** Told at every start whether the server offers private workspaces. */
+	onPrivateWorkspaces?: (offered: boolean) => void;
 }) {
 	const [client, setClient] = useState<{
 		zero: ZeroClient;
@@ -358,6 +361,7 @@ export function AppZeroProvider({
 				setStartupFailed(false);
 				setConnectionFailed(false);
 				setClient({ ...created, runtime });
+				onPrivateWorkspaces?.(created.zero.context?.privateWorkspaces === true);
 				void onlyPageWithReplica(userID)
 					.then((alone) =>
 						scanOnceOpen(

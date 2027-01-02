@@ -61,6 +61,15 @@ export async function activatePwaUpdate(
 	}
 }
 
+// Loaded only by accounts with a private workspace, so the installed app does
+// not bring it along. The worker may not control this page yet, and may have
+// been updated since it last kept the file.
+export function keepPrivateUiOffline(): void {
+	void globalThis.navigator?.serviceWorker?.ready.then(({ active }) =>
+		active?.postMessage({ type: "KEEP_PRIVATE_UI" }),
+	);
+}
+
 export async function registerPwa(
 	onUpdate: (worker: ServiceWorker) => void,
 ): Promise<void> {

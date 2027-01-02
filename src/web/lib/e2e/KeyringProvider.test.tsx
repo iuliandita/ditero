@@ -17,6 +17,7 @@ import {
 	encodeBytes,
 	encodeWrapped,
 } from "../../../domain/e2e/wire.ts";
+import { newPrivateId } from "../../../domain/private-workspace.ts";
 import { subscribeToUnlockedKeys, unlockedKeys } from "../unlocked-keys.ts";
 import {
 	clearDeviceKey,
@@ -576,6 +577,8 @@ let serverIdentity: Awaited<ReturnType<typeof browserIdentity>>;
 let serverRows: import("./workspace-keys.ts").OwnWorkspaceKey[];
 let serverStatus: number;
 let keysStatus: number;
+let privateStatus: number;
+let privateRows: import("./workspace-keys.ts").OwnWorkspaceKey[];
 let provisionStatus: number;
 let grantsStatus: number;
 
@@ -599,13 +602,14 @@ async function browserIdentity(
 	};
 }
 
-async function browserMount(offlineOnly = false) {
+async function browserMount(offlineOnly = false, privateWorkspaces = false) {
 	const { browserE2eRuntime } = await import("./runtime.ts");
 	props = {
 		userId: BROWSER_USER,
 		autoLockMinutes: null,
 		runtime: browserE2eRuntime,
 		offlineOnly,
+		privateWorkspaces,
 		children: null,
 	};
 	render();
@@ -627,6 +631,8 @@ async function browserSetup() {
 	browserOnline = true;
 	serverStatus = 200;
 	keysStatus = 200;
+	privateStatus = 200;
+	privateRows = [];
 	provisionStatus = 200;
 	grantsStatus = 200;
 	vi.stubGlobal("window", browserWindow);
@@ -692,6 +698,10 @@ async function browserSetup() {
 					return keysStatus === 200
 						? Response.json({ keys: serverRows })
 						: new Response(null, { status: keysStatus });
+				if (input === "/api/e2e/private-workspaces/keys")
+					return privateStatus === 200
+						? Response.json(privateRows)
+						: new Response(null, { status: privateStatus });
 				if (input === "/api/e2e/provision/pending")
 					return provisionStatus === 200
 						? Response.json({ workspaces: [] })
@@ -759,7 +769,6 @@ it("browser: the active key can be read without waiting, until the lock", async 
 	expect(unlockedKeys()?.activeKey("ws_1")).toEqual(key);
 	expect(unlockedKeys()?.key("ws_1", 1)).toEqual(WDK);
 	expect(unlockedKeys()?.key("ws_1", 2)).toBeUndefined();
-	expect(unlockedKeys()?.settled).toBe(true);
 
 	const keys = unlockedKeys();
 	const generation = keys?.generation();
@@ -1709,4 +1718,237 @@ it("browser: confirmed account deletion clears keys even if sign-out fails", asy
 	await expect(
 		loadWrappedPrivateKey(BROWSER_USER, "device-1"),
 	).rejects.toMatchObject({ reason: "absent" });
+});
+
+const PRIVATE_WDK = new Uint8Array(32).fill(42);
+const privateId = newPrivateId();
+
+async function privateSetup() {
+	const pair = await browserSetup();
+	const sealed = await sealWdk(
+		PRIVATE_WDK,
+		await importRecipientPublicKey(pair.publicKey),
+		{
+			workspaceId: privateId,
+			keyVersion: 1,
+			recipientUserId: BROWSER_USER,
+			recipientFingerprint: await publicKeyFingerprint(pair.publicKey),
+		},
+	);
+	privateRows = [
+		{
+			membershipKeyId: "private-key-1",
+			workspaceId: privateId,
+			keyVersion: 1,
+			enc: encodeBytes(sealed.enc),
+			ciphertext: encodeBytes(sealed.ciphertext),
+			recipientPublicKey: serverIdentity.publicKey,
+			commitment: await commitWdk(PRIVATE_WDK, privateId, 1),
+			active: true,
+			requestId: null,
+		},
+	];
+	return pair;
+}
+const privateRequests = () =>
+	fixture.browserFetcher.mock.calls.filter(
+		([url]) => url === "/api/e2e/private-workspaces/keys",
+	);
+const privateOpen = () => unlockedKeys()?.key(privateId, 1) !== undefined;
+const savedPrivate = () => browserStorage.get(browserStore.privateKey);
+
+it("browser: private keys open beside the ordinary ones, and neither refresh drops the other's", async () => {
+	await privateSetup();
+	await browserMount(false, true);
+	await browserUnlock();
+	await waitForRender("private key opened", privateOpen);
+	expect(value.activeKey(privateId)).toEqual({
+		keyVersion: 1,
+		wdk: PRIVATE_WDK,
+	});
+	expect(value.offlineKeyCount).toBe(2);
+	expect(
+		new Headers(privateRequests()[0]?.[1]?.headers).get(E2E_ACCOUNT_HEADER),
+	).toBe(BROWSER_USER);
+	// Reading any number of fields asks for nothing.
+	const asked = fixture.browserFetcher.mock.calls.length;
+	for (let i = 0; i < 50; i++) unlockedKeys()?.key(privateId, 1);
+	expect(fixture.browserFetcher).toHaveBeenCalledTimes(asked);
+
+	const key = unlockedKeys()?.key(privateId, 1);
+	await value.refreshWorkspaceKeys();
+	await settle();
+	expect(unlockedKeys()?.key(privateId, 1)).toBe(key);
+	// An ordinary list without anything in it, then a private one.
+	serverRows = [];
+	await value.refreshWorkspaceKeys();
+	await settle();
+	expect(unlockedKeys()?.key("ws_1", 1)).toBeUndefined();
+	expect(unlockedKeys()?.key(privateId, 1)).toBe(key);
+	expect(savedPrivate()).toContain(privateId);
+
+	value.cacheWorkspaceKey("ws_1", 1, WDK);
+	privateRows = [];
+	unlockedKeys()?.privateKeys.retry();
+	await waitForRender("private key dropped", () => !privateOpen());
+	expect(unlockedKeys()?.key("ws_1", 1)).toEqual(WDK);
+});
+
+it("browser: nothing private is asked for until the server offers it", async () => {
+	await privateSetup();
+	await browserMount();
+	await browserUnlock();
+	await value.refresh();
+	await settle(60_000);
+	expect(privateRequests()).toHaveLength(0);
+	expect(savedPrivate()).toBeUndefined();
+
+	// The config arrives after the unlock.
+	props = { ...props, privateWorkspaces: true };
+	render();
+	await waitForRender("private key opened", privateOpen);
+	expect(privateRequests()).toHaveLength(1);
+});
+
+it("browser: saved private keys open after a cold offline start", async () => {
+	await privateSetup();
+	await browserMount(false, true);
+	await browserUnlock();
+	await waitForRender("private key opened", privateOpen);
+	expect(savedPrivate()).not.toContain(encodeBytes(PRIVATE_WDK));
+	browserUnmount();
+	browserOnline = false;
+	fixture.browserFetcher.mockClear();
+	await browserMount(true);
+	expect(value.state).toBe("locked");
+	expect(privateOpen()).toBe(false);
+	await browserUnlock();
+	await waitForRender("private key opened offline", privateOpen);
+	expect(value.offlineKeyCount).toBe(2);
+	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+});
+
+it.each([
+	401, 403, 404, 503,
+])("browser: a private %i keeps the account open and its copy, and is asked again", async (status) => {
+	await privateSetup();
+	await browserMount(false, true);
+	const before = savedPrivate();
+	expect(before).toBeDefined();
+	privateStatus = status;
+	await value.refresh();
+	await browserUnlock();
+	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
+	await waitForRender(
+		"failure reported",
+		() => unlockedKeys()?.privateKeys.status(privateId) === "unavailable",
+	);
+	expect(savedPrivate()).toBe(before);
+
+	privateStatus = 200;
+	await vi.advanceTimersByTimeAsync(30_000);
+	await waitForRender(
+		"private keys fetched by the retry",
+		() => unlockedKeys()?.privateKeys.status(privateId) === "settled",
+	);
+	expect(privateOpen()).toBe(true);
+});
+
+it.each([
+	401, 403, 404, 503, 200,
+])("browser: an identity %i without a new key keeps the saved private keys", async (status) => {
+	await privateSetup();
+	await browserMount(false, true);
+	const before = savedPrivate();
+	expect(before).toBeDefined();
+	serverStatus = status;
+	if (status === 200)
+		fixture.browserFetcher.mockResolvedValueOnce(
+			Response.json({ enrolled: false }),
+		);
+	await value.refresh();
+	await settle();
+	expect(savedPrivate()).toBe(before);
+});
+
+it("browser: a replaced identity removes the saved private keys", async () => {
+	await privateSetup();
+	await browserMount(false, true);
+	expect(savedPrivate()).toBeDefined();
+	// Also when the ordinary copy is no longer there to compare with.
+	browserUnmount();
+	browserStorage.delete(browserStore.key);
+	serverIdentity = await browserIdentity(await generateIdentityKeyPair(), 11);
+	privateStatus = 503;
+	await browserMount(false, true);
+	expect(value.identity).toEqual(serverIdentity);
+	expect(savedPrivate()).toBeUndefined();
+});
+
+it.each([
+	"sign-out",
+	"failed sign-out",
+	"account deletion",
+	"forget",
+] as const)("browser: what %s does to the saved private keys", async (action) => {
+	await privateSetup();
+	await browserMount(false, true);
+	await browserUnlock();
+	await waitForRender("private key opened", privateOpen);
+	const before = savedPrivate();
+	if (action === "sign-out") await value.signOut();
+	else if (action === "account deletion")
+		await value.signOut({ accountDeleted: true });
+	else if (action === "forget") await value.forgetDevice?.();
+	else if (action === "failed sign-out") {
+		fixture.browserSignOut.mockRejectedValueOnce(new Error("no"));
+		await expect(value.signOut()).rejects.toThrow("no");
+	}
+	await settle();
+	expect(privateOpen()).toBe(false);
+	expect(savedPrivate()).toBe(
+		action === "failed sign-out" ? before : undefined,
+	);
+	if (action !== "forget") return;
+	// The next unlock online saves them again.
+	await browserUnlock();
+	await waitForRender("private key opened", privateOpen);
+	expect(savedPrivate()).toBe(before);
+});
+
+it("browser: a new private list from another tab is taken over", async () => {
+	await privateSetup();
+	const rows = privateRows;
+	privateRows = [];
+	await browserMount(false, true);
+	await browserUnlock();
+	expect(privateOpen()).toBe(false);
+	browserStore.writePrivate(serverIdentity.publicKey, rows);
+	browserWindow.dispatchEvent(
+		Object.assign(new Event("storage"), { key: browserStore.privateKey }),
+	);
+	await waitForRender("private key opened", privateOpen);
+});
+
+it("browser: a private grant that does not open is reported, and only asked for again on request", async () => {
+	await privateSetup();
+	const good = privateRows;
+	// Sealed for one workspace and named for another.
+	const other = newPrivateId();
+	privateRows = privateRows.map((row) => ({ ...row, workspaceId: other }));
+	await browserMount(false, true);
+	await browserUnlock();
+	const status = (id: string) => unlockedKeys()?.privateKeys.status(id);
+	await waitForRender("grant refused", () => status(other) === "unverified");
+	expect(status(newPrivateId())).toBe("settled");
+	const asked = privateRequests().length;
+	await settle(120_000);
+	unlockedKeys()?.privateKeys.want([other]);
+	await settle();
+	expect(privateRequests()).toHaveLength(asked);
+
+	privateRows = good;
+	unlockedKeys()?.privateKeys.retry();
+	await waitForRender("private key opened", privateOpen);
+	expect(privateRequests()).toHaveLength(asked + 1);
 });

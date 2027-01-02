@@ -170,6 +170,23 @@ describe("keyring", () => {
 		expect(await indexedDbHolds(wdk)).toBe(false);
 	});
 
+	it("drops a key that is no longer held, of that kind only", async () => {
+		const ring = keyring();
+		ring.discover(await enrolled());
+		await ring.unlock("correct-horse");
+		const both = () => [
+			ring.wdkFor("ws_1", 1) !== undefined,
+			ring.wdkFor("dpriv1-a", 1) !== undefined,
+		];
+		ring.putWdk("ws_1", 1, new Uint8Array(32).fill(5));
+		ring.putWdk("dpriv1-a", 1, new Uint8Array(32).fill(6));
+		ring.retainWdks([]);
+		expect(both()).toEqual([false, true]);
+		ring.putWdk("ws_1", 1, new Uint8Array(32).fill(5));
+		ring.retainWdks([], "private");
+		expect(both()).toEqual([true, false]);
+	});
+
 	it("drops cached WDKs when it locks", async () => {
 		const ring = keyring();
 		ring.discover(await enrolled());

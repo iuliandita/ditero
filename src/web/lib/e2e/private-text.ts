@@ -7,7 +7,7 @@ import {
 	type TextKey,
 } from "../../../domain/e2e/text.ts";
 import type { PrivateRecovery } from "../../../domain/refused-edit.ts";
-import type { OpenKeys } from "../unlocked-keys.ts";
+import type { OpenKeys, PrivateKeyStatus } from "../unlocked-keys.ts";
 
 // One sealed field of one row, with the value as it is stored right now.
 export type PrivateFieldRef = {
@@ -26,6 +26,8 @@ export type PrivateTextState =
 				| "locked"
 				| "absent"
 				| "missing-key"
+				| "key-unavailable"
+				| "key-unverified"
 				| "unsupported"
 				| "malformed"
 				| "failed-authentication";
@@ -35,9 +37,18 @@ const LOADING: PrivateTextState = { status: "loading" };
 const LOCKED: PrivateTextState = { status: "locked" };
 const ABSENT: PrivateTextState = { status: "absent" };
 const MISSING_KEY: PrivateTextState = { status: "missing-key" };
+const KEY_UNAVAILABLE: PrivateTextState = { status: "key-unavailable" };
+const KEY_UNVERIFIED: PrivateTextState = { status: "key-unverified" };
 const UNSUPPORTED: PrivateTextState = { status: "unsupported" };
 const MALFORMED: PrivateTextState = { status: "malformed" };
 const FAILED: PrivateTextState = { status: "failed-authentication" };
+
+const WITHOUT_KEY: Record<PrivateKeyStatus, PrivateTextState> = {
+	pending: LOADING,
+	unavailable: KEY_UNAVAILABLE,
+	unverified: KEY_UNVERIFIED,
+	settled: MISSING_KEY,
+};
 
 const REQUIRED: ReadonlySet<SealedTextField> = new Set([
 	"workspace.name",
@@ -184,8 +195,7 @@ export function createPrivateText({
 	}
 
 	function enqueue(entry: Entry) {
-		if (entry.run || (entry.state !== LOADING && entry.state !== MISSING_KEY))
-			return;
+		if (entry.run || !Object.values(WITHOUT_KEY).includes(entry.state)) return;
 		const visible = isVisible(entry);
 		(visible ? onScreen : offScreen).add(entry);
 		(visible ? offScreen : onScreen).delete(entry);
@@ -233,7 +243,7 @@ export function createPrivateText({
 			if (!textKey) {
 				const wdk = held.key(workspaceId, keyVersion);
 				if (!wdk) {
-					settle(entry, held.settled ? MISSING_KEY : LOADING);
+					settle(entry, WITHOUT_KEY[held.privateKeys.status(workspaceId)]);
 					return;
 				}
 				textKey = {

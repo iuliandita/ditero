@@ -6,7 +6,7 @@ import {
 	sealText,
 } from "../../../domain/e2e/text.ts";
 import { newPrivateId } from "../../../domain/private-workspace.ts";
-import type { OpenKeys } from "../unlocked-keys.ts";
+import type { OpenKeys, PrivateKeyStatus } from "../unlocked-keys.ts";
 import {
 	changedPrivateText,
 	createPrivateText,
@@ -25,16 +25,24 @@ function keyring(userId = "a", versions = [1]) {
 	let epoch = 1;
 	let held = new Map(versions.map((version) => [version, wdkOf(version)]));
 	let open = true;
+	let status: PrivateKeyStatus = "settled";
 	const keys: OpenKeys = {
 		userId,
 		activeKey: () => undefined,
 		key: (workspace, version) =>
 			open && workspace === workspaceId ? held.get(version) : undefined,
 		generation: () => (open ? epoch : undefined),
-		settled: true,
+		privateKeys: {
+			status: () => status,
+			want: () => {},
+			retry: () => {},
+		},
 	};
 	return {
 		keys,
+		report: (next: PrivateKeyStatus) => {
+			status = next;
+		},
 		add: (version: number, wdk = wdkOf(version)) => held.set(version, wdk),
 		remove: (version: number) => held.delete(version),
 		lock() {
@@ -179,14 +187,23 @@ describe("opening a field", () => {
 
 	it("waits for keys that may still arrive, then opens with them", async () => {
 		const ring = keyring("a", []);
-		ring.keys.settled = false;
+		ring.report("pending");
 		const text = createPrivateText({ userId: "a", keys: () => ring.keys });
 		const field = ref(await seal("milk"));
 		text.watch(field, () => {});
 		await settled();
 		expect(text.read(field).status).toBe("loading");
 
-		ring.keys.settled = true;
+		ring.report("unavailable");
+		text.refresh();
+		await settled();
+		expect(text.read(field).status).toBe("key-unavailable");
+		ring.report("unverified");
+		text.refresh();
+		await settled();
+		expect(text.read(field).status).toBe("key-unverified");
+
+		ring.report("settled");
 		text.refresh();
 		await settled();
 		expect(text.read(field).status).toBe("missing-key");
