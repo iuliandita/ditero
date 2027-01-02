@@ -83,6 +83,8 @@ export type Keyring = {
 	privateKey: () => Uint8Array;
 	putWdk: (workspaceId: string, version: number, wdk: Uint8Array) => void;
 	wdkFor: (workspaceId: string, version: number) => Uint8Array | undefined;
+	/** A new number for every unlock. Undefined while there is none. */
+	generation: () => number | undefined;
 	retainWdks: (
 		held: readonly { workspaceId: string; keyVersion: number }[],
 	) => void;
@@ -226,6 +228,9 @@ export function createKeyring(options: KeyringOptions): Keyring {
 		wdkFor(workspaceId, version) {
 			if (state() !== "ready") return undefined;
 			return wdks.get(`${workspaceId}:${version}`);
+		},
+		generation() {
+			return state() === "ready" ? epoch : undefined;
 		},
 		retainWdks(held) {
 			const ids = new Set(

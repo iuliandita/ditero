@@ -10,7 +10,8 @@ import { newPrivateId } from "../../domain/private-workspace.ts";
 import { randomId } from "../../domain/random-id.ts";
 import { mutators } from "../../zero/mutators.ts";
 import { schema } from "../../zero/schema.gen.ts";
-import type { Mutation, UnlockedKeys } from "./private-edit-queue.ts";
+import type { Mutation } from "./private-edit-queue.ts";
+import type { OpenKeys } from "./unlocked-keys.ts";
 
 export const workspaceId = newPrivateId();
 
@@ -81,12 +82,15 @@ export function unlocked(userId = "a", keyVersion = 1) {
 	const wdk = new Uint8Array(32).fill(keyVersion);
 	let open = true;
 	let reads = 0;
-	const keys: UnlockedKeys = {
+	const keys: OpenKeys = {
 		userId,
 		activeKey: () => {
 			reads++;
 			return open ? { keyVersion, wdk } : undefined;
 		},
+		key: (_, version) => (open && version === keyVersion ? wdk : undefined),
+		generation: () => (open ? 1 : undefined),
+		settled: true,
 	};
 	return {
 		keys,

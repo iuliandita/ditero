@@ -18,7 +18,7 @@ import {
 	isConnectionFailure,
 } from "../connection-required.ts";
 import type { UnlockedKeys } from "../private-edit-queue.ts";
-import { provideUnlockedKeys } from "../unlocked-keys.ts";
+import { type OpenKeys, provideUnlockedKeys } from "../unlocked-keys.ts";
 import { recoverCiphertextStages } from "./ciphertext-staging.ts";
 import { createDeriver } from "./derive.ts";
 import { deviceId } from "./device-id.ts";
@@ -250,6 +250,7 @@ export function KeyringProvider({
 	);
 
 	const [state, setState] = useState<KeyringState>("unenrolled");
+	const [generation, setGeneration] = useState<number>();
 	const [identity, setIdentity] = useState<IdentityResponse | null>(null);
 	const [ready, setReady] = useState(false);
 	const [available, setAvailable] = useState(true);
@@ -315,7 +316,8 @@ export function KeyringProvider({
 			previous.current = next;
 		}
 		setState(next);
-	}, [session]);
+		setGeneration(keyring.generation());
+	}, [keyring, session]);
 
 	// Dropping an identity retires every operation started with its private key.
 	const retireWorkspaceKeys = useCallback(() => {
@@ -927,14 +929,38 @@ export function KeyringProvider({
 		[keyring],
 	);
 
-	// The count changes with the keys themselves, which are not state.
+	const key = useCallback<OpenKeys["key"]>(
+		(workspaceId, keyVersion) =>
+			retired.current ? undefined : keyring.wdkFor(workspaceId, keyVersion),
+		[keyring],
+	);
+	const settled = workspaceRead !== "pending";
+
+	// The count changes with the keys themselves, which are not state. So does
+	// the generation when a lock and an unlock are rendered as one.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: New keys must be announced again.
 	useLayoutEffect(
 		() =>
 			state === "ready"
-				? provideUnlockedKeys({ userId, activeKey })
+				? provideUnlockedKeys({
+						userId,
+						activeKey,
+						key,
+						generation: () =>
+							retired.current ? undefined : keyring.generation(),
+						settled,
+					})
 				: undefined,
-		[activeKey, offlineKeyCount, state, userId],
+		[
+			activeKey,
+			generation,
+			key,
+			keyring,
+			offlineKeyCount,
+			settled,
+			state,
+			userId,
+		],
 	);
 
 	const value = useMemo<KeyringContextValue>(

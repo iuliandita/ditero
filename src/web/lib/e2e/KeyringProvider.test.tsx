@@ -157,6 +157,7 @@ vi.mock("./keyring.ts", async (importOriginal) => {
 							fixture.keyState === "ready"
 								? fixture.wdks.get(`${workspaceId}:${version}`)
 								: undefined,
+						generation: () => (fixture.keyState === "ready" ? 1 : undefined),
 						putWdk: vi.fn(),
 						privateKey: () => new Uint8Array(32),
 					},
@@ -755,14 +756,23 @@ it("browser: the active key can be read without waiting, until the lock", async 
 	expect(value.activeKey("ws_2")).toBeUndefined();
 	expect(unlockedKeys()?.userId).toBe(BROWSER_USER);
 	expect(unlockedKeys()?.activeKey("ws_1")).toEqual(key);
+	expect(unlockedKeys()?.key("ws_1", 1)).toEqual(WDK);
+	expect(unlockedKeys()?.key("ws_1", 2)).toBeUndefined();
+	expect(unlockedKeys()?.settled).toBe(true);
 
 	const keys = unlockedKeys();
+	const generation = keys?.generation();
+	expect(generation).toBeDefined();
 	value.lockNow();
 	// At once, before anything renders.
 	expect(keys?.activeKey("ws_1")).toBeUndefined();
+	expect(keys?.key("ws_1", 1)).toBeUndefined();
+	expect(keys?.generation()).toBeUndefined();
 	expect(key?.wdk).toEqual(new Uint8Array(32));
 	await settle();
 	expect(unlockedKeys()).toBeUndefined();
+	await browserUnlock();
+	expect(unlockedKeys()?.generation()).not.toBe(generation);
 });
 
 it("browser: reconnect screen can restore the existing remembered key without a network request", async () => {
