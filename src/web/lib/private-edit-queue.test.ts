@@ -48,6 +48,7 @@ async function setup(options?: Parameters<typeof offlineZero>[1]) {
 		mutate: (request) =>
 			(zero.mutate as unknown as (request: unknown) => Mutation)(request),
 		isStored: (args) => zero.hasStoredMutation(args),
+		mark: () => true,
 		seal: gate.seal,
 	});
 	return { zero, sent, gate, queue, ...unlocked() };
@@ -478,6 +479,7 @@ it("sends nothing when sealing returns readable text", async () => {
 		userId: "a",
 		mutate,
 		isStored: () => false,
+		mark: () => true,
 		seal: async (text) => text,
 	});
 	queue.enqueue(edits.list(newPrivateId(), "canary"), unlocked().keys);
@@ -597,6 +599,7 @@ it("does not send an edit discarded in the moment its seal is ready", async () =
 			userId: "a",
 			mutate,
 			isStored: () => false,
+			mark: () => true,
 			seal: () => sealed.promise,
 		});
 		const id = newPrivateId();
@@ -625,6 +628,7 @@ it("keeps an edit Zero is working on when the rest is discarded", async () => {
 		userId: "a",
 		mutate,
 		isStored: () => false,
+		mark: () => true,
 	});
 	const { keys } = unlocked();
 	const first = queue.enqueue(edits.list(newPrivateId()), keys);
@@ -753,6 +757,7 @@ it("waits for an unsettled edit instead of sending it again", async () => {
 		userId: "a",
 		mutate,
 		isStored: () => false,
+		mark: () => true,
 	});
 	queue.enqueue(edits.list(newPrivateId()), unlocked().keys);
 	await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
@@ -835,6 +840,7 @@ it("does not wait for the server, and passes its answer on", async () => {
 			server: answers[calls++]?.promise ?? never,
 		}),
 		isStored: () => true,
+		mark: () => true,
 	});
 	const { keys } = unlocked();
 	const first = queue.enqueue(edits.list(newPrivateId()), keys);
@@ -861,6 +867,7 @@ it("survives listeners that add edits or throw while one is being sent", async (
 		userId: "a",
 		mutate,
 		isStored: () => false,
+		mark: () => true,
 	});
 	const report = vi.spyOn(console, "error").mockImplementation(() => {});
 	queue.subscribe(() => {
@@ -934,6 +941,7 @@ it("tells which accepted edits Zero does not know about yet", async () => {
 		userId: "a",
 		mutate,
 		isStored: () => false,
+		mark: () => true,
 	});
 	const { keys } = unlocked();
 	queue.enqueue(edits.list(newPrivateId()), keys);
@@ -944,4 +952,23 @@ it("tells which accepted edits Zero does not know about yet", async () => {
 	local.resolve({ type: "success" });
 	await queue.drain();
 	expect(queue.getSnapshot()).toMatchObject({ pending: 0, unsent: 0 });
+});
+
+it("takes no edit that this device could not note down first", async () => {
+	const { zero } = await offlineZero();
+	open.push(zero);
+	const mutate = vi.fn();
+	const mark = vi.fn(() => false);
+	const queue = createPrivateQueue({
+		userId: "a",
+		mutate,
+		isStored: () => false,
+		mark,
+	});
+	expect(() =>
+		queue.enqueue(edits.list(newPrivateId()), unlocked().keys),
+	).toThrow(expect.objectContaining({ reason: "unavailable" }));
+	expect(queue.getSnapshot().pending).toBe(0);
+	await settle();
+	expect(mutate).not.toHaveBeenCalled();
 });

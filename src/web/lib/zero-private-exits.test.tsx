@@ -37,6 +37,12 @@ vi.mock("@rocicorp/zero/react", () => ({
 vi.mock("../components/shell/AppSkeleton.tsx", () => ({
 	ShellSkeleton: () => null,
 }));
+vi.mock("../components/private/PrivateRowsProvider.tsx", () => ({
+	PrivateRowsProvider: ({ children }: { children: unknown }) => children,
+}));
+vi.mock("../hooks/useKarma.ts", () => ({
+	PrivateKarmaEventsProvider: ({ children }: { children: unknown }) => children,
+}));
 vi.mock("../components/shell/EarlierEditsNotice.tsx", () => ({
 	EarlierEditsNotice: () => null,
 }));
@@ -87,6 +93,7 @@ beforeEach(() => {
 			visibilityState: "visible",
 		}),
 	);
+	vi.stubGlobal("localStorage", { getItem: () => null, setItem: () => {} });
 	const location = { reload: vi.fn(), host: "localhost" };
 	view = Object.assign(new EventTarget(), { location });
 	vi.stubGlobal("window", view);
@@ -107,7 +114,8 @@ afterEach(async () => {
 const runtime = {
 	kind: "browser" as const,
 	bootstrap: async () => {},
-	fetchConfig: async () => ({ zeroURL: "http://127.0.0.1:9" }) as never,
+	fetchConfig: async () =>
+		({ zeroURL: "http://127.0.0.1:9", privateWorkspaces: true }) as never,
 	getAuth: async () => "unused",
 };
 

@@ -374,6 +374,15 @@ export function databaseScope(idbName: string): string | undefined {
 	return /^rep:(.+):\d+:[^:]*$/.exec(idbName)?.[1];
 }
 
+function isAccountScope(scope: string, userID: string): boolean {
+	const prefix = `zero-${userID}-`;
+	return (
+		scope.startsWith(prefix) &&
+		// The rest is Zero's base-36 scope hash, so no longer ID can match.
+		/^[0-9a-z]+$/.test(scope.slice(prefix.length))
+	);
+}
+
 export type AccountDatabase = {
 	name: string;
 	version: number;
@@ -389,16 +398,13 @@ export async function accountDatabases(
 	scope?: string,
 	idb: IDBFactory = indexedDB,
 ): Promise<AccountDatabase[]> {
-	const prefix = `zero-${userID}-`;
 	return (await registeredDatabases(idb, boundedSteps())).flatMap(
 		({ name, version, replicacheName, replicacheFormatVersion, corruptAt }) => {
 			if (typeof replicacheName !== "string") return [];
 			const owned =
 				scope !== undefined
 					? replicacheName === scope
-					: replicacheName.startsWith(prefix) &&
-						// The rest is Zero's base-36 scope hash, so no longer ID can match.
-						/^[0-9a-z]+$/.test(replicacheName.slice(prefix.length));
+					: isAccountScope(replicacheName, userID);
 			return owned
 				? [
 						{
@@ -755,6 +761,28 @@ export async function findEarlierUnsyncedEdits(
 	return (await scanEarlierUnsyncedEdits(idbName, () => {}, { idb })).found;
 }
 
+async function databaseEdits(
+	idb: IDBFactory,
+	name: string,
+	step: () => number,
+	disabledOnly: boolean,
+): Promise<EarlierEditRecovery> {
+	const db = await openExisting(idb, name, step());
+	try {
+		const store = db.transaction(STORE, "readonly").objectStore(STORE);
+		const read = (key: string) => {
+			const ms = step();
+			return request(store.get(key), ms);
+		};
+		const head = await read("h/client-groups");
+		if (head === undefined && (await request(store.count(), step())) === 0)
+			return { edits: [], incomplete: false };
+		return await readRecoveryGroups(read, head, disabledOnly);
+	} finally {
+		db.close();
+	}
+}
+
 export async function readEarlierUnsyncedEdits(
 	idbName: string,
 	{
@@ -791,32 +819,15 @@ export async function readEarlierUnsyncedEdits(
 			try {
 				if (databaseScope(entry.name) !== scope)
 					throw new Error("Mismatched database scope");
-				const db = await openExisting(idb, entry.name, step());
-				try {
-					const store = db.transaction(STORE, "readonly").objectStore(STORE);
-					const read = (key: string) => {
-						const ms = step();
-						return request(store.get(key), ms);
-					};
-					const head = await read("h/client-groups");
-					if (
-						head === undefined &&
-						(await request(store.count(), step())) === 0
-					)
-						continue;
-					const recovery = await readRecoveryGroups(
-						read,
-						head,
-						entry.name === idbName &&
-							!inMemory &&
-							entry.corruptAt === undefined,
-					);
-					result.edits.push(...recovery.edits.slice(-rowsLeft));
-					result.incomplete ||=
-						recovery.incomplete || recovery.edits.length > rowsLeft;
-				} finally {
-					db.close();
-				}
+				const recovery = await databaseEdits(
+					idb,
+					entry.name,
+					step,
+					entry.name === idbName && !inMemory && entry.corruptAt === undefined,
+				);
+				result.edits.push(...recovery.edits.slice(-rowsLeft));
+				result.incomplete ||=
+					recovery.incomplete || recovery.edits.length > rowsLeft;
 			} catch {
 				result.incomplete = true;
 			}
@@ -829,28 +840,32 @@ export async function readEarlierUnsyncedEdits(
 }
 
 // Whether edits in private workspaces may still wait on this device. Call while
-// no client that can edit runs here: it could hold some that are not saved yet.
+// no client of the account runs, which could hold some that are not saved yet.
+// Goes by the databases that exist: Zero opens its own by name, so one that its
+// list lost counts too.
 export async function mayHoldPrivateEdits(
 	userID: string,
 	idb: IDBFactory = indexedDB,
 ): Promise<boolean> {
-	const databases = await accountDatabases(userID, undefined, idb).catch(
-		() => null,
-	);
-	if (!databases) return true;
-	const scopes = new Map(
-		databases.map(({ name }) => [databaseScope(name), name]),
-	);
-	for (const name of scopes.values()) {
-		const { edits, incomplete } = await readEarlierUnsyncedEdits(name, {
-			idb,
-			inMemory: true,
-		});
-		if (
-			incomplete ||
-			edits.some(({ mutator }) => mutator !== null && isPrivateMutator(mutator))
-		)
-			return true;
+	const step = boundedSteps();
+	try {
+		const present = await bounded<IDBDatabaseInfo[]>(
+			(resolve, reject) => idb.databases().then(resolve, reject),
+			step(),
+		);
+		for (const { name = "" } of present) {
+			if (!isAccountScope(databaseScope(name) ?? "", userID)) continue;
+			if (!name.includes(`:${FORMAT}:`)) return true;
+			const { edits, incomplete } = await databaseEdits(idb, name, step, false);
+			if (
+				incomplete ||
+				// One this version does not know could be private as well.
+				edits.some(({ mutator }) => !mutator || isPrivateMutator(mutator))
+			)
+				return true;
+		}
+		return false;
+	} catch {
+		return true;
 	}
-	return false;
 }

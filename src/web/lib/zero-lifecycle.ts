@@ -22,6 +22,8 @@ type ManagedZero = {
 type RetirementStorage = {
 	storageFailed: () => boolean;
 	pendingMutations: () => Promise<number>;
+	// Only reads. Its edits are refused, so closing it never loses one.
+	reader?: boolean;
 };
 
 type Entry = {
@@ -51,6 +53,8 @@ const opened = new Map<string, string>();
 const replicaNames = new Map<string, Set<string>>();
 const removals = new Set<Promise<unknown>>();
 const owners = new WeakMap<ManagedZero, Entry>();
+// Starts of clients that sync. Readers wait for them.
+const syncStarts = new Set<Promise<unknown>>();
 
 export class ZeroRetirementError extends Error {
 	constructor(cause: unknown) {
@@ -190,6 +194,21 @@ function closeZero(entry: Entry): Promise<void> {
 	});
 }
 
+// What a reader shows is still on the device, whatever its own close says.
+async function closeReader(entry: Entry): Promise<void> {
+	const closed =
+		!neverOpened(entry) &&
+		(await unlessStoreGivesUp(
+			entry,
+			entry.zero.close().then(() => true),
+			() => false,
+		).catch((error: unknown) => {
+			console.error("Closing the offline copy failed", error);
+			return false;
+		}));
+	if (!closed) entry.zero.abandon?.();
+}
+
 function retire(entry: Entry, retry = false): Promise<void> {
 	if (entry.completion && !(retry && entry.failed)) return entry.completion;
 	entry.retiring = true;
@@ -223,7 +242,7 @@ function retire(entry: Entry, retry = false): Promise<void> {
 			if (pending > 0) throw new ZeroRetirementBlockedError(pending);
 		}
 		closeStarted = true;
-		await closeZero(entry);
+		await (entry.storage?.reader ? closeReader(entry) : closeZero(entry));
 		// Close may discover a storage failure during its own persistence barrier.
 		// Keep auth refresh and sync observers alive until that barrier succeeds.
 		if (!entry.stopped) {
@@ -407,17 +426,44 @@ export async function onlyPageWithReplica(userID: string): Promise<boolean> {
 	}
 }
 
+// Held beside the replica's lock by clients that take private edits.
+const privateLockName = (userID: string) => `ditero:private-edits:${userID}`;
+
+// Whether another page may be making private edits that are not on the device yet.
+// Call when this page runs no client. A page that only starts later is no concern:
+// it talks to the server itself, and sends its edits there on its own.
+export async function privateEditsElsewhere(userID: string): Promise<boolean> {
+	try {
+		// Without locks that cannot be told.
+		const snapshot = await globalThis.navigator?.locks?.query();
+		return (
+			snapshot?.held?.some(({ name }) => name === privateLockName(userID)) ??
+			true
+		);
+	} catch (error) {
+		console.error("Looking for private edits in other tabs failed", error);
+		return true;
+	}
+}
+
 type ReplicaLock = { granted: Promise<void>; unlock: () => void };
 
 // Shows other tabs that a client is running; the browser releases it if this
 // page dies. Unavailable on plain HTTP.
-function lockReplica(userID: string): ReplicaLock {
+function lockReplica(userID: string, privateEdits = false): ReplicaLock {
 	const locks = globalThis.navigator?.locks;
 	if (!locks) return { granted: Promise.resolve(), unlock: () => {} };
 	let unlock!: () => void;
 	const held = new Promise<void>((resolve) => {
 		unlock = resolve;
 	});
+	// Never waited for: nobody takes it for themselves alone.
+	if (privateEdits)
+		locks
+			.request(privateLockName(userID), { mode: "shared" }, () => held)
+			.catch((error: unknown) => {
+				console.error("Locking private edits failed", error);
+			});
 	const granted = new Promise<void>((resolve) => {
 		locks
 			.request(replicaLockName(userID), { mode: "shared" }, () => {
@@ -480,6 +526,7 @@ export function registerZeroClient(
 	const tracked = (...args: unknown[]) => {
 		const ticket = handover?.request === args[0] ? handover : undefined;
 		if (ticket?.used) return refuse("The edit was already sent");
+		if (storage?.reader) return refuse("Zero client only reads");
 		if (entry.retiring && !ticket) return refuse("Zero client is retiring");
 		// Before the call, which may come back here.
 		if (ticket) ticket.used = true;
@@ -542,17 +589,68 @@ export async function waitForZeroRetirements(): Promise<void> {
 	}
 }
 
+type StartOptions = {
+	// The client will take private edits.
+	privateEdits?: boolean;
+	// Runs once every earlier client has closed, right before `create`. Returns
+	// nothing if there is nothing to wait for; a rejection ends the start.
+	check?: () => Promise<void> | undefined;
+};
+
 // Takes the account's lock first, so a removal in another tab never overlaps a
-// client that is starting. The client `create` registers keeps the lock.
-export async function createAfterZeroRetirement<T>(
+// client that is starting. The client `create` registers keeps the lock. Closes
+// a reader, also one that is starting, before the new client exists.
+export function createAfterZeroRetirement<T>(
+	userID: string,
+	create: () => T,
+	isCancelled: () => boolean,
+	options: StartOptions = {},
+): Promise<T | undefined> {
+	for (const entry of clients) if (entry.storage?.reader) void retire(entry);
+	const start = startClient(userID, create, isCancelled, options);
+	syncStarts.add(start);
+	const settled = () => syncStarts.delete(start);
+	start.then(settled, settled);
+	return start;
+}
+
+// The same for a client that only reads. One that syncs always goes first.
+export async function createReaderAfterZeroRetirement<T>(
 	userID: string,
 	create: () => T,
 	isCancelled: () => boolean,
 ): Promise<T | undefined> {
+	let superseded = false;
+	while (!isCancelled()) {
+		await Promise.allSettled(syncStarts);
+		const reader = await startClient(userID, create, () => {
+			superseded = syncStarts.size > 0;
+			return superseded || isCancelled() || clients.size > 0;
+		});
+		if (reader || !superseded) return reader;
+	}
+	return undefined;
+}
+
+async function startClient<T>(
+	userID: string,
+	create: () => T,
+	isCancelled: () => boolean,
+	{ privateEdits, check }: StartOptions = {},
+): Promise<T | undefined> {
 	await waitForZeroRetirements();
 	await Promise.allSettled(removals);
-	const lock = lockReplica(userID);
+	const lock = lockReplica(userID, privateEdits);
 	await lock.granted;
+	if (!isCancelled()) {
+		try {
+			const checking = check?.();
+			if (checking) await checking;
+		} catch (error) {
+			lock.unlock();
+			throw error;
+		}
+	}
 	if (isCancelled()) {
 		lock.unlock();
 		return undefined;
@@ -580,10 +678,16 @@ export async function duringReplicaRemoval<T>(removal: Promise<T>): Promise<T> {
 
 export async function retireZeroClients({
 	retryFailed = true,
+	keepReaders = false,
 }: {
 	retryFailed?: boolean;
+	keepReaders?: boolean;
 } = {}): Promise<void> {
-	await Promise.all([...clients].map((entry) => retire(entry, retryFailed)));
+	await Promise.all(
+		[...clients]
+			.filter(({ storage }) => !(keepReaders && storage?.reader))
+			.map((entry) => retire(entry, retryFailed)),
+	);
 }
 
 export async function runAfterZeroRetirement<T>(

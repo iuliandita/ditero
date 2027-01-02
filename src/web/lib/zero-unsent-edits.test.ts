@@ -40,6 +40,7 @@ import { mutators } from "../../zero/mutators.ts";
 import { queries } from "../../zero/queries.ts";
 import { findEarlierUnsyncedEdits } from "./earlier-edits.ts";
 import { createZeroClient } from "./zero-client.ts";
+import { privateWorkspaceRows, serveRows } from "./zero-fakes.test-util.ts";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -159,75 +160,14 @@ function openApp(userID: string, cacheURL: string | null) {
 	});
 }
 
-function serveRows(rows: [tableName: string, value: object][]) {
-	const pushed: string[] = [];
-	const sockets: EventTarget[] = [];
-	vi.stubGlobal(
-		"WebSocket",
-		class extends EventTarget {
-			readyState = 1;
-			constructor(readonly url: string) {
-				super();
-				sockets.push(this);
-				setTimeout(() => this.#say(["connected", { wsid: "w" }]));
-			}
-			#say(message: unknown) {
-				const data = JSON.stringify(message);
-				this.dispatchEvent(Object.assign(new Event("message"), { data }));
-			}
-			send(data: string) {
-				const [type, body] = JSON.parse(data);
-				if (type === "push")
-					pushed.push(
-						...body.mutations.map(({ name }: { name: string }) => name),
-					);
-				const hashes = (body.desiredQueriesPatch ?? []).flatMap(
-					({ op, hash }: { op: string; hash: string }) =>
-						op === "put" ? [{ op, hash }] : [],
-				);
-				if (hashes.length === 0) return;
-				const pokeID = randomUUID();
-				this.#say(["pokeStart", { pokeID, baseCookie: null }]);
-				this.#say([
-					"pokePart",
-					{
-						pokeID,
-						gotQueriesPatch: hashes,
-						rowsPatch: rows.map(([tableName, value]) => ({
-							op: "put",
-							tableName,
-							value,
-						})),
-					},
-				]);
-				this.#say(["pokeEnd", { pokeID, cookie: "00" }]);
-			}
-			close() {}
-		},
-	);
-	return { pushed, sockets };
-}
-
 it("opens the same replica, edits and rows without a server, and sends them later", async () => {
 	const userID = randomUUID();
 	const workspaceId = newPrivateId();
 	const key = await deriveTextKey(new Uint8Array(32), workspaceId, 1);
 	const mine = queries.privateWorkspaces.mine();
-	const { pushed, sockets } = serveRows([
-		[
-			"workspace",
-			{ id: workspaceId, owner_id: userID, kind: "shared", name: "sealed" },
-		],
-		[
-			"membership",
-			{
-				id: workspaceId,
-				workspace_id: workspaceId,
-				user_id: userID,
-				role: "owner",
-			},
-		],
-	]);
+	const { pushed, sockets } = serveRows(
+		privateWorkspaceRows(userID, workspaceId),
+	);
 	const online = openApp(userID, "http://localhost:4848");
 	const view = online.materialize(mine);
 	await vi.waitFor(() => expect(view.data).toHaveLength(1));

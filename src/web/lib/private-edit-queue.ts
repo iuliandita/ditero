@@ -53,6 +53,8 @@ export type Mutation = { client: Promise<unknown>; server: Promise<unknown> };
 
 export type PrivateEditRefusal =
 	| "frozen"
+	// This device or server cannot be trusted to keep the edit.
+	| "unavailable"
 	| "locked"
 	| "wrong-account"
 	| "invalid"
@@ -194,6 +196,7 @@ export function createPrivateQueue({
 	userId,
 	mutate,
 	isStored,
+	mark,
 	seal = sealText,
 }: {
 	userId: string;
@@ -202,6 +205,9 @@ export function createPrivateQueue({
 	// Whether that client committed a mutation with this very args object. It can
 	// have, even if `.client` reports an error.
 	isStored: (args: object) => boolean;
+	// Notes on this device that private edits may wait here. Without that note a
+	// later start could send them to a server that refuses them.
+	mark: () => boolean;
 	// Test seam.
 	seal?: typeof sealText;
 }) {
@@ -414,6 +420,7 @@ export function createPrivateQueue({
 					? { keyVersion, actedAt: Date.now() }
 					: { keyVersion };
 			assertValid(copy, stamp);
+			if (!mark()) throw new PrivateEditRefusedError("unavailable");
 			const entry: Entry = {
 				edit: copy,
 				stamp,

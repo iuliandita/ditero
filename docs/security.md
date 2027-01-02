@@ -422,10 +422,17 @@ are to appear below the connection notice, for reading only, after an unlock has
 private key of the last signed-in account. The app then opens the synced copy on this device without
 contacting the sync server, and says when that copy may be incomplete. Locking takes the text off the
 page at once. When the server answers again, the app checks the account, closes that copy, and opens
-the same one again to sync it, with the edits that wait in it. If private edits may be waiting and the
-server does not offer private workspaces, the app does not sync and says so, because the server's
-refusal would discard them. A browser reports a failed certificate check in the same way as a lost
-connection, so the saved lists can open then too. They send nothing to that server.
+the same one again to sync it, with the edits that wait in it. A browser reports a failed certificate
+check in the same way as a lost connection, so the saved lists can open then too. They send nothing
+to that server.
+
+Before the app accepts the first private edit in a browser, it is to save a marker in local storage
+that holds only the account ID. If the browser refuses the marker, the app refuses the edit. Signing
+out and **Forget this device** keep the marker, because edits can still wait on the device. When the
+server does not offer private workspaces, the app looks for waiting private edits on a device with
+the marker before it syncs. If it finds one, cannot tell, or another open tab may still write one, it
+does not sync and offers a retry, because the server's refusal would discard the edits. Without the
+marker nothing is checked.
 
 If the browser refuses to remove the saved keys, the site's storage settings can clear them.
 Android and desktop use their existing key storage and bridges. They still

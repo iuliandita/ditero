@@ -77,7 +77,7 @@ function provider() {
 	let runtime: BrowserZeroRuntime = {
 		kind: "browser",
 		bootstrap: async () => {},
-		fetchConfig: vi.fn(),
+		fetchConfig: async () => ({ zeroURL: "http://127.0.0.1:9" }) as never,
 		getAuth: async () => "token",
 	};
 	function App() {

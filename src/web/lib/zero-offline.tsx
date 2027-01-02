@@ -6,12 +6,32 @@ import { RetryNotice } from "../components/private/RetryNotice.tsx";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
 import {
-	createAfterZeroRetirement,
+	createReaderAfterZeroRetirement,
 	registerZeroClient,
 	retirementErrorMessage,
 	retireZeroClients,
 	ZeroRetirementError,
 } from "./zero-lifecycle.ts";
+
+const OPEN_MS = 10_000;
+
+// Until the store has opened, every query answers that there is nothing.
+async function opened(zero: ZeroClient): Promise<void> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		await Promise.race([
+			zero.pendingMutations(),
+			new Promise((_, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("The local store does not open")),
+					OPEN_MS,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
+}
 
 // Opens the account's replica from this device alone, to read it. It is the one
 // AppZeroProvider syncs, with the edits that wait in it, so only one of the two
@@ -31,7 +51,6 @@ export function OfflineZeroProvider({
 	useEffect(() => {
 		let owner: ReturnType<typeof registerZeroClient> | undefined;
 		let cancelled = false;
-		let storageFailed = false;
 		const fail = (failure: unknown) => {
 			if (cancelled) return;
 			console.error("Opening the saved lists failed", failure);
@@ -41,20 +60,18 @@ export function OfflineZeroProvider({
 			cancelled = true;
 			window.location.reload();
 		});
-		void createAfterZeroRetirement(
+		void createReaderAfterZeroRetirement(
 			userID,
 			() => {
 				const instance = createZeroClient({
 					userID,
 					cacheURL: null,
 					privateWorkspaces: true,
+					// What is open stays readable. One that did not open is noticed below.
 					onStorageFailure: (failure) => {
-						storageFailed = true;
-						fail(failure);
+						console.error("Zero local storage failed", failure);
 					},
-					onLocalDamage: () => {
-						storageFailed = true;
-					},
+					onLocalDamage: () => {},
 				});
 				owner = registerZeroClient(
 					userID,
@@ -62,8 +79,9 @@ export function OfflineZeroProvider({
 					() => {},
 					() => cancelled,
 					{
-						storageFailed: () => storageFailed,
+						storageFailed: () => false,
 						pendingMutations: () => instance.pendingMutations(),
+						reader: true,
 					},
 				);
 				return instance;
@@ -71,9 +89,11 @@ export function OfflineZeroProvider({
 			() => cancelled,
 		)
 			.then(async (instance) => {
+				if (!instance) return;
+				await opened(instance);
 				// Once this answers, the saved rows are loaded.
-				await instance?.run(queries.privateWorkspaces.mine());
-				if (instance && !cancelled) setZero(instance);
+				await instance.run(queries.privateWorkspaces.mine());
+				if (!cancelled) setZero(instance);
 			})
 			.catch(fail);
 		return () => {
@@ -95,10 +115,11 @@ export function OfflineZeroProvider({
 						: m.private_lists_load_failed()
 				}
 				retry={() => {
-					void retireZeroClients().then(() => {
-						setError(null);
-						setAttempt((n) => n + 1);
-					}, setError);
+					setError(null);
+					void retireZeroClients().then(
+						() => setAttempt((n) => n + 1),
+						setError,
+					);
 				}}
 			/>
 		);

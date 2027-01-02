@@ -1,20 +1,42 @@
 import "fake-indexeddb/auto";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { deriveTextKey, sealText } from "../../domain/e2e/text.ts";
+import { sealText } from "../../domain/e2e/text.ts";
 import { newPrivateId } from "../../domain/private-workspace.ts";
 import { mutators } from "../../zero/mutators.ts";
+import { queries } from "../../zero/queries.ts";
 import { ConnectionRequiredError } from "./connection-required.ts";
 import { createOfflineKeyStore } from "./e2e/offline-store.ts";
 import { find, mount, text } from "./hook-renderer.test-util.ts";
-import { offlineZero, workspaceId } from "./private-queue.test-util.ts";
+import { markPrivateEdits } from "./private-edit-marker.ts";
+import {
+	edits,
+	offlineZero,
+	unlocked,
+	workspaceId,
+} from "./private-queue.test-util.ts";
 import { AppZeroProvider } from "./zero.tsx";
+import { SessionExpiredError } from "./zero-auth.ts";
 import type { createZeroClient, ZeroClient } from "./zero-client.ts";
-import { retireZeroClients } from "./zero-lifecycle.ts";
+import {
+	createLocks,
+	privateWorkspaceRows,
+	serveRows,
+} from "./zero-fakes.test-util.ts";
+import {
+	createAfterZeroRetirement,
+	createReaderAfterZeroRetirement,
+	openPrivateQueues,
+	privateEditsElsewhere,
+	registerZeroClient,
+	retireZeroClients,
+} from "./zero-lifecycle.ts";
 import { OfflineZeroProvider } from "./zero-offline.tsx";
 
 const made = vi.hoisted(() => ({
 	clients: [] as { zero: ZeroClient; cacheURL: string | null }[],
+	onCreate: () => {},
+	gates: new Map<string, Promise<void>>(),
 	overlapped: false,
 	kvStore: undefined as unknown,
 }));
@@ -43,6 +65,7 @@ vi.mock("./zero-client.ts", async (original) => {
 	return {
 		...actual,
 		createZeroClient: (options: Parameters<typeof createZeroClient>[0]) => {
+			made.onCreate();
 			made.overlapped ||= made.clients.some(({ zero }) => !zero.closed);
 			const zero = actual.createZeroClient({
 				...options,
@@ -53,11 +76,29 @@ vi.mock("./zero-client.ts", async (original) => {
 		},
 	};
 });
+vi.mock("./private-edit-queue.ts", async (original) => {
+	const actual = await original<typeof import("./private-edit-queue.ts")>();
+	return {
+		...actual,
+		createPrivateQueue: (
+			options: Parameters<typeof actual.createPrivateQueue>[0],
+		) =>
+			actual.createPrivateQueue({
+				...options,
+				seal: async (value, ...rest) => {
+					await made.gates.get(value);
+					return sealText(value, ...rest);
+				},
+			}),
+	};
+});
 
 const sockets = vi.fn();
 let storage: Map<string, string>;
 beforeEach(() => {
 	made.clients = [];
+	made.onCreate = () => {};
+	made.gates.clear();
 	made.overlapped = false;
 	made.kvStore = undefined;
 	sockets.mockClear();
@@ -72,6 +113,7 @@ beforeEach(() => {
 			close() {}
 		},
 	);
+	vi.stubGlobal("navigator", { locks: createLocks(), onLine: true });
 	storage = new Map();
 	vi.stubGlobal("localStorage", {
 		getItem: (key: string) => storage.get(key) ?? null,
@@ -104,12 +146,14 @@ function start(
 	userID: string,
 	bootstrap: () => Promise<void> = async () => {},
 	config: object = {},
+	requests: object = {},
 ) {
 	const runtime = {
 		kind: "browser" as const,
 		bootstrap: vi.fn(() => bootstrap()),
 		fetchConfig: async () => ({ zeroURL: SERVER, ...config }) as never,
 		getAuth: async () => "unused",
+		...requests,
 	};
 	let shown = true;
 	const App = () =>
@@ -133,21 +177,44 @@ function start(
 	};
 	const shows = (what: string) =>
 		app.until((output) => text(output).includes(what));
+	// `at` counts the buttons: the first is the startup page's own.
+	const click = (at = 0) => {
+		let seen = 0;
+		const button = find(
+			app.render(),
+			({ type }) => type === "button" && seen++ === at,
+		);
+		(button?.props.onClick as (() => void) | undefined)?.();
+	};
 	return {
 		shows,
+		click,
 		output: () => text(app.render()),
 		async retry() {
 			const before = runtime.bootstrap.mock.calls.length;
-			const retry = find(app.render(), ({ type }) => type === "button");
-			(retry?.props.onClick as (() => void) | undefined)?.();
+			click();
 			await app.until(() => runtime.bootstrap.mock.calls.length > before);
 			// Enough for the answer to be handled.
 			for (let i = 0; i < 20; i++) {
-				await new Promise((done) => setImmediate(done));
+				await tick();
 				app.render();
 			}
 		},
 	};
+}
+const tick = () => new Promise((done) => setImmediate(done));
+const offline = async () => {
+	throw new ConnectionRequiredError("offline");
+};
+
+// Leaves one ordinary edit waiting in the account's replica.
+async function leaveEdit(userID: string) {
+	const { zero } = await offlineZero(userID, {
+		storageKey: undefined,
+		kvStore: "idb",
+	});
+	await zero.mutate(mutators.userPref.set({ keymapProfile: "vim" })).client;
+	await zero.close();
 }
 const urls = () => made.clients.map(({ cacheURL }) => cacheURL);
 
@@ -183,12 +250,12 @@ it("waits for the syncing client to close before it opens the replica", async ()
 				<p>saved</p>
 			</OfflineZeroProvider>
 		) : null;
-	const offline = mount(<App />);
+	const reader = mount(<App />);
 	stop = () => {
 		shown = false;
-		offline.render();
+		reader.render();
 	};
-	await offline.until((output) => text(output).includes("saved"));
+	await reader.until((output) => text(output).includes("saved"));
 	expect(urls()).toEqual([SERVER, null]);
 	expect(made.overlapped).toBe(false);
 });
@@ -226,42 +293,279 @@ it("offers a retry when the browser does not open the saved data", async () => {
 	expect(app.output()).not.toContain("saved");
 });
 
-it.each([
-	["a private edit", true, {}, false],
-	["a private edit", true, { privateWorkspaces: true }, true],
-	["only an ordinary edit", false, {}, true],
-])("with %s waiting (%s) and a server that says %j, syncs: %s", async (_, isPrivate, config, syncs) => {
-	const userID = randomUUID();
-	const { zero } = await offlineZero(userID, {
-		storageKey: undefined,
-		kvStore: "idb",
-	});
-	const id = newPrivateId();
-	const key = await deriveTextKey(new Uint8Array(32), workspaceId, 1);
-	const edit = isPrivate
-		? mutators.privateList.create({
-				id,
-				workspaceId,
-				keyVersion: 1,
-				kind: "tasks",
-				sortKey: "a0",
-				title: await sealText("Waiting", key, "list.title", id),
-			})
-		: mutators.userPref.set({ keymapProfile: "vim" });
-	expect(await zero.mutate(edit as never).client).toMatchObject({
-		type: "success",
-	});
-	const waiting = await zero.pendingMutations();
-	await zero.close();
-	createOfflineKeyStore(userID).writePrivate("key", []);
+// Starts the app against a server with private workspaces and makes an edit there
+// that is sealed only once `seal` is called.
+async function editPrivately(userID: string) {
+	const { pushed } = serveRows(privateWorkspaceRows(userID, workspaceId));
+	const offered = { privateWorkspaces: true };
+	await start(userID, undefined, offered).shows("app");
+	const zero = made.clients[0]?.zero as ZeroClient;
+	const view = zero.materialize(queries.privateWorkspaces.mine());
+	await vi.waitFor(() => expect(view.data).toHaveLength(1));
+	const gate = Promise.withResolvers<void>();
+	made.gates.set("Waiting", gate.promise);
+	openPrivateQueues(userID)[0]?.enqueue(
+		edits.list(newPrivateId(), "Waiting"),
+		unlocked(userID).keys,
+	);
+	return { pushed, offered, seal: gate.resolve };
+}
 
-	const app = start(userID, undefined, config);
-	await app.shows(syncs ? "app" : "this server does not accept them");
-	expect(urls()).toEqual(syncs ? [SERVER] : []);
-	if (!syncs) {
-		// Nothing was lost by that: a newer server gets all of it.
-		stop?.();
-		await start(userID, undefined, { privateWorkspaces: true }).shows("app");
+it("keeps a private edit from a server that would refuse it, also one saved while leaving", async () => {
+	const userID = randomUUID();
+	const { pushed, offered, seal } = await editPrivately(userID);
+	// So that only the saved edit itself can give it away.
+	vi.spyOn(navigator.locks, "query").mockResolvedValue({ held: [] });
+	stop?.();
+	// "Forget this device" says nothing about edits.
+	createOfflineKeyStore(userID).clear();
+	const closed = start(userID);
+	for (let i = 0; i < 50; i++) await tick();
+	seal();
+	await closed.shows("this server does not accept them");
+	expect(urls()).toEqual([SERVER]);
+
+	pushed.length = 0;
+	await closed.retry();
+	await closed.shows("this server does not accept them");
+	expect(urls()).toEqual([SERVER]);
+
+	// Nothing was lost by that: a newer server gets it.
+	stop?.();
+	await start(userID, undefined, offered).shows("app");
+	await vi.waitFor(() => expect(pushed).toEqual(["privateList.create"]));
+});
+
+it("waits while another tab may be making private edits", async () => {
+	const userID = randomUUID();
+	markPrivateEdits(userID);
+	const elsewhere = Promise.withResolvers<void>();
+	void navigator.locks.request(
+		`ditero:private-edits:${userID}`,
+		{ mode: "shared" },
+		() => elsewhere.promise,
+	);
+	const app = start(userID);
+	await app.shows("this server does not accept them");
+	expect(urls()).toEqual([]);
+	elsewhere.resolve();
+	await app.retry();
+	await app.shows("app");
+});
+
+it("takes no private edit on a server without private workspaces", async () => {
+	const userID = randomUUID();
+	await start(userID).shows("app");
+	expect(() =>
+		openPrivateQueues(userID)[0]?.enqueue(
+			edits.list(newPrivateId()),
+			unlocked(userID).keys,
+		),
+	).toThrow(expect.objectContaining({ reason: "unavailable" }));
+});
+
+it("shows other tabs that private edits can be made here, for as long as they can", async () => {
+	const userID = randomUUID();
+	await start(userID, undefined, { privateWorkspaces: true }).shows("app");
+	expect(await privateEditsElsewhere(userID)).toBe(true);
+	stop?.();
+	await vi.waitFor(async () =>
+		expect(await privateEditsElsewhere(userID)).toBe(false),
+	);
+});
+
+it.each([
+	["no private edit was ever made", false, {}],
+	["the server takes them", true, { privateWorkspaces: true }],
+])("looks for nothing when %s", async (_, marked, config) => {
+	const userID = randomUUID();
+	await leaveEdit(userID);
+	// Saved private keys alone mean nothing here, not even unreadable edits.
+	createOfflineKeyStore(userID).writePrivate("key", []);
+	if (marked) markPrivateEdits(userID);
+	const listed = vi
+		.spyOn(indexedDB, "databases")
+		.mockRejectedValue(new Error("denied"));
+	const locked = vi.spyOn(navigator.locks, "query");
+	const before: number[] = [];
+	made.onCreate = () =>
+		before.push(listed.mock.calls.length, locked.mock.calls.length);
+	await start(userID, undefined, config).shows("app");
+	expect(before).toEqual([0, 0]);
+	expect(urls()).toEqual([SERVER]);
+});
+
+it("syncs for an account whose private edits were all sent", async () => {
+	const userID = randomUUID();
+	markPrivateEdits(userID);
+	await start(userID).shows("app");
+});
+
+it("starts no offline client once the syncing one is on its way", async () => {
+	const { locks } = navigator;
+	const gate = Promise.withResolvers<void>();
+	const asked = vi.fn();
+	vi.stubGlobal("navigator", {
+		onLine: true,
+		locks: {
+			query: locks.query,
+			request: async (...args: Parameters<typeof locks.request>) => {
+				asked();
+				await gate.promise;
+				return locks.request(...args);
+			},
+		},
+	});
+	let online = false;
+	const app = start(randomUUID(), () =>
+		online ? Promise.resolve() : offline(),
+	);
+	await app.shows("needs a connection");
+	await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(1));
+	online = true;
+	app.click();
+	for (let i = 0; i < 5; i++) await tick();
+	expect(app.output()).toContain("needs a connection");
+	// Not rendered from here on: the offline lists are still on the page.
+	await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
+	gate.resolve();
+	await vi.waitFor(() => expect(made.clients).not.toEqual([]));
+	for (let i = 0; i < 50; i++) await tick();
+	expect(urls()).toEqual([SERVER]);
+	await app.shows("app");
+});
+
+it.each([
+	["takes over", true],
+	["fails", false],
+])("a reader waits for a syncing start that %s", async (_, succeeds) => {
+	const userID = randomUUID();
+	const gate = Promise.withResolvers<void>();
+	const sync = createAfterZeroRetirement(
+		userID,
+		() =>
+			registerZeroClient(
+				userID,
+				{ userID, mutate: () => {}, close: async () => {} },
+				() => {},
+			),
+		() => false,
+		{ check: () => gate.promise },
+	);
+	const reads = vi.fn(() => "reader");
+	const reader = createReaderAfterZeroRetirement(userID, reads, () => false);
+	for (let i = 0; i < 20; i++) await tick();
+	expect(reads).not.toHaveBeenCalled();
+	if (succeeds) gate.resolve();
+	else gate.reject(new Error("blocked"));
+	await sync.catch(() => {});
+	expect(await reader).toBe(succeeds ? undefined : "reader");
+});
+
+it("closes the offline client after a storage error, and keeps the edits that wait", async () => {
+	const userID = randomUUID();
+	await leaveEdit(userID);
+	let online = false;
+	const app = start(userID, () => (online ? Promise.resolve() : offline()));
+	await app.shows("saved");
+	const waiting = await made.clients[0]?.zero.pendingMutations();
+	expect(waiting).toBeGreaterThan(0);
+	const put = IDBObjectStore.prototype.put;
+	const failed = vi.fn();
+	vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+		this: IDBObjectStore,
+		...args
+	) {
+		if (made.clients.length > 1) return put.apply(this, args);
+		failed();
+		throw new DOMException("full", "QuotaExceededError");
+	});
+	online = true;
+	await app.retry();
+	await app.shows("app");
+	expect(failed).toHaveBeenCalled();
+	expect(urls()).toEqual([null, SERVER]);
+	expect(made.overlapped).toBe(false);
+	expect(await made.clients[1]?.zero.pendingMutations()).toBe(waiting);
+});
+
+it("takes no edit in the offline client", async () => {
+	await start(randomUUID(), offline).shows("saved");
+	const { zero } = made.clients[0] as (typeof made.clients)[number];
+	const edit = mutators.userPref.set({ keymapProfile: "vim" });
+	expect(await zero.mutate(edit).client).toMatchObject({ type: "error" });
+	expect(await zero.pendingMutations()).toBe(0);
+});
+
+it("says that nothing is saved only once the saved data has opened", async () => {
+	const userID = randomUUID();
+	const gate = Promise.withResolvers<void>();
+	const open = IDBFactory.prototype.open;
+	// As when another tab holds up the database.
+	vi.spyOn(IDBFactory.prototype, "open").mockImplementation(function (
+		this: IDBFactory,
+		...args
+	) {
+		if (!args[0].startsWith(`rep:zero-${userID}`))
+			return open.apply(this, args);
+		const held = {} as Record<string, unknown>;
+		void gate.promise.then(() => {
+			const request = open.apply(this, args);
+			for (const key of ["result", "error", "transaction"] as const)
+				Object.defineProperty(held, key, { get: () => request[key] });
+			for (const key of ["onupgradeneeded", "onsuccess", "onerror"] as const)
+				request[key] = (event: Event) =>
+					(held[key] as ((event: Event) => void) | undefined)?.(event);
+		});
+		return held as never;
+	});
+	const app = start(userID, offline);
+	await app.shows("needs a connection");
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		await vi.advanceTimersByTimeAsync(9_000);
+		await vi.waitFor(() => expect(made.clients).toHaveLength(1));
+		expect(app.output()).not.toMatch(/saved|could not be loaded/);
+		await vi.advanceTimersByTimeAsync(10_000);
+		await app.shows("Private lists could not be loaded");
+	} finally {
+		vi.useRealTimers();
 	}
-	expect(await made.clients[0]?.zero.pendingMutations()).toBe(waiting);
+	gate.resolve();
+	app.click(1);
+	await app.shows("saved");
+	expect(made.overlapped).toBe(false);
+});
+
+it("lets a refusal by one request win over the lost connection of the other", async () => {
+	const refused = Promise.withResolvers<string>();
+	const app = start(
+		randomUUID(),
+		undefined,
+		{},
+		{ fetchConfig: offline, getAuth: () => refused.promise },
+	);
+	for (let i = 0; i < 20; i++) await tick();
+	expect(app.output()).not.toContain("needs a connection");
+	refused.reject(new SessionExpiredError("token refresh refused: 403"));
+	await app.shows("Something went wrong");
+	expect(made.clients).toEqual([]);
+});
+
+it("needs one retry after a client that failed to close for a moment", async () => {
+	const userID = randomUUID();
+	await start(userID).shows("app");
+	const zero = made.clients[0]?.zero as { close(): Promise<void> };
+	const close = vi
+		.spyOn(zero, "close")
+		.mockRejectedValueOnce(new Error("for a moment"));
+	stop?.();
+	await vi.waitFor(() => expect(close).toHaveBeenCalled());
+	let online = false;
+	const app = start(userID, () => (online ? Promise.resolve() : offline()));
+	await app.shows("needs a connection");
+	online = true;
+	app.click();
+	await app.shows("app");
+	expect(made.overlapped).toBe(false);
 });
