@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { Pool } from "pg";
 import { signUp, uniqueEmail, waitWorkspaceReady } from "./helpers.ts";
 
 // Contextual help (#361): the quick-add grammar legend, the `?` shortcut hint,
@@ -7,6 +8,32 @@ import { signUp, uniqueEmail, waitWorkspaceReady } from "./helpers.ts";
 
 async function blur(page: Page) {
 	await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+}
+
+// The row shows before the edit is stored, and a reload in between loses it.
+async function waitForServerTask(email: string, title: string, label: string) {
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		await expect
+			.poll(
+				async () =>
+					(
+						await pool.query(
+							`select 1 from task t
+							 join task_label tl on tl.task_id = t.id
+							 join label l on l.id = tl.label_id
+							 join list on list.id = t.list_id
+							 join "user" u on u.id = list.owner_id
+							 where u.email = $1 and t.title = $2 and l.name = $3`,
+							[email, title, label],
+						)
+					).rowCount,
+				{ timeout: 15000 },
+			)
+			.toBe(1);
+	} finally {
+		await pool.end();
+	}
 }
 
 async function firstBlankList(page: Page, name: string, kind?: string) {
@@ -84,7 +111,8 @@ test("quick add opens from c and keeps its syntax legend", async ({ page }) => {
 test("the list field reads quick-add syntax into chips and saves them", async ({
 	page,
 }) => {
-	await signUp(page, uniqueEmail("hint4"));
+	const email = uniqueEmail("hint4");
+	await signUp(page, email);
 	await waitWorkspaceReady(page);
 	await firstBlankList(page, "Home");
 
@@ -118,6 +146,7 @@ test("the list field reads quick-add syntax into chips and saves them", async ({
 	await expect(
 		page.getByTestId("list").getByText("Call plumber Jan 15"),
 	).toHaveCount(0);
+	await waitForServerTask(email, "Call plumber", "home");
 	await page.reload();
 	await expectSaved();
 });
