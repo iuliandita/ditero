@@ -6,6 +6,7 @@ import {
 	sealText,
 } from "../../../domain/e2e/text.ts";
 import { newPrivateId } from "../../../domain/private-workspace.ts";
+import { m } from "../../../paraglide/messages.js";
 import type { List, Task, Workspace } from "../../../zero/schema.gen.ts";
 import { createPrivateText } from "../../lib/e2e/private-text.ts";
 import { unlocked } from "../../lib/private-queue.test-util.ts";
@@ -274,6 +275,61 @@ describe("a private list", () => {
 				/>,
 			),
 		).toContain("This private list was not found.");
+	});
+});
+
+describe("without a server", () => {
+	it.each([
+		[true, true],
+		[true, false],
+		[false, false],
+	] as const)("says what is here (offline %s, complete %s)", async (offline, complete) => {
+		stop = provideUnlockedKeys(unlocked().keys);
+		const rows = { ...(await collection([])), offline, complete };
+		const text = await openAll(rows);
+		const note = complete
+			? m.private_offline_saved()
+			: m.private_offline_incomplete();
+		for (const [drawn, empty] of [
+			[
+				<PrivateLists
+					key="nav"
+					rows={rows}
+					text={text}
+					userId="a"
+					openListId={null}
+					onOpenList={() => {}}
+				/>,
+				null,
+			],
+			[
+				<PrivateListView
+					key="list"
+					rows={rows}
+					text={text}
+					userId="a"
+					listId={listId}
+				/>,
+				m.list_empty(),
+			],
+			[
+				<PrivateListView
+					key="gone"
+					rows={rows}
+					text={text}
+					userId="a"
+					listId={newPrivateId()}
+				/>,
+				m.private_list_not_found(),
+			],
+		] as const) {
+			const html = renderToStaticMarkup(drawn);
+			expect(html.includes(note)).toBe(offline);
+			if (!empty) continue;
+			// A missing row is only called missing when all of them are here.
+			expect(html.includes(empty)).toBe(complete);
+			expect(html.includes(m.app_loading())).toBe(!offline);
+		}
 	});
 });
 

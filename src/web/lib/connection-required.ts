@@ -57,6 +57,18 @@ export async function fetchWithConnectionCheck(
 	}
 }
 
+// The connection can still break off inside the body. Invalid JSON is an answer.
+export async function readJson(response: Response): Promise<unknown> {
+	try {
+		return await response.json();
+	} catch (error) {
+		if (error instanceof SyntaxError) throw error;
+		throw new ConnectionRequiredError("Server connection unavailable", {
+			cause: error,
+		});
+	}
+}
+
 export function isConnectionFailure(error: unknown): boolean {
 	if (!error || typeof error !== "object") return false;
 	if ("status" in error && typeof error.status === "number")

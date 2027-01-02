@@ -451,6 +451,7 @@ describe("Zero retirement with private edits", () => {
 					isStored: (args) =>
 						"hasStoredMutation" in zero &&
 						(zero as ZeroClient).hasStoredMutation(args),
+					mark: () => true,
 					seal: gate.seal,
 				});
 				return queue;

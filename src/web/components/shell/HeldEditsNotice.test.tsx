@@ -48,6 +48,7 @@ function setup(client: unknown = { type: "success" }) {
 				userId: "a",
 				mutate,
 				isStored: () => false,
+				mark: () => true,
 				seal: gate.seal,
 			});
 			return queue;

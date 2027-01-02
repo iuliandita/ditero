@@ -582,6 +582,13 @@ browser's database. The viewer opens their text only after you unlock your
 encryption, and only to copy it. They are never part of the JSON file, and the
 viewer says so when it leaves some out.
 
+After a rollback to a server without private workspaces, updated browsers that
+may still hold private edits stop syncing that account and say so, because the
+server would refuse the edits and the browser would drop them. Roll forward to a
+release that supports private workspaces; the edits then sync. Accounts that
+never made a private edit in that browser keep syncing, once tabs opened before
+the rollback are closed or reloaded. Upgrades and backups need no extra step.
+
 The viewer leaves the local data untouched and sends no edits. It shows
 unsupported edits without their arguments and reports when the list is
 incomplete, for example if a commit is missing or there is too much data to

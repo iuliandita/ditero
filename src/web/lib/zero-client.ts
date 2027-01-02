@@ -55,8 +55,9 @@ export function createZeroClient({
 	kvStore,
 }: {
 	userID: string;
-	token: string;
-	cacheURL: string;
+	token?: string;
+	// Null opens the same replica without ever connecting.
+	cacheURL: string | null;
 	storageKey?: string;
 	privateWorkspaces?: boolean;
 	onStorageFailure: (failure: StorageFailureError, inMemory: boolean) => void;

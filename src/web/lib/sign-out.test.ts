@@ -35,6 +35,7 @@ import {
 	removeLocalReplicas,
 	signOutAndRemoveReplicas,
 } from "./sign-out.ts";
+import { createLocks } from "./zero-fakes.test-util.ts";
 import {
 	createAfterZeroRetirement,
 	discardZeroClients,
@@ -46,62 +47,6 @@ import {
 	replicaLockName,
 	retireZeroClients,
 } from "./zero-lifecycle.ts";
-
-type LockOptions = { mode?: "shared" | "exclusive"; signal?: AbortSignal };
-
-// The Web Locks queue, which older Node versions do not have.
-function createLocks() {
-	const queues = new Map<string, { shared: boolean; start?: () => void }[]>();
-	const advance = (name: string) => {
-		const queue = queues.get(name) ?? [];
-		for (const [index, entry] of queue.entries()) {
-			if (index > 0 && !(entry.shared && queue[0].shared)) return;
-			entry.start?.();
-			entry.start = undefined;
-		}
-	};
-	return {
-		async query() {
-			const held = [...queues].flatMap(([name, queue]) =>
-				queue.map(({ shared }) => ({
-					name,
-					mode: shared ? "shared" : "exclusive",
-				})),
-			);
-			return { held };
-		},
-		async request<T>(
-			name: string,
-			options: LockOptions,
-			work: () => T | Promise<T>,
-		): Promise<T> {
-			const queue = queues.get(name) ?? [];
-			queues.set(name, queue);
-			const entry: (typeof queue)[number] = {
-				shared: options.mode === "shared",
-			};
-			queue.push(entry);
-			const leave = () => {
-				queue.splice(queue.indexOf(entry), 1);
-				advance(name);
-			};
-			await new Promise<void>((resolve, reject) => {
-				entry.start = resolve;
-				options.signal?.addEventListener("abort", () => {
-					if (!entry.start) return;
-					leave();
-					reject(options.signal?.reason);
-				});
-				advance(name);
-			});
-			try {
-				return await work();
-			} finally {
-				leave();
-			}
-		},
-	};
-}
 
 const locks = createLocks();
 beforeEach(() => {
@@ -387,6 +332,7 @@ it("signs out over a private edit that cannot be saved only when told to delete 
 				userId: userID,
 				mutate,
 				isStored: () => false,
+				mark: () => true,
 				seal: gate.seal,
 			}),
 	);
@@ -447,6 +393,7 @@ function registerRefusing(userID: string, kind: keyof typeof refusing) {
 				userId: userID,
 				mutate,
 				isStored: () => false,
+				mark: () => true,
 				seal: gate.seal,
 			}),
 	);
@@ -521,6 +468,7 @@ it.each([
 				userId: userID,
 				mutate,
 				isStored: () => false,
+				mark: () => true,
 				seal: gate.seal,
 			}),
 	);

@@ -188,6 +188,7 @@ test("linking goes to the provider only once private edits are saved", async () 
 				userId: "a",
 				mutate,
 				isStored: () => false,
+				mark: () => true,
 				seal: gate.seal,
 			});
 			return queue;

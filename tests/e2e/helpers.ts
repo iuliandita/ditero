@@ -354,3 +354,48 @@ export async function routeOnce(
 		await handler(route, request);
 	});
 }
+
+// The service worker serves the built app from here on, also without a network.
+export async function cachePublicShell(page: Page) {
+	expect(process.env.E2E_BROWSER_MODE, "offline shell needs a built app").toBe(
+		"compiled",
+	);
+	await page.evaluate(async () => {
+		await navigator.serviceWorker.register("/sw.js", { type: "module" });
+		await navigator.serviceWorker.ready;
+		if (!navigator.serviceWorker.controller)
+			await new Promise<void>((resolve) =>
+				navigator.serviceWorker.addEventListener(
+					"controllerchange",
+					() => resolve(),
+					{ once: true },
+				),
+			);
+	});
+}
+
+// Names of this origin's Zero databases whose stored chunks contain `text`.
+export function replicasContaining(
+	page: Page,
+	text: string,
+): Promise<string[]> {
+	return page.evaluate(async (needle) => {
+		const found: string[] = [];
+		for (const { name } of await indexedDB.databases()) {
+			if (!name?.startsWith("rep:zero-")) continue;
+			const db = await new Promise<IDBDatabase>((resolve, reject) => {
+				const request = indexedDB.open(name);
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			const rows = await new Promise<unknown[]>((resolve, reject) => {
+				const request = db.transaction("chunks").objectStore("chunks").getAll();
+				request.onsuccess = () => resolve(request.result);
+				request.onerror = () => reject(request.error);
+			});
+			db.close();
+			if (JSON.stringify(rows).includes(needle)) found.push(name);
+		}
+		return found;
+	}, text);
+}

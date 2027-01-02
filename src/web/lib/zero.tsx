@@ -20,12 +20,14 @@ import { ConnectionRequiredError } from "./connection-required.ts";
 import {
 	discardDamagedCopy,
 	type EarlierEditsScan,
+	holdsPrivateEdits,
 	readEarlierUnsyncedEdits,
 	scanOnceOpen,
 	withoutCopies,
 } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
 import { saveEditsPromptly, warnBeforeUnload } from "./local-saves.ts";
+import { markPrivateEdits, privateEditsMarked } from "./private-edit-marker.ts";
 import { createPrivateQueue, type PrivateQueue } from "./private-edit-queue.ts";
 import {
 	createRefusedEdits,
@@ -47,6 +49,7 @@ import {
 	createAfterZeroRetirement,
 	isZeroClientOwnerActive,
 	onlyPageWithReplica,
+	privateEditsElsewhere,
 	registerZeroClient,
 	retirementErrorMessage,
 	retireZeroClients,
@@ -100,6 +103,52 @@ export function useSyncTracker(): SyncTracker {
 	return tracker;
 }
 
+// This server would refuse the private edits that wait here, and they would be
+// lost with the refusal.
+class PrivateSyncBlockedError extends Error {}
+
+// Only a device that made private edits is kept from syncing by mere doubt.
+async function refuseWaitingPrivateEdits(userID: string): Promise<void> {
+	const waiting = [await privateEditsElsewhere(userID)];
+	// Read after that, as a tab that has just closed may have set it.
+	const marked = privateEditsMarked(userID);
+	if (marked !== false && !waiting[0])
+		waiting.push(await holdsPrivateEdits(userID));
+	if (waiting.includes(true) || (marked && waiting.includes(undefined)))
+		throw new PrivateSyncBlockedError("Private edits wait on this device");
+}
+
+const OTHER_ANSWER_MS = 5_000;
+
+// Like Promise.all, but a lost connection is only reported once the other request
+// had its chance: the server may have refused the account there.
+async function bothAnswers<A, B>(
+	first: Promise<A>,
+	second: Promise<B>,
+): Promise<[A, B]> {
+	try {
+		return await Promise.all([first, second]);
+	} catch (error) {
+		if (!(error instanceof ConnectionRequiredError)) throw error;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const late = new Promise<[]>((resolve) => {
+			timer = setTimeout(() => resolve([]), OTHER_ANSWER_MS);
+		});
+		const answers = await Promise.race([
+			Promise.allSettled([first, second]),
+			late,
+		]);
+		clearTimeout(timer);
+		for (const answer of answers)
+			if (
+				answer.status === "rejected" &&
+				!(answer.reason instanceof ConnectionRequiredError)
+			)
+				throw answer.reason;
+		throw error;
+	}
+}
+
 export function AppZeroProvider({
 	userID,
 	runtime = browserZeroRuntime,
@@ -145,7 +194,8 @@ export function AppZeroProvider({
 		retryPending.current = true;
 		setRetrying(true);
 		try {
-			await retireZeroClients();
+			// The client that reads offline stays until the server has answered.
+			await retireZeroClients({ keepReaders: connectionFailed });
 			if (!connectionFailed) setStartupFailed(false);
 			setStartupAttempt((n) => n + 1);
 		} catch (error) {
@@ -179,18 +229,24 @@ export function AppZeroProvider({
 		void (async () => {
 			const storageScope = zeroStorageScope(runtime);
 			await runtime.bootstrap();
-			const [config, token] = await Promise.all([
+			const [config, token] = await bothAnswers(
 				runtime.fetchConfig(),
 				runtime.getAuth(userID),
-			]);
+			);
+			if (cancelled) return;
+			if (connectionFailed) {
+				// Takes the offline lists off the screen; their client closes below.
+				setStartupFailed(false);
+				setConnectionFailed(false);
+			}
+			const privateWorkspaces =
+				runtime.kind === "browser" && config.privateWorkspaces === true;
 			const created = await createAfterZeroRetirement(
 				userID,
 				() => {
 					const tracker = createSyncTracker();
 					const source = runtime.refusedEdits?.(userID);
 					const refusedEdits = source ? createRefusedEdits(source) : null;
-					const privateWorkspaces =
-						runtime.kind === "browser" && config.privateWorkspaces === true;
 					const privateSource = privateWorkspaces
 						? runtime.privateRefusedEdits?.(userID)
 						: undefined;
@@ -243,6 +299,7 @@ export function AppZeroProvider({
 								userId: userID,
 								mutate,
 								isStored: (args) => instance.hasStoredMutation(args),
+								mark: () => privateWorkspaces && markPrivateEdits(userID),
 							});
 							return privateQueue;
 						},
@@ -356,6 +413,13 @@ export function AppZeroProvider({
 					};
 				},
 				() => cancelled,
+				{
+					privateEdits: privateWorkspaces,
+					check: () =>
+						runtime.kind === "browser" && !privateWorkspaces
+							? refuseWaitingPrivateEdits(userID)
+							: undefined,
+				},
 			);
 			if (created && !cancelled) {
 				setStartupFailed(false);
@@ -458,7 +522,9 @@ export function AppZeroProvider({
 				<p role="alert">
 					{startupSaveFailed
 						? retirementErrorMessage(retirementError)
-						: m.mutation_failed()}
+						: retirementError instanceof PrivateSyncBlockedError
+							? m.private_sync_blocked()
+							: m.mutation_failed()}
 				</p>
 				<Button disabled={retrying} onClick={() => void retryStartup()}>
 					{m.action_retry()}

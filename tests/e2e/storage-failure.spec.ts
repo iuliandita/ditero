@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import {
 	confirmPassword,
 	goToSettings,
+	replicasContaining,
 	sidebarLists,
 	signUp,
 	uniqueEmail,
@@ -513,29 +514,6 @@ test("desktop: an edit made offline reaches the server after an update changes t
 	await waitWorkspaceReady(page);
 	await expect.poll(() => serverHasTask(title), { timeout: 20_000 }).toBe(true);
 });
-
-// Names of this origin's Zero databases whose stored chunks contain `text`.
-function replicasContaining(page: Page, text: string): Promise<string[]> {
-	return page.evaluate(async (needle) => {
-		const found: string[] = [];
-		for (const { name } of await indexedDB.databases()) {
-			if (!name?.startsWith("rep:zero-")) continue;
-			const db = await new Promise<IDBDatabase>((resolve, reject) => {
-				const request = indexedDB.open(name);
-				request.onsuccess = () => resolve(request.result);
-				request.onerror = () => reject(request.error);
-			});
-			const rows = await new Promise<unknown[]>((resolve, reject) => {
-				const request = db.transaction("chunks").objectStore("chunks").getAll();
-				request.onsuccess = () => resolve(request.result);
-				request.onerror = () => reject(request.error);
-			});
-			db.close();
-			if (JSON.stringify(rows).includes(needle)) found.push(name);
-		}
-		return found;
-	}, text);
-}
 
 test("desktop: changes deleted at sign-out do not come back from memory", async ({
 	page,

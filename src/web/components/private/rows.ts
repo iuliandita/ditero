@@ -17,6 +17,8 @@ export type PrivateRows = {
 	tasks: readonly Task[];
 	habitLogs: readonly HabitLog[];
 	complete: boolean;
+	// Read from this device alone. `complete` then means as of the last sync.
+	offline?: boolean;
 };
 
 // Whether a field still has exactly this value in the synced rows.

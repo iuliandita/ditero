@@ -2,7 +2,7 @@ import type {
 	PublicConfig,
 	PublicSsoProvider,
 } from "../../server/public-config.ts";
-import { fetchWithConnectionCheck } from "./connection-required.ts";
+import { fetchWithConnectionCheck, readJson } from "./connection-required.ts";
 
 // Fetched at startup rather than read from import.meta.env: the bundle is built
 // once and served from whatever origin the operator runs it on, so a build-time
@@ -12,7 +12,7 @@ export async function fetchPublicConfig(): Promise<PublicConfig> {
 		credentials: "include",
 	});
 	if (!response.ok) throw new Error(`config fetch failed: ${response.status}`);
-	const body = (await response.json()) as Partial<PublicConfig>;
+	const body = (await readJson(response)) as Partial<PublicConfig>;
 	if (!body.zeroURL) throw new Error("config carried no zeroURL");
 	return {
 		zeroURL: body.zeroURL,

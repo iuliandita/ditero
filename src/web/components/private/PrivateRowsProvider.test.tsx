@@ -8,6 +8,7 @@ import type { PrivateRows } from "./rows.ts";
 const made = vi.hoisted(() => ({
 	workspaces: [] as { id: string }[],
 	capable: true,
+	server: "https://sync.example" as string | null,
 	loaded: 0,
 	kept: vi.fn(),
 	useQuery: vi.fn(),
@@ -17,7 +18,7 @@ vi.mock("react", async (original) => ({
 	...(await import("../../lib/hook-renderer.test-util.ts")).hookMocks,
 }));
 vi.mock("@rocicorp/zero/react", () => ({
-	useZero: () => ({ userID: "a" }),
+	useZero: () => ({ userID: "a", server: made.server }),
 	useQuery: made.useQuery,
 }));
 vi.mock("../../lib/secure-context.ts", () => ({
@@ -95,6 +96,30 @@ it("loads the rows and their code only for an account with a private workspace",
 	expect(made.loaded).toBe(1);
 	expect(made.kept).toHaveBeenCalledOnce();
 	expect(text(view.render())).toBe("app");
+});
+
+it.each([
+	["https://sync.example", "cached", false],
+	[null, "cached", true],
+	[null, "unknown", false],
+] as const)("with the server at %s takes %s rows for all of them: %s", async (server, type, complete) => {
+	const { PrivateRowsSync } = await import("./private-ui.tsx");
+	made.server = server;
+	made.useQuery.mockReturnValue([[], { type }]);
+	const onRows = vi.fn<(rows: PrivateRows | null) => void>();
+	mount(
+		<PrivateRowsSync
+			userId="a"
+			workspaces={[]}
+			text={{ retain: () => {} } as never}
+			onRows={onRows}
+		/>,
+	).render();
+	expect(onRows.mock.lastCall?.[0]).toMatchObject({
+		complete,
+		offline: server === null,
+	});
+	made.server = "https://sync.example";
 });
 
 it("gives up the text of rows that were removed, and of all with the account", async () => {

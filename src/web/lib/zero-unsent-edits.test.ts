@@ -34,7 +34,13 @@ import {
 } from "../../../node_modules/@rocicorp/zero/out/replicache/src/with-transactions.js";
 import { PusherService } from "../../../node_modules/@rocicorp/zero/out/zero-cache/src/services/mutagen/pusher.js";
 import { reloadScheduled } from "../../../node_modules/@rocicorp/zero/out/zero-client/src/client/reload-error-handler.js";
+import { deriveTextKey, sealText } from "../../domain/e2e/text.ts";
+import { newPrivateId } from "../../domain/private-workspace.ts";
+import { mutators } from "../../zero/mutators.ts";
+import { queries } from "../../zero/queries.ts";
 import { findEarlierUnsyncedEdits } from "./earlier-edits.ts";
+import { createZeroClient } from "./zero-client.ts";
+import { privateWorkspaceRows, serveRows } from "./zero-fakes.test-util.ts";
 
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -140,6 +146,81 @@ it("returns to edits an earlier update left behind", async () => {
 	const updated = openClient(userID, version);
 	expect(await updated.pendingMutations()).toBe(1);
 	await updated.close();
+});
+
+// The app's own client, connected to a server that sends one private workspace.
+function openApp(userID: string, cacheURL: string | null) {
+	return createZeroClient({
+		userID,
+		cacheURL,
+		token: cacheURL ? "unused" : undefined,
+		privateWorkspaces: true,
+		onStorageFailure: () => {},
+		onLocalDamage: () => {},
+	});
+}
+
+it("opens the same replica, edits and rows without a server, and sends them later", async () => {
+	const userID = randomUUID();
+	const workspaceId = newPrivateId();
+	const key = await deriveTextKey(new Uint8Array(32), workspaceId, 1);
+	const mine = queries.privateWorkspaces.mine();
+	const { pushed, sockets } = serveRows(
+		privateWorkspaceRows(userID, workspaceId),
+	);
+	const online = openApp(userID, "http://localhost:4848");
+	const view = online.materialize(mine);
+	await vi.waitFor(() => expect(view.data).toHaveLength(1));
+	const group = await online.clientGroupID;
+	const listId = newPrivateId();
+	const edits = [
+		mutators.userPref.set({ keymapProfile: "vim" }),
+		mutators.privateList.create({
+			id: listId,
+			workspaceId,
+			keyVersion: 1,
+			kind: "tasks",
+			sortKey: "a0",
+			title: await sealText("Waiting", key, "list.title", listId),
+		}),
+	];
+	for (const edit of edits)
+		expect(await online.mutate(edit as never).client).toMatchObject({
+			type: "success",
+		});
+	await online.close();
+	const connected = sockets.length;
+	expect(connected).toBeGreaterThan(0);
+
+	const fetched = vi.fn();
+	vi.stubGlobal("fetch", fetched);
+	// Twice: reading offline must leave everything as it was.
+	for (let start = 0; start < 2; start++) {
+		const offline = openApp(userID, null);
+		expect(offline.idbName).toBe(online.idbName);
+		expect(await offline.clientGroupID).toBe(group);
+		expect(await offline.pendingMutations()).toBe(2);
+		expect(await offline.run(mine)).toMatchObject([{ id: workspaceId }]);
+		expect(await offline.run(queries.privateLists.mine())).toMatchObject([
+			{ id: listId },
+		]);
+		const states: string[] = [];
+		const again = offline.materialize(mine);
+		again.addListener((_, type) => states.push(type));
+		await vi.waitFor(() => expect(states.at(-1)).toBe("cached"));
+		expect(offline.connection.state.current.name).toBe("disconnected");
+		await offline.close();
+	}
+	expect(sockets).toHaveLength(connected);
+	expect(fetched).not.toHaveBeenCalled();
+
+	pushed.length = 0;
+	const back = openApp(userID, "http://localhost:4848");
+	expect(await back.clientGroupID).toBe(group);
+	await vi.waitFor(() =>
+		expect(pushed).toEqual(["userPref.set", "privateList.create"]),
+	);
+	await back.close();
 });
 
 it("removes an idle replica only once its edits are confirmed", async () => {
