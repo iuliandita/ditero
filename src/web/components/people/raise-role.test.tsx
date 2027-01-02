@@ -223,7 +223,8 @@ test("closing the panel stops a raise that still waits", async () => {
 });
 
 test.each([
-	["offline", false, "connecting", m.mutation_offline_not_saved],
+	["just offline", false, "connected", m.mutation_offline_not_saved],
+	["a server out of reach", true, "connecting", m.mutation_offline_not_saved],
 	["a server that does not answer", true, "connected", m.pat_error_retry],
 ] as const)("nothing is sent while older edits wait: %s", async (_, onLine, connection, message) => {
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

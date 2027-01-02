@@ -153,7 +153,8 @@ export function MembersPanel({
 			if (!(await waitUntilSent(zero, signal))) {
 				if (!signal.aborted)
 					setError(
-						zero.connection.state.current.name === "connected"
+						navigator.onLine &&
+							zero.connection.state.current.name === "connected"
 							? m.pat_error_retry()
 							: m.mutation_offline_not_saved(),
 					);
