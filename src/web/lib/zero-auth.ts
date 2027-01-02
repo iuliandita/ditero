@@ -1,5 +1,5 @@
 import { decodeJwt } from "jose";
-import { fetchWithConnectionCheck } from "./connection-required.ts";
+import { fetchWithConnectionCheck, readJson } from "./connection-required.ts";
 
 type ConnectionState = { name: string };
 
@@ -25,7 +25,7 @@ export async function fetchZeroToken(userID: string): Promise<string> {
 	if (response.status === 401 || response.status === 403)
 		throw new SessionExpiredError(`token refresh refused: ${response.status}`);
 	if (!response.ok) throw new Error(`token refresh failed: ${response.status}`);
-	const body: unknown = await response.json();
+	const body = await readJson(response);
 	if (
 		typeof body !== "object" ||
 		body === null ||

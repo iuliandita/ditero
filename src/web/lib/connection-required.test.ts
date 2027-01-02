@@ -42,6 +42,19 @@ test.each(
 	}
 });
 
+test.each(
+	operations.slice(2),
+)("%s requires a connection when its answer breaks off, not when it is invalid", async (_name, run) => {
+	const body = new ReadableStream({
+		start: (controller) => controller.error(new TypeError("network error")),
+	});
+	const fetch = vi.fn().mockResolvedValue(new Response(body));
+	vi.stubGlobal("fetch", fetch);
+	await expect(run()).rejects.toBeInstanceOf(ConnectionRequiredError);
+	fetch.mockResolvedValue(new Response("<html>"));
+	await expect(run()).rejects.toBeInstanceOf(SyntaxError);
+});
+
 test("session decisions preserve HTTP errors and response parsing errors even when offline", () => {
 	vi.stubGlobal("navigator", { onLine: false });
 	for (const status of [401, 403, 500, 503])
