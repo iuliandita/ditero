@@ -284,6 +284,7 @@ test("unconfigured channels start collapsed with one Set up action", async ({
 	await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
 	await page.getByTestId("channel-ntfy-topic").fill("settings-e2e");
 	await page.getByTestId("channel-ntfy-save").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 		"aria-checked",
 		"true",
