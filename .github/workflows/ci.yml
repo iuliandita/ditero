@@ -189,6 +189,16 @@ jobs:
           esac
           bun run test:e2e "${serial_specs[@]}" --project=chromium-serial --workers=1 \
             --fail-on-flaky-tests --reporter=list,json --output=test-results/serial
+      # The feature is closed in every build, so its server runs on its own.
+      - name: Private workspace browser test
+        if: ${{ !cancelled() && steps.browser-image.outcome == 'success' && matrix.shard == 3 }}
+        env:
+          E2E_PRIVATE_WORKSPACES: "1"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: test-results/reports/private.json
+        run: >-
+          bun run test:e2e tests/e2e/private-workspace.spec.ts --project=chromium
+          --workers=1 --fail-on-flaky-tests --reporter=list,json
+          --output=test-results/private
       - name: Upload browser reports and failure evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

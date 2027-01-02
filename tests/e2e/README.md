@@ -49,6 +49,16 @@ runner time against the isolated phase; count-based serial sharding left one
 runner on the critical path. They preserve all 79 serial cases without splitting
 file ordering or running serial suites concurrently.
 
+Private workspaces are closed in every build, and every other spec expects that.
+`private-workspace.spec.ts` therefore needs a run of its own. The preload script
+`open-private-workspaces.ts` opens them in that run's API process only, and CI adds
+this run to shard 3:
+
+```sh
+E2E_PRIVATE_WORKSPACES=1 \
+  bun run test:e2e tests/e2e/private-workspace.spec.ts --project=chromium
+```
+
 Run the second phase even if the first fails. Each invocation creates and removes
 a fresh test stack. CI shards run on separate hosted runners. The separate output
 directories and JSON reports preserve evidence from both phases; CI uploads

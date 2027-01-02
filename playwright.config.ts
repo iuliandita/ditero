@@ -90,6 +90,10 @@ const appEnv = {
 
 const SERIAL_SPECS =
 	/(?:^|[/\\])(?:ack-live|auth-hardening|channels|dashboards|domain|e2e-invite-fragment|navigation|notifications|sharing|spine)\.spec\.ts$/;
+// Private workspaces are closed in every build. This spec opens them in its own
+// API process, so it runs alone: every other spec needs the closed server.
+const PRIVATE_SPEC = /private-workspace\.spec\.ts$/;
+const privateRun = process.env.E2E_PRIVATE_WORKSPACES === "1";
 const CROSS_ENGINE_SPEC = /crypto-vectors\.spec\.ts$/;
 
 export default defineConfig({
@@ -114,7 +118,9 @@ export default defineConfig({
 		{
 			name: "chromium",
 			use: { ...devices["Desktop Chrome"], channel: "chromium" },
-			testIgnore: SERIAL_SPECS,
+			...(privateRun
+				? { testMatch: PRIVATE_SPEC }
+				: { testIgnore: [SERIAL_SPECS, PRIVATE_SPEC] }),
 		},
 		{
 			name: "chromium-serial",
@@ -145,7 +151,9 @@ export default defineConfig({
 			// these ports on the next run. (It also used to die on vite's paraglide
 			// tree rewrite; that cause is gone since the output structure is pinned
 			// in paraglide.options.ts, but the orphaning stands on its own.)
-			command: "bun run src/server/index.ts",
+			command: privateRun
+				? "bun --preload ./tests/e2e/open-private-workspaces.ts src/server/index.ts"
+				: "bun run src/server/index.ts",
 			port: API_PORT,
 			reuseExistingServer: false,
 			timeout: 60_000,
@@ -153,6 +161,7 @@ export default defineConfig({
 				...appEnv,
 				API_PORT: String(API_PORT),
 				BETTER_AUTH_URL: API_ORIGIN,
+				...(privateRun ? { DITERO_PRIVATE_WORKSPACES: "true" } : {}),
 			},
 		},
 		{
