@@ -77,6 +77,8 @@ export type Keyring = {
 	 * LONGER timeout would lock the user out -- the opposite of the request.
 	 */
 	setMaxAge: (ms: number) => void;
+	/** Time until it locks by itself. Undefined unless it is unlocked. */
+	remainingMs: () => number | undefined;
 	/** Records activity from this account's tab, using the event's time. */
 	recordActivity: (at: number) => void;
 	clear: () => Promise<void>;
@@ -187,6 +189,10 @@ export function createKeyring(options: KeyringOptions): Keyring {
 		lockNow: forget,
 		setMaxAge(ms) {
 			maxAgeMs = ms;
+		},
+		remainingMs() {
+			if (state() !== "ready") return undefined;
+			return lastActivity + maxAgeMs - options.now();
 		},
 		recordActivity(at) {
 			// A tab can receive a delayed event on resume. Accept it only if

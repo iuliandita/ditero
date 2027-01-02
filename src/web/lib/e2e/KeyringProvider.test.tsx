@@ -158,6 +158,7 @@ vi.mock("./keyring.ts", async (importOriginal) => {
 								? fixture.wdks.get(`${workspaceId}:${version}`)
 								: undefined,
 						generation: () => (fixture.keyState === "ready" ? 1 : undefined),
+						remainingMs: () => Number.POSITIVE_INFINITY,
 						putWdk: vi.fn(),
 						privateKey: () => new Uint8Array(32),
 					},
@@ -773,6 +774,49 @@ it("browser: the active key can be read without waiting, until the lock", async 
 	expect(unlockedKeys()).toBeUndefined();
 	await browserUnlock();
 	expect(unlockedKeys()?.generation()).not.toBe(generation);
+});
+
+it("browser: locks the screen at the deadline, not at the next poll", async () => {
+	// The keyring's clock has to move with the timers.
+	vi.useFakeTimers({
+		now: Date.now(),
+		toFake: [
+			"Date",
+			"setTimeout",
+			"clearTimeout",
+			"setInterval",
+			"clearInterval",
+		],
+	});
+	await browserSetup();
+	await browserMount();
+	// Between two polls, and a minute more of activity after the unlock.
+	await settle(5_000);
+	await browserUnlock();
+	await settle(60_000);
+	browserWindow.dispatchEvent(
+		Object.defineProperty(new Event("keydown"), "isTrusted", { value: true }),
+	);
+	await settle(15 * 60_000 - 1);
+	expect(value.state).toBe("ready");
+	expect(unlockedKeys()).toBeDefined();
+	await settle(1);
+	expect(value.state).toBe("locked");
+	expect(value.lockedByTimeout).toBe(true);
+	expect(unlockedKeys()).toBeUndefined();
+
+	// A shorter time counts from the last activity as well.
+	props = { ...props, autoLockMinutes: 60 };
+	render();
+	await browserUnlock();
+	await settle(5_000);
+	props = { ...props, autoLockMinutes: 15 };
+	render();
+	await settle(15 * 60_000 - 5_001);
+	expect(value.state).toBe("ready");
+	await settle(1);
+	expect(value.state).toBe("locked");
+	browserUnmount();
 });
 
 it("browser: reconnect screen can restore the existing remembered key without a network request", async () => {

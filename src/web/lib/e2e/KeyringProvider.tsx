@@ -23,7 +23,7 @@ import { recoverCiphertextStages } from "./ciphertext-staging.ts";
 import { createDeriver } from "./derive.ts";
 import { deviceId } from "./device-id.ts";
 import { createDeviceStore } from "./device-store.ts";
-import { watchIdleActivity } from "./idle-activity.ts";
+import { watchDeadline, watchIdleActivity } from "./idle-activity.ts";
 import { startKeyPoll } from "./key-poll.ts";
 import { createKeyring, KeyringError, type KeyringState } from "./keyring.ts";
 import {
@@ -114,9 +114,8 @@ const KeyringContext = createContext<KeyringContextValue | null>(null);
 
 // The keyring's expiry is evaluated on READ, deliberately (a timer that never
 // fires in a backgrounded tab would leave a key readable past its max age).
-// Nothing re-renders on its own, so the surfaces that display the state poll
-// for it. 15s is granular enough for a control whose shortest option is 15
-// minutes, and costs one comparison.
+// Nothing re-renders on its own: a timer checks at the deadline, and this poll
+// covers a tab whose timers were throttled or asleep then.
 const STATE_POLL_MS = 15_000;
 // Members request grants while the granter is already open, and no synced row
 // announces it, so an unlocked granter checks on the state poll's cadence.
@@ -803,6 +802,12 @@ export function KeyringProvider({
 	useEffect(() => {
 		if (browser) return watchIdleActivity(userId, keyring, sync);
 	}, [browser, keyring, sync, userId]);
+
+	// After the effect above, which applies a changed auto-lock time.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: A shorter time needs an earlier timer.
+	useEffect(() => {
+		if (state === "ready") return watchDeadline(keyring, sync);
+	}, [autoLockMinutes, keyring, state, sync]);
 
 	useEffect(() => {
 		const timer = setInterval(sync, STATE_POLL_MS);
