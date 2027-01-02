@@ -147,7 +147,7 @@ services:
 
   upstream-db:
     profiles: ["bundled"]
-    image: postgres:18@sha256:4aabea78cf39b90e834caf3af7d602a18565f6fe2508705c8d01aa63245c2e20
+    image: postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc
     environment:
       POSTGRES_DB: ditero
       POSTGRES_USER: postgres

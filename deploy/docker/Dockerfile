@@ -28,11 +28,11 @@ COPY package.json bun.lock ./
 COPY patches ./patches
 RUN bun install --frozen-lockfile --production --omit=optional --omit=peer
 
-FROM rocicorp/zero:1.11.6@sha256:bb71781089822124b4ca66de9979fbc99f1a9c884ed0a2587106ed4a1ebb7b36 AS zero-base
+FROM rocicorp/zero:1.14.0@sha256:95e99d53416cc042131b4fcf64ab0a715a1125bb1a6f99b9a068b25eec3b408d AS zero-base
 
 # Keep upstream's PostgreSQL patch, but rebuild its dependency tree
 # from the reviewed lock so the vulnerable packages are actually replaced.
-FROM node:22.23.3-alpine3.24@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS zero-node
+FROM node:22.24.0-alpine3.24@sha256:c61d3350ca158f233d0089b94230c2225bbad04cf25d7c7b9f7dd1a113ff8a75 AS zero-node
 
 FROM zero-node AS zero-deps
 RUN corepack enable && corepack prepare pnpm@11.11.0 --activate
@@ -66,7 +66,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     go build -mod=readonly -trimpath -ldflags "-s -w -X main.Version=v0.5.18-zero.16-ditero.3 -extldflags '-static'" \
     -tags osusergo,netgo,sqlite_omit_load_extension -o /out/litestream-v5 ./cmd/litestream
 
-FROM alpine:3.24.2@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 AS zero-runtime
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS zero-runtime
 RUN apk add --no-cache 'ca-certificates=20261020-r0' 'curl=8.23.0-r0' 'brotli-libs=1.2.1-r0' \
 		'libcrypto3=3.5.10-r0' 'libssl3=3.5.10-r0' 'zlib=1.4-r0' 'libstdc++=15.2.0-r5' 'readline=8.3.3-r1' \
 		'musl=1.2.6-r5' 'musl-utils=1.2.6-r5' \
