@@ -47,6 +47,22 @@ export const hookMocks = {
 		}
 		return own.value;
 	},
+	useMemo(create: () => unknown, deps?: unknown[]) {
+		const own = slot();
+		if (changed(own.deps, deps)) {
+			own.deps = deps;
+			own.value = create();
+		}
+		return own.value;
+	},
+	// `until` renders again by itself, so a change needs no notice.
+	useSyncExternalStore(
+		subscribe: (listener: () => void) => () => void,
+		getSnapshot: () => unknown,
+	) {
+		hookMocks.useEffect(() => subscribe(() => {}), [subscribe]);
+		return getSnapshot();
+	},
 	useEffect(effect: () => unknown, deps?: unknown[]) {
 		const own = slot();
 		if (!changed(own.deps, deps)) return;

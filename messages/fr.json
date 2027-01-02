@@ -1688,6 +1688,12 @@
 	"private_edits_refused": "Ditero ne peut pas enregistrer une modification dans un espace de travail privé, et les modifications suivantes sont en attente. Abandonne-la pour continuer.",
 	"private_edits_waiting": "Certaines modifications dans un espace de travail privé ne sont pas encore enregistrées. Garde cette page ouverte et réessaie.",
 	"private_edits_locked": "Déverrouille l'espace de travail pour voir ce que tu as écrit.",
+	"private_text_missing_key": "Cet appareil n'a pas encore la clé de ce texte.",
+	"private_text_unsupported": "Ce texte a été écrit avec une version plus récente de Ditero. Mets l'application à jour pour le lire.",
+	"private_text_malformed": "Ce texte est endommagé et ne peut pas être lu.",
+	"private_text_not_verified": "Ditero n'a pas pu confirmer que ce texte est authentique. Il n'est donc pas affiché.",
+	"refused_edits_private_unavailable": "Le texte de cette modification n'a pas été conservé, ou cette version ne peut pas le lire.",
+	"sync_earlier_recovery_private_left_out": "Les modifications des espaces de travail privés ne sont pas dans le fichier. Copie-les depuis la liste.",
 	"private_edits_count": [
 		{
 			"declarations": ["input count", "local countNum = count: number"],

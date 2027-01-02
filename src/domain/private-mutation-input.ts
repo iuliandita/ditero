@@ -203,6 +203,10 @@ export function isPrivateTextMutator(name: string): name is PrivateTextMutator {
 	return allowed.includes(name);
 }
 
+export function isPrivateMutator(name: string): name is PrivateMutationName {
+	return Object.hasOwn(privateMutationInputs, name);
+}
+
 export type PrivateMutationName = keyof typeof privateMutationInputs;
 type PrivateEdit<Name extends PrivateMutationName> = z.infer<
 	(typeof privateMutationInputs)[Name]

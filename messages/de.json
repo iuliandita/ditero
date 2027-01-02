@@ -1659,6 +1659,12 @@
 	"private_edits_refused": "Ditero kann eine Änderung in einem privaten Arbeitsbereich nicht speichern, und die Änderungen danach warten. Verwirf sie, um weiterzumachen.",
 	"private_edits_waiting": "Einige Änderungen in einem privaten Arbeitsbereich sind noch nicht gespeichert. Lass diese Seite geöffnet und versuche es erneut.",
 	"private_edits_locked": "Entsperre den Arbeitsbereich, um zu sehen, was du geschrieben hast.",
+	"private_text_missing_key": "Auf diesem Gerät fehlt noch der Schlüssel für diesen Text.",
+	"private_text_unsupported": "Dieser Text wurde mit einer neueren Version von Ditero geschrieben. Aktualisiere, um ihn zu lesen.",
+	"private_text_malformed": "Dieser Text ist beschädigt und kann nicht gelesen werden.",
+	"private_text_not_verified": "Ditero konnte nicht bestätigen, dass dieser Text echt ist. Er wird deshalb nicht angezeigt.",
+	"refused_edits_private_unavailable": "Der Text dieser Änderung wurde nicht aufbewahrt, oder diese Version kann ihn nicht lesen.",
+	"sync_earlier_recovery_private_left_out": "Änderungen in privaten Arbeitsbereichen stehen nicht in der Datei. Kopiere sie aus der Liste.",
 	"private_edits_count": [
 		{
 			"declarations": ["input count", "local countNum = count: number"],

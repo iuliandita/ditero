@@ -46,6 +46,13 @@ export function editTextLabel(mutator: string, fallback: () => string): string {
 	return label(EDIT_LABELS, mutator, fallback);
 }
 
+// "privateTask.create" reads like "task.create".
+export const privateEditLabel = (mutator: string, fallback: () => string) =>
+	editTextLabel(
+		mutator.replace(/^private(.)/, (_, first: string) => first.toLowerCase()),
+		fallback,
+	);
+
 export function EditTextField({
 	field,
 	text,

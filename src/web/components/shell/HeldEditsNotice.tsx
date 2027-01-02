@@ -9,7 +9,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { m } from "../../../paraglide/messages.js";
 import { copyText } from "../../lib/clipboard.ts";
-import type { PrivateEdit } from "../../lib/private-edit-queue.ts";
 import {
 	subscribeToUnlockedKeys,
 	unlockedKeys,
@@ -21,7 +20,7 @@ import {
 	subscribeToHeldEdits,
 } from "../../lib/zero-lifecycle.ts";
 import { useConfirm } from "../ui/confirm.tsx";
-import { EditTextField, editTextLabel } from "./EditTextField.tsx";
+import { EditTextField, privateEditLabel } from "./EditTextField.tsx";
 
 // Edits that could not be saved hold back the ones behind them and every exit,
 // so this stays above all routes, the sign-in page included.
@@ -40,13 +39,6 @@ export function HeldEditsNotice() {
 		</div>
 	);
 }
-
-// "privateTask.create" reads like "task.create".
-const labelOf = (name: PrivateEdit["name"]) =>
-	editTextLabel(
-		name.replace(/^private(.)/, (_, first: string) => first.toLowerCase()),
-		m.sync_earlier_recovery_unsupported,
-	);
 
 // A discarded edit takes its button with it, and the keyboard user's place.
 function restoreFocus(opener: Element | null, list: HTMLElement | null) {
@@ -198,7 +190,12 @@ function UnsavedText({ held: { queue, userID } }: { held: HeldEdits }) {
 				<ul className="flex max-h-60 flex-col gap-2 overflow-y-auto">
 					{readable.map(({ edit, index, fields }) => (
 						<li key={index} className="flex flex-col gap-1">
-							<h3 className="text-xs font-medium">{labelOf(edit.name)}</h3>
+							<h3 className="text-xs font-medium">
+								{privateEditLabel(
+									edit.name,
+									m.sync_earlier_recovery_unsupported,
+								)}
+							</h3>
 							{fields.map(([field, text]) => (
 								<EditTextField
 									key={field}

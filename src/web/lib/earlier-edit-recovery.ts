@@ -1,10 +1,22 @@
 import { getMutator } from "@rocicorp/zero";
-import { authoredText, isKeptMutator } from "../../domain/refused-edit.ts";
+import {
+	isPrivateMutator,
+	isPrivateTextMutator,
+	parsePrivateEdit,
+} from "../../domain/private-mutation-input.ts";
+import {
+	authoredText,
+	isKeptMutator,
+	type PrivateRecovery,
+	privateRefusal,
+} from "../../domain/refused-edit.ts";
 import { mutators } from "../../zero/mutators.ts";
 
 type EarlierEdit = {
 	mutator: string | null;
 	fields: ReturnType<typeof authoredText>;
+	// Text of a private edit, as it was sealed.
+	sealed?: PrivateRecovery;
 };
 
 type PendingEdit = EarlierEdit & { clientID: string; mutationID: number };
@@ -17,8 +29,20 @@ export type EarlierEditRecovery = {
 	incomplete: boolean;
 };
 
+const isPrivate = ({ mutator }: EarlierEdit) =>
+	mutator !== null && isPrivateMutator(mutator);
+
+// A file holds plain text and outlives the unlock, so nothing private goes in.
+export function exportableEdits(recovery: EarlierEditRecovery) {
+	return recovery.edits.filter((edit) => !isPrivate(edit));
+}
+
 export function earlierEditRecoveryJson(recovery: EarlierEditRecovery): string {
-	return JSON.stringify({ version: 1, ...recovery }, null, 2);
+	return JSON.stringify(
+		{ version: 1, ...recovery, edits: exportableEdits(recovery) },
+		null,
+		2,
+	);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -173,10 +197,15 @@ async function readGroup(
 			typeof registered === "function" && registered.mutatorName === mutatorName
 				? mutatorName
 				: null;
+		const isSealed = mutator !== null && isPrivateTextMutator(mutator);
+		if (isSealed && !parsePrivateEdit(mutator, mutatorArgsJSON))
+			incomplete = true;
+		const sealed = isSealed ? privateRefusal(mutator, mutatorArgsJSON) : null;
 		edits.push({
 			clientID,
 			mutationID,
 			mutator,
+			...(sealed && { sealed }),
 			fields:
 				mutator && isKeptMutator(mutator)
 					? authoredText(mutator, mutatorArgsJSON)
@@ -221,8 +250,8 @@ export async function readRecoveryGroups(
 		} catch {
 			result.incomplete = true;
 		}
-		for (const { mutator, fields } of edits.reverse())
-			result.edits.push({ mutator, fields });
+		for (const { clientID, mutationID, ...edit } of edits.reverse())
+			result.edits.push(edit);
 	}
 	return result;
 }

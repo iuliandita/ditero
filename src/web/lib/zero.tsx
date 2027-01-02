@@ -26,12 +26,17 @@ import {
 import { createExportBoundary } from "./export-boundary.ts";
 import { saveEditsPromptly, warnBeforeUnload } from "./local-saves.ts";
 import { createPrivateQueue, type PrivateQueue } from "./private-edit-queue.ts";
-import { createRefusedEdits, type RefusedEdits } from "./refused-edits.ts";
+import {
+	createRefusedEdits,
+	type PrivateRefusedEdit,
+	type RefusedEdits,
+} from "./refused-edits.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
 import {
 	createSyncTracker,
 	refuseUnsavedOfflineEdits,
 	type SyncTracker,
+	type TextKind,
 	trackMutations,
 	watchQueuedEdits,
 } from "./sync-status.ts";
@@ -74,6 +79,13 @@ export function useRefusedEditsStore(): RefusedEdits | null {
 	return useContext(RefusedEditsContext);
 }
 
+const PrivateRefusedEditsContext =
+	createContext<RefusedEdits<PrivateRefusedEdit> | null>(null);
+// Null unless private workspaces are enabled.
+export function usePrivateRefusedEditsStore(): RefusedEdits<PrivateRefusedEdit> | null {
+	return useContext(PrivateRefusedEditsContext);
+}
+
 const PrivateQueueContext = createContext<PrivateQueue | null>(null);
 export function usePrivateQueue(): PrivateQueue {
 	const queue = useContext(PrivateQueueContext);
@@ -105,6 +117,7 @@ export function AppZeroProvider({
 		storageFailure: () => { inMemory: boolean } | undefined;
 		tracker: SyncTracker;
 		refusedEdits: RefusedEdits | null;
+		privateRefusedEdits: RefusedEdits<PrivateRefusedEdit> | null;
 		exportBoundary: ReturnType<typeof createExportBoundary>;
 		privateQueue: PrivateQueue;
 	} | null>(null);
@@ -172,13 +185,24 @@ export function AppZeroProvider({
 					const tracker = createSyncTracker();
 					const source = runtime.refusedEdits?.(userID);
 					const refusedEdits = source ? createRefusedEdits(source) : null;
+					const privateWorkspaces =
+						runtime.kind === "browser" && config.privateWorkspaces === true;
+					const privateSource = privateWorkspaces
+						? runtime.privateRefusedEdits?.(userID)
+						: undefined;
+					const privateRefusedEdits = privateSource
+						? createRefusedEdits(privateSource)
+						: null;
+					const loadRefused = () => {
+						void refusedEdits?.load();
+						void privateRefusedEdits?.load();
+					};
 					let storageFailure: { inMemory: boolean } | undefined;
 					const instance = createZeroClient({
 						userID,
 						token,
 						cacheURL: config.zeroURL,
-						privateWorkspaces:
-							runtime.kind === "browser" && config.privateWorkspaces === true,
+						privateWorkspaces,
 						storageKey: storageScope,
 						onStorageFailure: (failure, inMemory) => {
 							storageFailure = { inMemory };
@@ -269,23 +293,32 @@ export function AppZeroProvider({
 					const isConnected = () =>
 						instance.connection.state.current.name === "connected";
 					const queue = watchQueuedEdits(instance, tracker, isConnected, () => {
-						if (isConnected()) void refusedEdits?.load();
+						if (isConnected()) loadRefused();
 					});
-					if (refusedEdits) {
-						tracker.onTextRefused(() => {
-							void refusedEdits.load().then(() => {
-								const { edits, failed } = refusedEdits.getSnapshot();
-								if (!failed && edits?.length) tracker.textRefusalListed();
+					const listRefusals = <Edit extends { id: string }>(
+						kind: TextKind,
+						list: RefusedEdits<Edit>,
+					) =>
+						tracker.onTextRefused(kind, () => {
+							void list.load().then(() => {
+								const { edits, failed } = list.getSnapshot();
+								if (!failed && edits?.length) tracker.textRefusalListed(kind);
 							});
 						});
+					if (refusedEdits) listRefusals("standard", refusedEdits);
+					if (privateRefusedEdits) listRefusals("private", privateRefusedEdits);
+					if (refusedEdits || privateRefusedEdits) {
 						const onVisible = () => {
-							if (document.visibilityState === "visible" && isConnected())
-								refusedEdits.loadIfStale();
+							if (document.visibilityState !== "visible" || !isConnected())
+								return;
+							refusedEdits?.loadIfStale();
+							privateRefusedEdits?.loadIfStale();
 						};
 						document.addEventListener("visibilitychange", onVisible);
 						stopRefusedWatch = () => {
 							document.removeEventListener("visibilitychange", onVisible);
-							refusedEdits.stop();
+							refusedEdits?.stop();
+							privateRefusedEdits?.stop();
 						};
 					}
 					queue.check();
@@ -294,7 +327,7 @@ export function AppZeroProvider({
 						if (state.name === "connected") {
 							tracker.connected();
 							queue.check();
-							void refusedEdits?.load();
+							loadRefused();
 						}
 						boundary.connectionChanged();
 					});
@@ -312,6 +345,7 @@ export function AppZeroProvider({
 						storageFailure: () => storageFailure,
 						tracker,
 						refusedEdits,
+						privateRefusedEdits,
 						exportBoundary: boundary,
 						privateQueue,
 						endpoint: config.zeroURL,
@@ -443,6 +477,7 @@ export function AppZeroProvider({
 					key={client.zero.clientID}
 					scan={scan}
 					recovery={{
+						userId: userID,
 						load: loadRecovery,
 						isCurrent: isRecoveryCurrent,
 						canDownload: runtime.kind === "browser" || !!pickLocalFile,
@@ -465,15 +500,19 @@ export function AppZeroProvider({
 				<ExportBoundaryContext.Provider value={client.exportBoundary}>
 					<SyncEndpointContext.Provider value={client.endpoint}>
 						<RefusedEditsContext.Provider value={client.refusedEdits}>
-							<PrivateQueueContext.Provider value={client.privateQueue}>
-								{client.zero.context?.privateWorkspaces ? (
-									<PrivateKarmaEventsProvider>
-										{children}
-									</PrivateKarmaEventsProvider>
-								) : (
-									children
-								)}
-							</PrivateQueueContext.Provider>
+							<PrivateRefusedEditsContext.Provider
+								value={client.privateRefusedEdits}
+							>
+								<PrivateQueueContext.Provider value={client.privateQueue}>
+									{client.zero.context?.privateWorkspaces ? (
+										<PrivateKarmaEventsProvider>
+											{children}
+										</PrivateKarmaEventsProvider>
+									) : (
+										children
+									)}
+								</PrivateQueueContext.Provider>
+							</PrivateRefusedEditsContext.Provider>
 						</RefusedEditsContext.Provider>
 					</SyncEndpointContext.Provider>
 				</ExportBoundaryContext.Provider>
