@@ -25,6 +25,8 @@ import {
 	taskSchedulePatch,
 } from "./task-write-fields.ts";
 
+const EARLIEST_ACTION_AT = Date.UTC(2026, 0, 1);
+
 type Tx = Transaction<Schema>;
 type PrivateInput<Name extends PrivateMutationName> = z.infer<
 	(typeof privateMutationInputs)[Name]
@@ -46,10 +48,13 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 			await lockPrivateWrite(tx, ctx.id, input);
 			const now = Date.now();
 			// A browser can replay with a corrected clock. Only the server
-			// substitutes receipt time for a timestamp too far in the future.
+			// substitutes receipt time for a bad device clock.
 			const actedAt = "actedAt" in input ? input.actedAt : now;
 			const actionAt =
-				tx.location === "server" && actedAt > now + 5 * 60_000 ? now : actedAt;
+				tx.location === "server" &&
+				(actedAt < EARLIEST_ACTION_AT || actedAt > now + 5 * 60_000)
+					? now
+					: actedAt;
 			await execute(tx, ctx.id, input, { now, actionAt });
 		}),
 		inputSchema: privateMutationInputs[name],
@@ -226,14 +231,15 @@ export const privateTask = {
 			});
 			if (!task) throw new PrivateWriteError("task");
 			const schedule = taskSchedulePatch(task, patch, actionAt);
+			const resetsRepeat = schedule.reset && task.rrule != null;
+			const reopens = task.done && (done === false || resetsRepeat);
 			if (
 				task.done &&
-				done === false &&
 				schedule.rrule !== null &&
-				!schedule.changed
+				((schedule.changed && !reopens) ||
+					(!schedule.changed && done === false))
 			)
 				throw new PrivateWriteError("reopen");
-			const reopens = task.done && (done === false || schedule.reset);
 			await tx.mutate.task.update({
 				id,
 				...suppliedFields(patch),
@@ -245,7 +251,7 @@ export const privateTask = {
 			await appendZeroCompletionEvent(tx, {
 				taskId: id,
 				actorUserId: actorId,
-				recordedAt: now,
+				recordedAt: actionAt,
 				origin: "member_mutation",
 				action: "reopen",
 				beforeDueAt: task.dueAt ?? null,

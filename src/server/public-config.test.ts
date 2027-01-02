@@ -1,9 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	DEFAULT_ZERO_URL,
 	publicConfig,
 	zeroPublicURL,
 } from "./public-config.ts";
+
+const release = vi.hoisted(() => ({ active: false }));
+vi.mock("../config/private-workspaces.ts", async (original) => {
+	const actual =
+		await original<typeof import("../config/private-workspaces.ts")>();
+	return {
+		...actual,
+		privateWorkspacePolicy: (env?: Record<string, string | undefined>) =>
+			release.active
+				? actual.privateWorkspacePolicy(env, true)
+				: actual.privateWorkspacePolicy(env),
+	};
+});
 
 describe("zeroPublicURL", () => {
 	it("defaults when unset", () => {
@@ -22,6 +35,21 @@ describe("zeroPublicURL", () => {
 });
 
 describe("publicConfig", () => {
+	it("advertises private access only when the release policy opens it", () => {
+		const env = { DITERO_E2E_ENABLED: "true" };
+		expect(
+			publicConfig({ ...env, DITERO_PRIVATE_WORKSPACES: "true" }),
+		).not.toHaveProperty("privateWorkspaces");
+		release.active = true;
+		try {
+			expect(publicConfig({})).not.toHaveProperty("privateWorkspaces");
+			// Existing private data stays available when creation is disabled.
+			expect(publicConfig(env)).toHaveProperty("privateWorkspaces", true);
+		} finally {
+			release.active = false;
+		}
+	});
+
 	it("serves the zero URL the client dials", () => {
 		expect(
 			publicConfig({ PUBLIC_ZERO_URL: "https://sync.example.test" }),

@@ -11,6 +11,10 @@ import { retireZeroClients } from "./zero-lifecycle.ts";
 const made = vi.hoisted(() => ({
 	trackers: [] as unknown[],
 	clients: [] as unknown[],
+	useQuery: vi.fn((_request: { query: { queryName: string } }) => [
+		[],
+		{ type: "complete" },
+	]),
 }));
 vi.mock("react", async (original) => {
 	const { hookMocks } = await import("./hook-renderer.test-util.ts");
@@ -22,6 +26,7 @@ vi.mock("react", async (original) => {
 });
 vi.mock("@rocicorp/zero/react", () => ({
 	ZeroProvider: ({ children }: { children: unknown }) => children,
+	useQuery: made.useQuery,
 }));
 vi.mock("../components/shell/AppSkeleton.tsx", () => ({
 	ShellSkeleton: () => null,
@@ -125,13 +130,17 @@ const logged = (...texts: string[]) =>
 const logs = (...texts: string[]) =>
 	vi.waitFor(() => expect(logged(...texts)).toBe(true), 3000);
 
-async function startApp(userID = randomUUID()) {
+async function startApp(userID = randomUUID(), privateWorkspaces?: true) {
 	let shown = true;
 	const runtime = {
 		kind: "browser" as const,
 		bootstrap: async () => {},
 		// Nothing listens here, so every one of these tests also runs offline.
-		fetchConfig: async () => ({ zeroURL: "http://127.0.0.1:9" }) as never,
+		fetchConfig: async () =>
+			({
+				zeroURL: "http://127.0.0.1:9",
+				privateWorkspaces,
+			}) as never,
 		getAuth: async () => "unused",
 	};
 	const App = () =>
@@ -155,6 +164,17 @@ async function startApp(userID = randomUUID()) {
 		failed: () => tracker.getSnapshot().storageFailed,
 	};
 }
+
+it.each([
+	true,
+	undefined,
+] as const)("mounts the private Karma subscription according to the server capability (%s)", async (capability) => {
+	made.useQuery.mockClear();
+	await startApp(randomUUID(), capability);
+	expect(
+		made.useQuery.mock.calls.map(([request]) => request.query.queryName),
+	).toEqual(capability ? ["karma.mine", "privateKarmaEvents.mine"] : []);
+});
 
 function done<T>(request: IDBRequest<T>) {
 	return new Promise<T>((resolve, reject) => {

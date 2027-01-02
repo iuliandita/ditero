@@ -98,7 +98,11 @@ test("complete, reopen and delete use the original private award under concurren
 	expect(
 		await push(token, edit("privateTask.update", { ...ref, priority: 1 })),
 	).toEqual([{}]);
-	const reopen = edit("privateTask.update", { ...ref, done: false });
+	const reopen = edit("privateTask.update", {
+		...ref,
+		actedAt: ref.actedAt + 1,
+		done: false,
+	});
 	expect(await Promise.all([push(token, reopen), push(token, reopen)])).toEqual(
 		[[{}], [{}]],
 	);
@@ -215,8 +219,15 @@ test("replayed completion and skip keep fixed and relative month ends and the ca
 	};
 	const changes = [
 		mutators.privateTask.complete(ref(fixed.id)),
-		mutators.privateTask.skipOccurrence(ref(fixed.id)),
+		mutators.privateTask.skipOccurrence({
+			...ref(fixed.id),
+			actedAt: actedAt + 1,
+		}),
 		mutators.privateTask.complete(ref(relative.id)),
+		mutators.privateTask.complete({
+			...ref(relative.id),
+			actedAt: actedAt + 60_000,
+		}),
 		mutators.privateTask.complete(ref(one.id)),
 		mutators.privateTask.update({ ...ref(one.id), priority: 0 }),
 		mutators.privateTask.update({ ...ref(one.id), done: false }),
@@ -256,10 +267,10 @@ test("replayed completion and skip keep fixed and relative month ends and the ca
 				zql.karmaEvent.orderBy("date", "asc").orderBy("delta", "asc"),
 			)
 		).map(({ date, delta, reason }) => ({ date, delta, reason }));
-		expect(await readPoints()).toBe(25);
+		expect(await readPoints()).toBe(34);
 		expect(await readDues()).toEqual([
 			Date.parse("2026-05-31T00:01:00Z"),
-			Date.parse("2026-02-28T00:01:00Z"),
+			Date.parse("2026-02-28T00:02:00Z"),
 		]);
 		const serverEdits = [
 			...rows.map((row) => edit("privateTask.create", row)),
@@ -295,6 +306,7 @@ test("replayed completion and skip keep fixed and relative month ends and the ca
 		).toEqual([
 			{ date: "2026-01-30", delta: 9, reason: "task_complete" },
 			{ date: "2026-01-30", delta: 9, reason: "task_complete" },
+			{ date: "2026-01-30", delta: 9, reason: "task_complete" },
 		]);
 		expect(await history(fixed.id)).toMatchObject([
 			{ action: "complete" },
@@ -321,11 +333,15 @@ test("replayed completion and skip keep fixed and relative month ends and the ca
 	}
 });
 
-test("a fast client clock cannot move a relative repeat beyond the server's next interval", async () => {
+test.each([
+	["fast", () => Date.now() + 2 * DAY],
+	["before the floor", () => 0],
+])("a device clock %s uses receipt time for repeats and habit anchors", async (_case, deviceTime) => {
 	const { token, w, addTask, habits } = await setup();
 	const task = await addTask();
 	const habit = await addTask(habits.id);
-	const actedAt = Date.now() + 2 * DAY;
+	const startedAt = Date.now();
+	const actedAt = deviceTime();
 	const ref = { ...w.ref(task.id), actedAt };
 	expect(
 		await push(
@@ -342,10 +358,260 @@ test("a fast client clock cannot move a relative repeat beyond the server's next
 	).toEqual([{}, {}, {}, {}]);
 	const [event] = await history(task.id);
 	expect(event).toMatchObject({ action: "complete", after_done: false });
+	expect(event.recorded_at.getTime()).toBeGreaterThanOrEqual(startedAt);
+	expect(event.recorded_at.getTime()).toBeLessThanOrEqual(Date.now());
 	const row = await storedTask(task.id);
 	expect(row.due_at.getTime()).toBe(event.recorded_at.getTime() + DAY);
 	const habitRow = await storedTask(habit.id);
 	expect(habitRow.recurrence_anchor_at).toEqual(habitRow.created_at);
+});
+
+test.each([
+	["privateTask.complete", "privateTask.skipOccurrence"],
+	["privateTask.skipOccurrence", "privateTask.complete"],
+])("a late edit after %s keeps the latest relative due date", async (newer, older) => {
+	const { userId, token, w, addTask } = await setup();
+	const latestAt = Date.now() - 60_000;
+	const earlierAt = latestAt - 3 * DAY;
+	const task = await addTask(undefined, 3, earlierAt);
+	const ref = w.ref(task.id);
+	expect(
+		await push(
+			token,
+			edit("privateTask.create", task),
+			edit("privateTask.update", {
+				...ref,
+				actedAt: earlierAt,
+				rrule: "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO",
+				recurrenceRelative: true,
+			}),
+		),
+	).toEqual([{}, {}]);
+	const expectedDue = new Date(latestAt + 7 * DAY);
+	for (const [operation, actedAt, consumed] of [
+		[newer, latestAt, 1],
+		[older, earlierAt, 2],
+		[older, earlierAt - DAY, 3],
+	] as const) {
+		// Each push uses a different Zero client and client group.
+		expect(await push(token, edit(operation, { ...ref, actedAt }))).toEqual([
+			{},
+		]);
+		expect(await storedTask(task.id)).toMatchObject({
+			due_at: expectedDue,
+			recurrence_consumed: consumed,
+		});
+	}
+	const action = newer === "privateTask.complete" ? "complete" : "skip";
+	expect(
+		(await history(task.id)).map(({ recorded_at }) => recorded_at.getTime()),
+	).toEqual([earlierAt - DAY, earlierAt, latestAt]);
+	const db = zeroNodePg(schema, runtime);
+	expect(
+		await db.transaction((tx) =>
+			withZeroUserContext(tx, userId, () =>
+				tx.run(
+					queries.privateTaskCompletionEvents.latest.fn({
+						ctx: { id: userId },
+						args: { taskId: task.id, habitDate: null },
+					}),
+				),
+			),
+		),
+	).toMatchObject([
+		{ action, recordedAt: latestAt, afterDueAt: expectedDue.getTime() },
+	]);
+});
+
+test("reusing a private task ID in the same millisecond preserves every award", async () => {
+	const { userId, token, w, addTask } = await setup();
+	const task = await addTask();
+	const actedAt = Date.now();
+	vi.spyOn(Date, "now").mockReturnValue(actedAt);
+	const complete = edit("privateTask.complete", { ...w.ref(task.id), actedAt });
+	expect(
+		await push(
+			token,
+			edit("privateTask.create", task),
+			complete,
+			edit("privateTask.delete", w.ref(task.id)),
+			edit("privateTask.create", task),
+			complete,
+			edit("privateTask.delete", w.ref(task.id)),
+			edit("privateTask.create", task),
+			complete,
+		),
+	).toEqual([{}, {}, {}, {}, {}, {}, {}, {}]);
+	expect(await storedTask(task.id)).toMatchObject({
+		completed_at: new Date(actedAt + 2),
+	});
+	const ledger = await awards(userId);
+	expect(ledger).toHaveLength(3);
+	expect(new Set(ledger.map(({ id }) => id)).size).toBe(3);
+	expect(await points(userId)).toBe(27);
+	expect(
+		await push(
+			token,
+			edit("privateTask.update", { ...w.ref(task.id), actedAt, done: false }),
+		),
+	).toEqual([{}]);
+	expect(await points(userId)).toBe(18);
+	expect(await awards(userId)).toEqual(
+		ledger.filter(({ task_id }) => task_id === null),
+	);
+});
+
+const cannotReopen = {
+	error: "app",
+	message: "private task cannot be reopened",
+};
+
+test("a finished one-off task needs an explicit reopen when given a repeat rule", async () => {
+	const { userId, token, w, addTask } = await setup();
+	const task = await addTask();
+	const ref = w.timedRef(task.id);
+	expect(
+		await push(
+			token,
+			edit("privateTask.create", task),
+			edit("privateTask.complete", ref),
+		),
+	).toEqual([{}, {}]);
+	const series = {
+		...ref,
+		rrule: DAILY_RRULE,
+		dueAt: ref.actedAt + DAY,
+		recurrenceRelative: true,
+	};
+	expect(await push(token, edit("privateTask.update", series))).toEqual([
+		cannotReopen,
+	]);
+	expect(
+		await push(
+			token,
+			edit("privateTask.update", {
+				...ref,
+				dueAt: series.dueAt,
+				dueAllDay: true,
+				recurrenceRelative: true,
+			}),
+		),
+	).toEqual([{}]);
+	expect(await storedTask(task.id)).toMatchObject({
+		rrule: null,
+		done: true,
+		due_at: new Date(series.dueAt),
+		due_all_day: true,
+		recurrence_relative: true,
+	});
+	expect(await points(userId)).toBe(9);
+	expect(
+		await push(token, edit("privateTask.update", { ...series, done: false })),
+	).toEqual([{}]);
+	expect(await storedTask(task.id)).toMatchObject({
+		rrule: DAILY_RRULE,
+		done: false,
+		completed_at: null,
+	});
+	expect(await points(userId)).toBe(0);
+});
+
+test.each([
+	"dueAt",
+	"rrule",
+	"recurrenceRelative",
+] as const)("a finished repeat refuses a bare reopen and reopens when %s changes", async (field) => {
+	const { token, w, addTask } = await setup();
+	const task = await addTask();
+	const ref = w.timedRef(task.id);
+	const dueAt = ref.actedAt + DAY;
+	expect(
+		await push(
+			token,
+			edit("privateTask.create", task),
+			edit("privateTask.update", { ...ref, rrule: DAILY_RRULE, dueAt }),
+		),
+	).toEqual([{}, {}]);
+	await admin.query(
+		"update task set done = true, completed_at = now() where id = $1",
+		[task.id],
+	);
+	expect(
+		await push(
+			token,
+			edit("privateTask.update", { ...ref, done: false }),
+			edit("privateTask.update", { ...ref, done: false, dueAllDay: true }),
+		),
+	).toEqual([cannotReopen, cannotReopen]);
+	expect(await storedTask(task.id)).toMatchObject({
+		done: true,
+		due_all_day: false,
+	});
+	const changed = {
+		dueAt: dueAt + DAY,
+		rrule: "FREQ=DAILY;INTERVAL=2",
+		recurrenceRelative: true,
+	};
+	expect(
+		await push(
+			token,
+			edit("privateTask.update", { ...ref, [field]: changed[field] }),
+		),
+	).toEqual([{}]);
+	expect(await storedTask(task.id)).toMatchObject({
+		done: false,
+		completed_at: null,
+	});
+});
+
+test("repeating a private habit create retains its stored anchor", async () => {
+	const { token, addTask, habits } = await setup();
+	const row = await addTask(habits.id);
+	const actedAt = Date.now() - 2 * DAY;
+	expect(
+		await push(token, edit("privateTask.create", { ...row, actedAt })),
+	).toEqual([{}]);
+	expect(await push(token, edit("privateTask.create", row))).toEqual([{}]);
+	expect(await storedTask(row.id)).toMatchObject({
+		recurrence_anchor_at: new Date(actedAt),
+		recurrence_consumed: 0,
+	});
+});
+
+test("private relative recurrence refuses consumption beyond the database integer range", async () => {
+	const { userId, token, w, addTask } = await setup();
+	const task = await addTask();
+	const ref = w.timedRef(task.id);
+	const dueAt = ref.actedAt + DAY;
+	expect(
+		await push(
+			token,
+			edit("privateTask.create", task),
+			edit("privateTask.update", {
+				...ref,
+				rrule: DAILY_RRULE,
+				recurrenceRelative: true,
+				dueAt,
+			}),
+		),
+	).toEqual([{}, {}]);
+	await admin.query(
+		"update task set recurrence_consumed = 2147483647 where id = $1",
+		[task.id],
+	);
+	expect(await push(token, edit("privateTask.complete", ref))).toEqual([
+		{ error: "app", message: "private write failed" },
+	]);
+	expect(console.warn).toHaveBeenCalledWith("private write failed", {
+		mutator: "privateTask.complete",
+		code: "unknown",
+	});
+	expect(await storedTask(task.id)).toMatchObject({
+		due_at: new Date(dueAt),
+		recurrence_consumed: 2_147_483_647,
+	});
+	expect(await history(task.id)).toEqual([]);
+	expect(await points(userId)).toBe(0);
 });
 
 test("old offline habit logs are accepted without bypassing the server award window", async () => {
@@ -459,16 +725,11 @@ test("private completion history paginates tied records under owner authority", 
 	const other = await actor();
 	const ref = w.timedRef(task.id);
 	expect(await push(token, edit("privateTask.create", task))).toEqual([{}]);
-	const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
-	try {
-		const changes = Array.from({ length: 51 }, () => [
-			edit("privateTask.complete", ref),
-			edit("privateTask.update", { ...ref, done: false }),
-		]).flat();
-		expect(await push(token, ...changes)).toEqual(changes.map(() => ({})));
-	} finally {
-		clock.mockRestore();
-	}
+	const changes = Array.from({ length: 51 }, () => [
+		edit("privateTask.complete", ref),
+		edit("privateTask.update", { ...ref, done: false }),
+	]).flat();
+	expect(await push(token, ...changes)).toEqual(changes.map(() => ({})));
 	const db = zeroNodePg(schema, runtime);
 	const page = (
 		id: string,
@@ -496,7 +757,27 @@ test("private completion history paginates tied records under owner authority", 
 		id: edge.id,
 	});
 	expect(second).toHaveLength(2);
-	expect(new Set([...first, ...second].map(({ id }) => id)).size).toBe(102);
+	const all = [...first, ...second];
+	expect(new Set(all.map(({ id }) => id)).size).toBe(102);
+	expect(all.every(({ recordedAt }) => recordedAt === ref.actedAt)).toBe(true);
+	expect(all.map(({ id }) => id)).toEqual(
+		all
+			.map(({ id }) => id)
+			.sort()
+			.reverse(),
+	);
+	expect(
+		await db.transaction((tx) =>
+			withZeroUserContext(tx, userId, () =>
+				tx.run(
+					queries.privateTaskCompletionEvents.latest.fn({
+						ctx: { id: userId },
+						args: { taskId: task.id, habitDate: null },
+					}),
+				),
+			),
+		),
+	).toEqual(first.slice(0, 1));
 	expect(await page(other.userId, null)).toEqual([]);
 	expect(await page(userId, null, "standard")).toEqual([]);
 });

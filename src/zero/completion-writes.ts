@@ -202,20 +202,30 @@ async function undoHabitKarma(
 	}
 }
 
-function recurrenceTransition(
-	task: {
-		rrule: string | null;
-		dueAt: number | Date | null;
-		recurrenceRelative: boolean | null;
-		recurrenceAnchorAt?: number | Date | null;
-		recurrenceConsumed?: number | null;
-		done: boolean | null;
-	},
+async function recurrenceTransition(
+	tx: Tx,
+	task: Task,
 	now: number,
 	actionAt: number,
 	scope: Scope,
 ) {
 	if (!task.rrule) throw new Error("not a recurring task");
+	if (
+		scope === "private" &&
+		task.recurrenceRelative &&
+		tx.location === "server"
+	) {
+		// The caller holds the task lock. Use the latest action across devices
+		// so an older edit can consume an occurrence without moving the due back.
+		const latest = await tx.run(
+			zql.taskCompletionEvent
+				.where("taskId", task.id)
+				.where("action", "IN", ["complete", "skip"])
+				.orderBy("recordedAt", "desc")
+				.one(),
+		);
+		if (latest) actionAt = Math.max(actionAt, latest.recordedAt);
+	}
 	const result = transitionRecurrence(
 		{
 			rrule: task.rrule,
@@ -263,7 +273,7 @@ export async function applyTaskCompletion(
 	if (kind === "habits") throw new Error("habits complete via habit.log");
 	if (task.done) return;
 	const transition = task.rrule
-		? recurrenceTransition(task, now, actionAt, scope)
+		? await recurrenceTransition(tx, task, now, actionAt, scope)
 		: null;
 	const afterDueAt = transition ? transition.dueAt : (task.dueAt ?? null);
 	const afterDone = transition?.done ?? true;
@@ -287,7 +297,7 @@ export async function applyTaskCompletion(
 	await appendZeroCompletionEvent(tx, {
 		taskId: task.id,
 		actorUserId: actorId,
-		recordedAt: now,
+		recordedAt: scope === "private" ? actionAt : now,
 		origin: "member_mutation",
 		action: "complete",
 		beforeDueAt: task.dueAt ?? null,
@@ -310,12 +320,12 @@ export async function applyOccurrenceSkip(
 	if (!task.rrule) throw new Error("not a recurring task");
 	if (kind === "habits") throw new Error("habits skip via habit.log");
 	if (task.done) return;
-	const transition = recurrenceTransition(task, now, actionAt, scope);
+	const transition = await recurrenceTransition(tx, task, now, actionAt, scope);
 	await tx.mutate.task.update({ id: task.id, ...transition });
 	await appendZeroCompletionEvent(tx, {
 		taskId: task.id,
 		actorUserId: actorId,
-		recordedAt: now,
+		recordedAt: scope === "private" ? actionAt : now,
 		origin: "member_mutation",
 		action: "skip",
 		beforeDueAt: task.dueAt ?? null,
