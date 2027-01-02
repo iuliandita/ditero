@@ -5,6 +5,7 @@ import {
 	chooseOption,
 	goToSettings,
 	leaveSettings,
+	routeOnce,
 	sidebarLists,
 	signUp,
 	uniqueEmail,
@@ -262,7 +263,8 @@ test("CSV original-file workflow requires policy acknowledgment, applies and rep
 	const heldApply = new Promise<void>((resolve) => {
 		releaseApply = resolve;
 	});
-	await page.route(
+	await routeOnce(
+		page,
 		`**/api/portability/import/plans/${plan.id}/apply`,
 		async (route) => {
 			const response = await route.fetch();
@@ -273,7 +275,6 @@ test("CSV original-file workflow requires policy acknowledgment, applies and rep
 			await route.fulfill({ response });
 			await markFocus("after-fulfill");
 		},
-		{ times: 1 },
 	);
 	try {
 		await apply.click();
@@ -412,17 +413,13 @@ test("CSV original-file workflow requires policy acknowledgment, applies and rep
 	const heldRun = new Promise<void>((resolve) => {
 		releaseRun = resolve;
 	});
-	await page.route(
-		runPath,
-		async (route) => {
-			const response = await fetchPortabilityRead(route);
-			expect(response.ok()).toBe(true);
-			expect((await response.json()).run.state).toBe("completed");
-			await heldRun;
-			await route.fulfill({ response });
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, runPath, async (route) => {
+		const response = await fetchPortabilityRead(route);
+		expect(response.ok()).toBe(true);
+		expect((await response.json()).run.state).toBe("completed");
+		await heldRun;
+		await route.fulfill({ response });
+	});
 	await retry.focus();
 	await expect(retry).toBeFocused();
 	await retry.press("Enter");

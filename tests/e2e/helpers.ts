@@ -4,6 +4,8 @@ import {
 	expect,
 	type Locator,
 	type Page,
+	type Request,
+	type Route,
 	test,
 } from "@playwright/test";
 import type { FactorAction } from "../../src/domain/factor-action.ts";
@@ -335,4 +337,20 @@ export async function chooseOption(
 	await trigger.click();
 	await page.getByRole("option", { name, exact: true }).click();
 	await expect(page.getByRole("listbox")).toHaveCount(0);
+}
+
+// Use this instead of `page.route(..., { times: 1 })`. Playwright stops
+// intercepting after the last one-time route, and a request the page sends at
+// that moment can hang in Chromium 149 (#1503).
+export async function routeOnce(
+	page: Page,
+	url: Parameters<Page["route"]>[0],
+	handler: (route: Route, request: Request) => unknown,
+): Promise<void> {
+	let used = false;
+	await page.route(url, async (route, request) => {
+		if (used) return route.fallback();
+		used = true;
+		await handler(route, request);
+	});
 }

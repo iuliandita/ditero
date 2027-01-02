@@ -4,6 +4,7 @@ import {
 	confirmPassword,
 	goToSettings,
 	passwordConfirmation,
+	routeOnce,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -198,11 +199,8 @@ test("offline encryption opens workspace keys after a cold reload", async ({
 		),
 	).toBe(1);
 	await page.getByTestId("delete-account-open").click();
-	await page.route(
-		"**/api/account/delete",
-		(route) =>
-			route.fulfill({ contentType: "text/html", body: "<html>Proxy</html>" }),
-		{ times: 1 },
+	await routeOnce(page, "**/api/account/delete", (route) =>
+		route.fulfill({ contentType: "text/html", body: "<html>Proxy</html>" }),
 	);
 	await page.getByTestId("delete-account-confirm").click();
 	await expect(
