@@ -1021,7 +1021,7 @@ export function KeyringProvider({
 	]);
 	useLayoutEffect(() => () => withdraw.current?.(), []);
 
-	const privateKeyCount = privateKeys?.opened().length ?? 0;
+	const privateKeyCount = privateKeys?.openCount() ?? 0;
 	const openedKeyCount =
 		state === "ready" ? offlineKeyCount + privateKeyCount : 0;
 	const privateOffline =

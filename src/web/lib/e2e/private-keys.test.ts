@@ -472,6 +472,20 @@ it("opens the saved wraps offline, without a request or the server's offer", asy
 	expect(fetcher).not.toHaveBeenCalled();
 });
 
+it("counts a key as open only once the current unlock has opened it", async () => {
+	const { keys, keyring, fetcher, unlock } = open();
+	fetcher.mockResolvedValueOnce(Response.json([await wrap(w1, 1)]));
+	await keys.load();
+	expect(keys.openCount()).toBe(1);
+	keyring.lockNow();
+	expect(keys.openCount()).toBe(0);
+	unlock();
+	expect(keyring.wdkFor(w1, 1)).toBeUndefined();
+	expect(keys.openCount()).toBe(0);
+	await vi.waitFor(() => expect(keys.openCount()).toBe(1));
+	expect(keyring.wdkFor(w1, 1)).toEqual(wdkOf(1));
+});
+
 it("asks once more for a workspace that is newer than the answer, and only once", async () => {
 	const { keys, keyring, fetcher } = open();
 	await keys.load();

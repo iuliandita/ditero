@@ -55,6 +55,8 @@ export function createPrivateKeys({
 	let unusable: string[] = [];
 	let unverified: ReadonlySet<string> = new Set();
 	let opened: OwnWorkspaceKey[] = [];
+	// The unlock they were opened with. They are still listed after a lock.
+	let openedFor: Uint8Array | undefined;
 	// How the last read ended, and what has been reported of it.
 	let answer: PrivateKeyStatus = "pending";
 	let reported: PrivateKeyStatus = "pending";
@@ -149,6 +151,7 @@ export function createPrivateKeys({
 			);
 			if (!isCurrent()) return;
 			opened = loaded;
+			openedFor = openedWith;
 			keyring.retainWdks(loaded, "private");
 			// A key that opened settles which of its rows is kept.
 			const kept = rows.filter(
@@ -229,6 +232,9 @@ export function createPrivateKeys({
 				: now;
 		},
 		opened: (): readonly OwnWorkspaceKey[] => opened,
+		/** How many of them are open since the current unlock. */
+		openCount: () =>
+			openedFor && openedFor === unlockedWith() ? opened.length : 0,
 		/** Whether this server has private workspaces. Nothing is asked before. */
 		offer(next: boolean) {
 			if (offered === next) return;
