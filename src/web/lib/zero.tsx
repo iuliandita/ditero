@@ -20,7 +20,7 @@ import { ConnectionRequiredError } from "./connection-required.ts";
 import {
 	discardDamagedCopy,
 	type EarlierEditsScan,
-	mayHoldPrivateEdits,
+	holdsPrivateEdits,
 	readEarlierUnsyncedEdits,
 	scanOnceOpen,
 	withoutCopies,
@@ -107,11 +107,14 @@ export function useSyncTracker(): SyncTracker {
 // lost with the refusal.
 class PrivateSyncBlockedError extends Error {}
 
+// Only a device that made private edits is kept from syncing by mere doubt.
 async function refuseWaitingPrivateEdits(userID: string): Promise<void> {
-	if (
-		(await privateEditsElsewhere(userID)) ||
-		(await mayHoldPrivateEdits(userID))
-	)
+	const waiting = [await privateEditsElsewhere(userID)];
+	// Read after that, as a tab that has just closed may have set it.
+	const marked = privateEditsMarked(userID);
+	if (marked !== false && !waiting[0])
+		waiting.push(await holdsPrivateEdits(userID));
+	if (waiting.includes(true) || (marked && waiting.includes(undefined)))
 		throw new PrivateSyncBlockedError("Private edits wait on this device");
 }
 
@@ -413,9 +416,7 @@ export function AppZeroProvider({
 				{
 					privateEdits: privateWorkspaces,
 					check: () =>
-						runtime.kind === "browser" &&
-						!privateWorkspaces &&
-						privateEditsMarked(userID)
+						runtime.kind === "browser" && !privateWorkspaces
 							? refuseWaitingPrivateEdits(userID)
 							: undefined,
 				},

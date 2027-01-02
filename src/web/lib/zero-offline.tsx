@@ -51,6 +51,7 @@ export function OfflineZeroProvider({
 	useEffect(() => {
 		let owner: ReturnType<typeof registerZeroClient> | undefined;
 		let cancelled = false;
+		let emptyCopy: unknown;
 		const fail = (failure: unknown) => {
 			if (cancelled) return;
 			console.error("Opening the saved lists failed", failure);
@@ -67,9 +68,11 @@ export function OfflineZeroProvider({
 					userID,
 					cacheURL: null,
 					privateWorkspaces: true,
-					// What is open stays readable. One that did not open is noticed below.
-					onStorageFailure: (failure) => {
+					// What is open stays readable. If it did not open, Zero goes on with an
+					// empty copy in memory, and says so before it answers.
+					onStorageFailure: (failure, inMemory) => {
 						console.error("Zero local storage failed", failure);
+						if (inMemory) emptyCopy = failure;
 					},
 					onLocalDamage: () => {},
 				});
@@ -91,6 +94,7 @@ export function OfflineZeroProvider({
 			.then(async (instance) => {
 				if (!instance) return;
 				await opened(instance);
+				if (emptyCopy) throw emptyCopy;
 				// Once this answers, the saved rows are loaded.
 				await instance.run(queries.privateWorkspaces.mine());
 				if (!cancelled) setZero(instance);

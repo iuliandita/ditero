@@ -839,15 +839,16 @@ export async function readEarlierUnsyncedEdits(
 	return result;
 }
 
-// Whether edits in private workspaces may still wait on this device. Call while
-// no client of the account runs, which could hold some that are not saved yet.
-// Goes by the databases that exist: Zero opens its own by name, so one that its
-// list lost counts too.
-export async function mayHoldPrivateEdits(
+// Whether edits in private workspaces still wait on this device. Undefined when
+// none was found but there may be some. Call while no client of the account runs,
+// which could hold some that are not saved yet. Goes by the databases that exist:
+// Zero opens its own by name, so one that its list lost counts too.
+export async function holdsPrivateEdits(
 	userID: string,
 	idb: IDBFactory = indexedDB,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
 	const step = boundedSteps();
+	let unsure = false;
 	try {
 		const present = await bounded<IDBDatabaseInfo[]>(
 			(resolve, reject) => idb.databases().then(resolve, reject),
@@ -855,17 +856,27 @@ export async function mayHoldPrivateEdits(
 		);
 		for (const { name = "" } of present) {
 			if (!isAccountScope(databaseScope(name) ?? "", userID)) continue;
-			if (!name.includes(`:${FORMAT}:`)) return true;
-			const { edits, incomplete } = await databaseEdits(idb, name, step, false);
-			if (
-				incomplete ||
+			if (!name.includes(`:${FORMAT}:`)) {
+				unsure = true;
+				continue;
+			}
+			try {
+				const found = await databaseEdits(idb, name, step, false);
+				if (
+					found.edits.some(
+						({ mutator }) => mutator && isPrivateMutator(mutator),
+					)
+				)
+					return true;
 				// One this version does not know could be private as well.
-				edits.some(({ mutator }) => !mutator || isPrivateMutator(mutator))
-			)
-				return true;
+				unsure ||=
+					found.incomplete || found.edits.some(({ mutator }) => !mutator);
+			} catch {
+				unsure = true;
+			}
 		}
-		return false;
 	} catch {
-		return true;
+		unsure = true;
 	}
+	return unsure ? undefined : false;
 }

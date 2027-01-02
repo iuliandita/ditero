@@ -336,9 +336,12 @@ it("keeps a private edit from a server that would refuse it, also one saved whil
 	await vi.waitFor(() => expect(pushed).toEqual(["privateList.create"]));
 });
 
-it("waits while another tab may be making private edits", async () => {
+it.each([
+	["made", true],
+	["not made yet", false],
+])("waits while another tab can make private edits, with one %s", async (_, marked) => {
 	const userID = randomUUID();
-	markPrivateEdits(userID);
+	if (marked) markPrivateEdits(userID);
 	const elsewhere = Promise.withResolvers<void>();
 	void navigator.locks.request(
 		`ditero:private-edits:${userID}`,
@@ -375,9 +378,9 @@ it("shows other tabs that private edits can be made here, for as long as they ca
 });
 
 it.each([
-	["no private edit was ever made", false, {}],
-	["the server takes them", true, { privateWorkspaces: true }],
-])("looks for nothing when %s", async (_, marked, config) => {
+	["no private edit was ever made", false, {}, 1],
+	["the server takes them", true, { privateWorkspaces: true }, 0],
+])("opens no saved data first when %s", async (_, marked, config, lockQueries) => {
 	const userID = randomUUID();
 	await leaveEdit(userID);
 	// Saved private keys alone mean nothing here, not even unreadable edits.
@@ -391,7 +394,55 @@ it.each([
 	made.onCreate = () =>
 		before.push(listed.mock.calls.length, locked.mock.calls.length);
 	await start(userID, undefined, config).shows("app");
-	expect(before).toEqual([0, 0]);
+	expect(before).toEqual([0, lockQueries]);
+	expect(urls()).toEqual([SERVER]);
+});
+
+const denied = () => {
+	throw new DOMException("denied", "SecurityError");
+};
+it.each([
+	["no Web Locks", () => vi.stubGlobal("navigator", { onLine: true })],
+	[
+		"failing Web Locks",
+		() => vi.spyOn(navigator.locks, "query").mockRejectedValue(new Error("no")),
+	],
+	[
+		"an unreadable marker and unreadable edits",
+		() => {
+			vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+			vi.spyOn(indexedDB, "databases").mockRejectedValue(new Error("no"));
+		},
+	],
+])("syncs with %s, unless private edits were made here", async (what, limit) => {
+	const userID = randomUUID();
+	await leaveEdit(userID);
+	limit();
+	await start(userID).shows("app");
+	stop?.();
+	if (what.includes("marker")) return;
+	markPrivateEdits(userID);
+	await start(userID).shows("this server does not accept them");
+});
+
+it("sees the marker of another tab that closes during the check", async () => {
+	const userID = randomUUID();
+	vi.spyOn(navigator.locks, "query").mockImplementation(async () => {
+		markPrivateEdits(userID);
+		return { held: [] };
+	});
+	vi.spyOn(indexedDB, "databases").mockRejectedValue(new Error("no"));
+	await start(userID).shows("this server does not accept them");
+	expect(urls()).toEqual([]);
+});
+
+it("finds a private edit when the marker cannot be read", async () => {
+	const userID = randomUUID();
+	const { seal } = await editPrivately(userID);
+	seal();
+	stop?.();
+	vi.stubGlobal("localStorage", { getItem: denied, setItem: denied });
+	await start(userID).shows("this server does not accept them");
 	expect(urls()).toEqual([SERVER]);
 });
 
@@ -487,6 +538,49 @@ it("closes the offline client after a storage error, and keeps the edits that wa
 	expect(urls()).toEqual([null, SERVER]);
 	expect(made.overlapped).toBe(false);
 	expect(await made.clients[1]?.zero.pendingMutations()).toBe(waiting);
+});
+
+it("gives up closing the offline client while the store still answers", async () => {
+	let online = false;
+	const app = start(randomUUID(), () =>
+		online ? Promise.resolve() : offline(),
+	);
+	await app.shows("saved");
+	const zero = made.clients[0]?.zero as {
+		close(): Promise<void>;
+		pendingMutations(): Promise<number>;
+	};
+	const close = vi
+		.spyOn(zero, "close")
+		.mockReturnValue(new Promise<void>(() => {}));
+	online = true;
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		await app.retry();
+		await vi.waitFor(() => expect(close).toHaveBeenCalled());
+		expect(await zero.pendingMutations()).toBe(0);
+		await vi.advanceTimersByTimeAsync(5_000);
+	} finally {
+		vi.useRealTimers();
+	}
+	await app.shows("app");
+	expect(urls()).toEqual([null, SERVER]);
+	expect(made.overlapped).toBe(false);
+});
+
+it("does not take a copy in memory for the saved data", async () => {
+	const full = vi
+		.spyOn(IDBObjectStore.prototype, "put")
+		.mockImplementation(() => {
+			throw new DOMException("full", "QuotaExceededError");
+		});
+	const app = start(randomUUID(), offline);
+	await app.shows("Private lists could not be loaded");
+	expect(app.output()).not.toContain("saved");
+	full.mockRestore();
+	app.click(1);
+	await app.shows("saved");
+	expect(made.overlapped).toBe(false);
 });
 
 it("takes no edit in the offline client", async () => {

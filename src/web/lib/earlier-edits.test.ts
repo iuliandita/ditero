@@ -7,7 +7,7 @@ import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replica
 import {
 	type EarlierEditsScan,
 	findEarlierUnsyncedEdits,
-	mayHoldPrivateEdits,
+	holdsPrivateEdits,
 	scanEarlierUnsyncedEdits,
 	withoutCopies,
 } from "./earlier-edits.ts";
@@ -72,7 +72,7 @@ it("ignores drained databases, other accounts and scopes, and itself", async () 
 
 it("knows whether private edits wait, in any database of the account", async () => {
 	const user = randomUUID();
-	expect(await mayHoldPrivateEdits(user)).toBe(false);
+	expect(await holdsPrivateEdits(user)).toBe(false);
 	await earlierClient(`zero-${user}-a`, 2, "51.a", "userPref.set");
 	await earlierClient(`zero-${user}-a`, 0, "51.drained", "privateList.create");
 	await earlierClient(
@@ -81,16 +81,19 @@ it("knows whether private edits wait, in any database of the account", async () 
 		"52.x",
 		"privateList.create",
 	);
-	expect(await mayHoldPrivateEdits(user)).toBe(false);
+	expect(await holdsPrivateEdits(user)).toBe(false);
 	await earlierClient(`zero-${user}-b`, 1, "52.x", "privateList.create");
-	expect(await mayHoldPrivateEdits(user)).toBe(true);
+	expect(await holdsPrivateEdits(user)).toBe(true);
 	// An edit that this version does not know may be a private one.
 	const unknown = randomUUID();
 	await earlierClient(`zero-${unknown}-a`, 1);
-	expect(await mayHoldPrivateEdits(unknown)).toBe(true);
+	expect(await holdsPrivateEdits(unknown)).toBe(undefined);
 	// Databases that cannot be listed may hold some.
 	const unlisted = { databases: () => Promise.reject(new Error("denied")) };
-	expect(await mayHoldPrivateEdits(user, unlisted as never)).toBe(true);
+	expect(await holdsPrivateEdits(user, unlisted as never)).toBe(undefined);
+	// One that is found counts, whatever else cannot be told.
+	await earlierClient(`zero-${unknown}-b`, 1, "52.x", "privateList.create");
+	expect(await holdsPrivateEdits(unknown)).toBe(true);
 });
 
 it("finds private edits in a database that Zero's list lost", async () => {
@@ -103,8 +106,8 @@ it("finds private edits in a database that Zero's list lost", async () => {
 		request.onsuccess = () => resolve();
 		request.onerror = () => reject(request.error);
 	});
-	expect(await mayHoldPrivateEdits(user)).toBe(true);
-	expect(await mayHoldPrivateEdits(other)).toBe(false);
+	expect(await holdsPrivateEdits(user)).toBe(true);
+	expect(await holdsPrivateEdits(other)).toBe(false);
 });
 
 it("does not take a missing registry, or one without a store, for a damaged list", async () => {

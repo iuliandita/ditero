@@ -105,6 +105,7 @@ const STORE_ASK_MS = 1_000;
 const STORE_SILENCE_MS = 10_000;
 const COUNT_MS = 1_000;
 const DISCARD_MS = 5_000;
+const READER_CLOSE_MS = 5_000;
 
 const neverOpened = ({ zero }: Entry) =>
 	zero.storeState === "opening" || zero.storeState === "failed";
@@ -194,19 +195,23 @@ function closeZero(entry: Entry): Promise<void> {
 	});
 }
 
-// What a reader shows is still on the device, whatever its own close says.
+// What a reader shows is still on the device, whatever its own close says. So it
+// gets a fixed time, even while the store still answers other questions.
 async function closeReader(entry: Entry): Promise<void> {
-	const closed =
-		!neverOpened(entry) &&
-		(await unlessStoreGivesUp(
-			entry,
-			entry.zero.close().then(() => true),
-			() => false,
-		).catch((error: unknown) => {
+	if (neverOpened(entry)) return entry.zero.abandon?.();
+	const closing = entry.zero.close().then(
+		() => true,
+		(error: unknown) => {
 			console.error("Closing the offline copy failed", error);
 			return false;
-		}));
-	if (!closed) entry.zero.abandon?.();
+		},
+	);
+	const late = await after(
+		READER_CLOSE_MS,
+		new AbortController().signal,
+		closing,
+	);
+	if (late || !(await closing)) entry.zero.abandon?.();
 }
 
 function retire(entry: Entry, retry = false): Promise<void> {
@@ -431,18 +436,17 @@ const privateLockName = (userID: string) => `ditero:private-edits:${userID}`;
 
 // Whether another page may be making private edits that are not on the device yet.
 // Call when this page runs no client. A page that only starts later is no concern:
-// it talks to the server itself, and sends its edits there on its own.
-export async function privateEditsElsewhere(userID: string): Promise<boolean> {
+// it talks to the server itself, and sends its edits there on its own. Undefined
+// when that cannot be told, as without Web Locks.
+export async function privateEditsElsewhere(
+	userID: string,
+): Promise<boolean | undefined> {
 	try {
-		// Without locks that cannot be told.
 		const snapshot = await globalThis.navigator?.locks?.query();
-		return (
-			snapshot?.held?.some(({ name }) => name === privateLockName(userID)) ??
-			true
-		);
+		return snapshot?.held?.some(({ name }) => name === privateLockName(userID));
 	} catch (error) {
 		console.error("Looking for private edits in other tabs failed", error);
-		return true;
+		return undefined;
 	}
 }
 

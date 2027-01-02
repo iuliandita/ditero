@@ -13,11 +13,11 @@ export function markPrivateEdits(userID: string): boolean {
 	}
 }
 
-export function privateEditsMarked(userID: string): boolean {
+/** Undefined when the browser does not let it be read. */
+export function privateEditsMarked(userID: string): boolean | undefined {
 	try {
 		return localStorage.getItem(keyOf(userID)) !== null;
 	} catch {
-		// Nothing could be marked here either.
-		return false;
+		return undefined;
 	}
 }

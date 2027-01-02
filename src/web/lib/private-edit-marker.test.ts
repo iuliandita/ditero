@@ -14,10 +14,10 @@ it("notes private edits for one account, and says when it cannot", () => {
 	expect(privateEditsMarked("a")).toBe(true);
 	expect(privateEditsMarked("b")).toBe(false);
 
-	vi.stubGlobal("localStorage", {
-		setItem() {
-			throw new DOMException("full", "QuotaExceededError");
-		},
-	});
+	const refuse = () => {
+		throw new DOMException("denied", "SecurityError");
+	};
+	vi.stubGlobal("localStorage", { getItem: refuse, setItem: refuse });
 	expect(markPrivateEdits("a")).toBe(false);
+	expect(privateEditsMarked("a")).toBe(undefined);
 });
