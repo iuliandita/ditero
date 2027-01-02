@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
-import { expect, type Page, test } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import {
+	cachePublicShell,
 	confirmPassword,
 	goToSettings,
 	passwordConfirmation,
@@ -9,24 +10,6 @@ import {
 	uniqueEmail,
 	waitWorkspaceReady,
 } from "./helpers.ts";
-
-async function cachePublicShell(page: Page) {
-	expect(process.env.E2E_BROWSER_MODE, "offline shell needs a built app").toBe(
-		"compiled",
-	);
-	await page.evaluate(async () => {
-		await navigator.serviceWorker.register("/sw.js", { type: "module" });
-		await navigator.serviceWorker.ready;
-		if (!navigator.serviceWorker.controller)
-			await new Promise<void>((resolve) =>
-				navigator.serviceWorker.addEventListener(
-					"controllerchange",
-					() => resolve(),
-					{ once: true },
-				),
-			);
-	});
-}
 
 for (const locale of ["en", "ar"] as const) {
 	test(`offline reload explains the connection requirement and recovers automatically (${locale})`, async ({
