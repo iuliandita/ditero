@@ -85,8 +85,8 @@ async function insertRefusal(
 		[userId],
 	);
 	if (Array.from(live as Iterable<unknown>).length !== 1) return;
-	const args = JSON.stringify(edit.args);
-	const bytes = Buffer.byteLength(args);
+	const args = edit.args === null ? null : JSON.stringify(edit.args);
+	const bytes = args === null ? 0 : Buffer.byteLength(args);
 	const limit: { unit: ContentLimitUnit; limit: number } | null =
 		mutatorContentLimit(message);
 	await sql.query(
@@ -100,6 +100,7 @@ async function insertRefusal(
 		     $6::text is not null and count(args) < $11
 		       and coalesce(sum(args_bytes), 0) + $7::int <= $12 as fits
 		   from refused_edit where user_id = $2
+		     and (mutator = $14::text) = ($5::text = $14::text)
 		     and created_at > now() - interval '${REFUSED_EDIT_LIMITS.days} days'
 		 ) kept
 		 where total < $13
@@ -117,7 +118,10 @@ async function insertRefusal(
 			limit?.limit ?? null,
 			REFUSED_EDIT_LIMITS.rows,
 			REFUSED_EDIT_LIMITS.userBytes,
-			REFUSED_EDIT_LIMITS.totalRows,
+			edit.name === ROLE_MUTATOR
+				? REFUSED_EDIT_LIMITS.roleRows
+				: REFUSED_EDIT_LIMITS.totalRows,
+			ROLE_MUTATOR,
 		],
 	);
 }
@@ -192,7 +196,7 @@ export function refusalRecorder(
 			// It has no text, but a raise queued offline before the upgrade is refused
 			// after its page is gone. Only this list can still tell its author.
 			if (name === ROLE_MUTATOR && !hasPrivateMutationId(args)) {
-				edits.set(key({ clientID, id }), { name, args: {} });
+				edits.set(key({ clientID, id }), { name, args: null });
 				return;
 			}
 			const known = isMutator(name);
@@ -292,7 +296,9 @@ export async function listRefusedEdits(
 					...refusalDetails(row),
 					mutator: row.mutator,
 					fields:
-						row.args === null ? null : authoredText(row.mutator, row.args),
+						row.args === null && row.mutator !== ROLE_MUTATOR
+							? null
+							: authoredText(row.mutator, row.args),
 				})),
 			},
 		};

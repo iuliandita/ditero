@@ -200,7 +200,7 @@ it("keeps a role change only when it was refused for its confirmation", async ()
 	await unconfirmed.response;
 	expect(unconfirmed.inserts).toHaveLength(1);
 	expect(unconfirmed.inserts[0]).toContain("role_confirmation_required");
-	expect(unconfirmed.inserts[0]).toContain("{}");
+	expect(JSON.stringify(unconfirmed.inserts[0])).not.toContain(TEXT);
 
 	const denied = push({ name, mutate: deny });
 	await denied.response;

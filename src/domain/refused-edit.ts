@@ -19,6 +19,8 @@ export const REFUSED_EDIT_LIMITS = {
 	userBytes: 4 * 1024 * 1024,
 	// Rows of any kind. Past this nothing more is recorded for the user.
 	totalRows: 1000,
+	// Refused role changes. They hold no text and do not count above.
+	roleRows: 20,
 	days: 30,
 } as const;
 
