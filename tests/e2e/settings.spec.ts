@@ -134,6 +134,28 @@ for (const width of [390, 1024]) {
 	});
 }
 
+test("changing the window width keeps focus and place in settings", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 1280, height: 844 });
+	await openSettings(page, "settings-resize");
+	const field = page.getByTestId("quiet-tz-change");
+	const keyboardSection = page.locator("#settings-keyboard");
+	await field.focus();
+	// The keyboard section exists only in the wide layout, so its count shows
+	// that the new layout is in place.
+	for (const [width, sections] of [
+		[390, 0],
+		[1280, 1],
+		[390, 0],
+	] as const) {
+		await page.setViewportSize({ width, height: 844 });
+		await expect(keyboardSection).toHaveCount(sections);
+		await expect(field).toBeFocused();
+		await expect(field).toBeInViewport();
+	}
+});
+
 for (const width of [1440, 390]) {
 	test(`explicit settings selection survives a clamped jump and resumes on manual scroll at ${width}px`, async ({
 		page,
