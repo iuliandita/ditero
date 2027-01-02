@@ -25,6 +25,24 @@ vi.mock("../../hooks/useSyncStatus.ts", () => ({
 	useRefusedEdits: () => lists.standard,
 	usePrivateRefusedEdits: () => lists.sealed,
 }));
+// The opener of the dialog, to see what it still holds.
+const openers = vi.hoisted(
+	() => [] as import("../../lib/e2e/private-text.ts").PrivateText[],
+);
+vi.mock("../../lib/e2e/private-text.ts", async (original) => {
+	const actual =
+		await original<typeof import("../../lib/e2e/private-text.ts")>();
+	return {
+		...actual,
+		createPrivateText: (
+			...args: Parameters<typeof actual.createPrivateText>
+		) => {
+			const text = actual.createPrivateText(...args);
+			openers.push(text);
+			return text;
+		},
+	};
+});
 vi.mock("@/components/ui/button", () => ({ Button: "button" }));
 vi.mock("@/components/ui/dialog", () => ({
 	Dialog: "dialog",
@@ -128,4 +146,22 @@ it("says when the text was not kept, and when it cannot be read", async () => {
 	);
 	expect(text(shown)).toContain("was not kept");
 	expect(find(shown, byTestId("refused-edit-text"))).toBeUndefined();
+});
+
+it("forgets the text of a dismissed edit while the dialog stays open", async () => {
+	stop = provideUnlockedKeys(unlocked().keys);
+	lists.standard = { store: store(), edits: [], failed: false };
+	const kept = await refusal({ id: "p2" });
+	lists.sealed = {
+		store: store(),
+		edits: [await refusal(), kept],
+		failed: false,
+	};
+	const view = dialog();
+	await view.until((tree) => text(tree).split("Secret").length === 3);
+	expect(openers.at(-1)?.size().entries).toBe(2);
+	lists.sealed = { ...lists.sealed, edits: [kept] };
+	view.render();
+	expect(openers.at(-1)?.size().entries).toBe(1);
+	expect(text(view.render())).toContain("Secret");
 });

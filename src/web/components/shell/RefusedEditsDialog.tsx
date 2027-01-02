@@ -20,7 +20,7 @@ import {
 	useRefusedEdits,
 } from "../../hooks/useSyncStatus.ts";
 import { copyText } from "../../lib/clipboard.ts";
-import type { PrivateText } from "../../lib/e2e/private-text.ts";
+import { type PrivateText, writtenIn } from "../../lib/e2e/private-text.ts";
 import { contentLimitMessage } from "../../lib/mutator-messages.ts";
 import type { PrivateRefusedEdit } from "../../lib/refused-edits.ts";
 import { EditTextField, privateEditLabel } from "./EditTextField.tsx";
@@ -99,6 +99,11 @@ function RefusedEditsContent({
 		void standard.store?.load();
 		void sealed.store?.load();
 	}, [standard.store, sealed.store]);
+
+	// The text of a dismissed edit goes with it.
+	useEffect(() => {
+		text.retain(writtenIn(sealed.edits?.map((edit) => edit.recovery) ?? []));
+	}, [text, sealed.edits]);
 
 	// The dismissed row takes the focused button with it.
 	function dismissed(index: number) {

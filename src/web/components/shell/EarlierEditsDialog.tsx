@@ -12,7 +12,7 @@ import { m } from "../../../paraglide/messages.js";
 import { usePrivateText } from "../../hooks/usePrivateField.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import { FilePickerCancelledError } from "../../lib/e2e/download.ts";
-import type { PrivateText } from "../../lib/e2e/private-text.ts";
+import { type PrivateText, writtenIn } from "../../lib/e2e/private-text.ts";
 import type { AttachmentRuntime } from "../../lib/e2e/runtime.ts";
 import {
 	type EarlierEditRecovery,
@@ -92,6 +92,10 @@ function EarlierEditsContent({
 		return () => controller.abort();
 	}, [load, revision, isCurrent]);
 	useEffect(() => () => save.current?.abort(), []);
+	// A refresh can find fewer edits. The text of the others goes.
+	useEffect(() => {
+		text.retain(writtenIn(recovery?.edits.map((edit) => edit.sealed) ?? []));
+	}, [text, recovery]);
 
 	async function download() {
 		if (!recovery || !downloadable || save.current || !isCurrent()) return;

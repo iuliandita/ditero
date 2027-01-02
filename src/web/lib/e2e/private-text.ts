@@ -6,6 +6,7 @@ import {
 	type SealedTextField,
 	type TextKey,
 } from "../../../domain/e2e/text.ts";
+import type { PrivateRecovery } from "../../../domain/refused-edit.ts";
 import type { OpenKeys } from "../unlocked-keys.ts";
 
 // One sealed field of one row, with the value as it is stored right now.
@@ -349,6 +350,16 @@ export function createPrivateText({
 }
 
 export type PrivateText = ReturnType<typeof createPrivateText>;
+
+// Whether one of these edits still has exactly this value.
+export const writtenIn =
+	(edits: readonly (PrivateRecovery | null | undefined)[]) =>
+	({ workspaceId, rowId, field, value }: PrivateFieldRef): boolean =>
+		edits.some((edit) => {
+			if (edit?.id !== rowId || edit.workspaceId !== workspaceId) return false;
+			const fields: Partial<Record<SealedTextField, string>> = edit.fields;
+			return fields[field] === value;
+		});
 
 export class PrivateTextUnreadableError extends Error {
 	constructor(readonly column: string) {

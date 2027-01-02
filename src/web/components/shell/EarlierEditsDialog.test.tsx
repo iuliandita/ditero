@@ -34,6 +34,24 @@ vi.mock("react", async (original) => {
 		},
 	};
 });
+// The opener of the dialog, to see what it still holds.
+const openers = vi.hoisted(
+	() => [] as import("../../lib/e2e/private-text.ts").PrivateText[],
+);
+vi.mock("../../lib/e2e/private-text.ts", async (original) => {
+	const actual =
+		await original<typeof import("../../lib/e2e/private-text.ts")>();
+	return {
+		...actual,
+		createPrivateText: (
+			...args: Parameters<typeof actual.createPrivateText>
+		) => {
+			const text = actual.createPrivateText(...args);
+			openers.push(text);
+			return text;
+		},
+	};
+});
 vi.mock("@/components/ui/button", () => ({ Button: "button" }));
 vi.mock("@/components/ui/dialog", () => ({
 	Dialog: "dialog",
@@ -253,4 +271,35 @@ it("opens private text only while unlocked, and never puts it in the file", asyn
 	expect(copyText).not.toHaveBeenCalled();
 	stop();
 	expect(text(view.render())).not.toContain("Secret");
+});
+
+it("forgets the text of an edit that a refresh no longer finds", async () => {
+	const workspaceId = newPrivateId();
+	const id = newPrivateId();
+	const key = await deriveTextKey(new Uint8Array(32).fill(1), workspaceId, 1);
+	const sealed = {
+		workspaceId,
+		id,
+		keyVersion: 1,
+		fields: { "task.title": await sealText("Secret", key, "task.title", id) },
+	};
+	const stop = provideUnlockedKeys(unlocked().keys);
+	const load = vi
+		.fn<() => Promise<EarlierEditRecovery>>()
+		.mockResolvedValueOnce({
+			edits: [{ mutator: "privateTask.update", fields: [], sealed }],
+			incomplete: false,
+		})
+		.mockResolvedValue({ edits: [], incomplete: false });
+	const view = openDialog(load);
+	const shown = await view.until((tree) => text(tree).includes("Secret"));
+	expect(openers.at(-1)?.size().entries).toBe(1);
+	const refresh = find(
+		shown,
+		(node) => node.type === "button" && text(node.children) === "Refresh",
+	)?.props.onClick as () => void;
+	refresh();
+	await view.until((tree) => text(tree).includes("No "));
+	expect(openers.at(-1)?.size().entries).toBe(0);
+	stop();
 });
