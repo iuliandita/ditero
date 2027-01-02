@@ -163,6 +163,30 @@ describe("a private list", () => {
 		);
 	});
 
+	it.each([
+		["sink", false],
+		["hide", false],
+		["keep", true],
+	] as const)("places completed tasks as the list asks: %s", async (completedDisplay, inPlace) => {
+		stop = provideUnlockedKeys(unlocked().keys);
+		const rows = await collection([
+			await task("Done thing", { done: true, completedAt: 1 }),
+			await task("Milk", { sortKey: "a1" }),
+		]);
+		const lists = rows.lists.map((list) => ({ ...list, completedDisplay }));
+		const open = renderToStaticMarkup(
+			<PrivateListView
+				rows={{ ...rows, lists }}
+				text={await openAll(rows)}
+				userId="a"
+				listId={listId}
+			/>,
+		);
+		expect(/Done thing.*Milk/s.test(open)).toBe(inPlace);
+		// Otherwise they are in the closed group, behind the only control.
+		expect(open.includes("<button")).toBe(!inPlace);
+	});
+
 	it("says when the list is gone", async () => {
 		stop = provideUnlockedKeys(unlocked().keys);
 		const rows = await collection([]);

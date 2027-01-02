@@ -268,8 +268,8 @@ function OpenList({
 }) {
 	const { visible, completed, subtasks } = useMemo(() => {
 		const { top, subtasks } = tasksIn(rows, list.id);
-		return { ...sortTasks(top, "sink"), subtasks };
-	}, [rows, list.id]);
+		return { ...sortTasks(top, list.completedDisplay ?? "sink"), subtasks };
+	}, [rows, list.id, list.completedDisplay]);
 	const title = usePrivateField(
 		text,
 		fieldOf(list.workspaceId, list.id, "list.title", list.title),
