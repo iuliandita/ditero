@@ -472,20 +472,25 @@ test("fragment invite survives reload ordering and retains the async fallback", 
 		);
 		expect(before.rows[0]).toEqual({ uses: 0, claimed_by: null });
 
-		let finalizeCalls = 0;
+		let earlyFinalizes = 0;
 		let interruptedFinalizes = 0;
+		let finalizedAfterReload = 0;
+		let reloaded = false;
 		await newcomer.route("**/api/invite/finalize", async (route) => {
-			finalizeCalls += 1;
+			if (reloaded) {
+				finalizedAfterReload += 1;
+				await route.continue();
+				return;
+			}
 			const durable = await pool.query(
 				`select 1 from membership_key mk
 				 join invite i on i.workspace_id = mk.workspace_id
 				 where i.token = $1 and mk.user_id = i.claimed_by`,
 				[token],
 			);
-			if (durable.rowCount === 1 && interruptedFinalizes === 0) {
-				interruptedFinalizes += 1;
-				await route.abort("failed");
-			} else await route.continue();
+			if (durable.rowCount === 1) interruptedFinalizes += 1;
+			else earlyFinalizes += 1;
+			await route.abort("failed");
 		});
 		await newcomer.goto(
 			`${fastLink.pathname}${fastLink.search}${fastLink.hash}`,
@@ -510,10 +515,10 @@ test("fragment invite survives reload ordering and retains the async fallback", 
 
 		// The finalize after the durable self-grant is the first one worth trying.
 		// Dropping it simulates a reload in the exact gap the ordering exists to save.
+		// The page may retry when its key list arrives, so every attempt is dropped.
 		await expect
 			.poll(() => interruptedFinalizes, { timeout: DERIVE_TIMEOUT })
-			.toBe(1);
-		expect(finalizeCalls).toBe(1);
+			.toBeGreaterThanOrEqual(1);
 		await expect
 			.poll(
 				async () =>
@@ -533,12 +538,14 @@ test("fragment invite survives reload ordering and retains the async fallback", 
 			[token],
 		);
 		expect(interrupted.rows[0]).toEqual({ uses: 0, status: "pending" });
+		expect(earlyFinalizes).toBe(0);
 
+		reloaded = true;
 		await newcomer.reload();
 		await expect(newcomer.getByTestId("workspace")).toBeVisible({
 			timeout: DERIVE_TIMEOUT,
 		});
-		expect(finalizeCalls).toBeGreaterThanOrEqual(2);
+		expect(finalizedAfterReload).toBeGreaterThanOrEqual(1);
 		const accepted = await pool.query(
 			"select uses, status from invite where token = $1",
 			[token],
