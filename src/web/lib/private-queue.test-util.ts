@@ -142,4 +142,8 @@ export const edits = {
 		name: "privateTask.move" as const,
 		args: { ...row(id), listId, sortKey: "a1" },
 	}),
+	complete: (id: string) => ({
+		name: "privateTask.complete" as const,
+		args: row(id),
+	}),
 };

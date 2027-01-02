@@ -13,7 +13,7 @@ import {
 	PRIVATE_TASK_TEXT_COLUMNS,
 	type PrivateMutationName,
 	parsePrivateEdit,
-	type privateMutationInputs,
+	privateMutationInputs,
 } from "../../domain/private-mutation-input.ts";
 import { isValidQuantity } from "../../domain/quantity.ts";
 import { mutators } from "../../zero/mutators.ts";
@@ -24,6 +24,9 @@ type PrivateInput<Name extends PrivateMutationName> = z.infer<
 	(typeof privateMutationInputs)[Name]
 >;
 
+// What the queue adds to an edit. `actedAt` is only there if the mutation takes it.
+type Stamp = { keyVersion: number; actedAt?: number };
+
 // `args` goes to the server as it is. `text` holds the readable values, which
 // only ever leave this module sealed.
 export type PrivateEdit<
@@ -31,7 +34,7 @@ export type PrivateEdit<
 > = {
 	[N in Name]: {
 		name: N;
-		args: Omit<PrivateInput<N>, TextColumn | "keyVersion">;
+		args: Omit<PrivateInput<N>, TextColumn | keyof Stamp>;
 		text?: Pick<PrivateInput<N>, TextColumn & keyof PrivateInput<N>>;
 	};
 }[Name];
@@ -72,6 +75,7 @@ export class PrivateEditsUnsavedError extends Error {
 
 export type PrivateEditFailure = {
 	workspaceId: string;
+	// The list or task. For a habit's log it is the habit.
 	id: string;
 	reason: "seal" | "local";
 };
@@ -86,7 +90,7 @@ export type PrivateQueueSnapshot = {
 
 type Entry = {
 	edit: PrivateEdit;
-	keyVersion: number;
+	stamp: Stamp;
 	// Gone once the edit is sealed, or when deriving it failed.
 	key?: Promise<TextKey>;
 	// The sealed arguments. A retry sends the same bytes.
@@ -112,14 +116,18 @@ const hasText = (edit: PrivateEdit) =>
 const copyOf = ({ name, args, text }: PrivateEdit) =>
 	({ name, args: { ...args }, text: { ...text } }) as PrivateEdit;
 
+const rowIdOf = ({ args }: PrivateEdit) =>
+	"habitId" in args ? args.habitId : args.id;
+
 // "privateTask.update" seals into the "task" fields.
 const fieldOf = (name: PrivateMutationName, column: TextColumn) =>
 	`${name.slice("private".length, name.indexOf(".")).toLowerCase()}.${column}` as SealedTextField;
 
-function assertValid(edit: PrivateEdit, keyVersion: number): void {
+function assertValid(edit: PrivateEdit, stamp: Stamp): void {
 	const text = entriesOf(edit.text);
 	// `args` is never sealed, so text there is refused whatever it looks like.
 	if (
+		"actedAt" in edit.args ||
 		PRIVATE_TASK_TEXT_COLUMNS.some((column) => column in edit.args) ||
 		text.some(([column]) => !PRIVATE_TASK_TEXT_COLUMNS.includes(column))
 	)
@@ -130,11 +138,11 @@ function assertValid(edit: PrivateEdit, keyVersion: number): void {
 			text.map(([column, value]) => [
 				column,
 				typeof value === "string"
-					? `${SEALED_TEXT_PREFIX}${keyVersion}.${UNSEALED}`
+					? `${SEALED_TEXT_PREFIX}${stamp.keyVersion}.${UNSEALED}`
 					: value,
 			]),
 		),
-		keyVersion,
+		...stamp,
 	};
 	if (!parsePrivateEdit(edit.name, wire))
 		throw new PrivateEditRefusedError("invalid");
@@ -221,13 +229,13 @@ export function createPrivateQueue({
 	// once, and the keyring wipes them on lock.
 	function captureKey(entry: Entry, wdk: Uint8Array) {
 		const { workspaceId } = entry.edit.args;
-		entry.key = deriveTextKey(wdk, workspaceId, entry.keyVersion);
+		entry.key = deriveTextKey(wdk, workspaceId, entry.stamp.keyVersion);
 		entry.key.catch(() => {
 			entry.key = undefined;
 		});
 	}
 
-	async function sealEntry({ edit, keyVersion, key }: Entry) {
+	async function sealEntry({ edit, stamp, key }: Entry) {
 		if (!key && hasText(edit)) throw new Error("no key to seal with");
 		const sealed = await Promise.all(
 			entriesOf(edit.text).map(async ([column, value]) => [
@@ -237,7 +245,7 @@ export function createPrivateQueue({
 							value,
 							await key,
 							fieldOf(edit.name, column),
-							edit.args.id,
+							rowIdOf(edit),
 						)
 					: value,
 			]),
@@ -246,7 +254,7 @@ export function createPrivateQueue({
 		const wire = parsePrivateEdit(edit.name, {
 			...edit.args,
 			...Object.fromEntries(sealed),
-			keyVersion,
+			...stamp,
 		});
 		if (!wire) throw new PrivateEditRefusedError("invalid");
 		return Object.freeze(wire);
@@ -300,8 +308,8 @@ export function createPrivateQueue({
 			const reason = await save(entry);
 			if (entries[0] !== entry) continue;
 			if (reason) {
-				const { workspaceId, id } = entry.edit.args;
-				failed = { workspaceId, id, reason };
+				const { workspaceId } = entry.edit.args;
+				failed = { workspaceId, id: rowIdOf(entry.edit), reason };
 				break;
 			}
 			entries.shift();
@@ -333,7 +341,7 @@ export function createPrivateQueue({
 					: undefined;
 			if (!unlocked) return false;
 			// Nothing was sealed yet, so the active version replaces the old one.
-			entry.keyVersion = unlocked.keyVersion;
+			entry.stamp.keyVersion = unlocked.keyVersion;
 			captureKey(entry, unlocked.wdk);
 		}
 		failed = null;
@@ -362,10 +370,15 @@ export function createPrivateQueue({
 			const unlocked = keys.activeKey(copy.args.workspaceId);
 			if (!unlocked) throw new PrivateEditRefusedError("locked");
 			const { keyVersion, wdk } = unlocked;
-			assertValid(copy, keyVersion);
+			// When the user acted, not when the edit is sealed or sent.
+			const stamp: Stamp =
+				"actedAt" in privateMutationInputs[copy.name].shape
+					? { keyVersion, actedAt: Date.now() }
+					: { keyVersion };
+			assertValid(copy, stamp);
 			const entry: Entry = {
 				edit: copy,
-				keyVersion,
+				stamp,
 				sent: false,
 				...openMutation(),
 			};

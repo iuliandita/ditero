@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LazyStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/dag/lazy-store.js";
 import { SubscriptionsManagerImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/subscriptions.js";
 import {
@@ -7,6 +7,11 @@ import {
 	type SealedTextField,
 	sealText,
 } from "../../domain/e2e/text.ts";
+import {
+	type PrivateMutationName,
+	parsePrivateEdit,
+	privateMutationInputs,
+} from "../../domain/private-mutation-input.ts";
 import { newPrivateId } from "../../domain/private-workspace.ts";
 import { mutators } from "../../zero/mutators.ts";
 import { zql } from "../../zero/schema.gen.ts";
@@ -201,6 +206,10 @@ it("refuses an edit it cannot send, without repeating its text", async () => {
 	expect(reason({ ...task, args: { ...task.args, notes: envelope } })).toBe(
 		"invalid",
 	);
+	for (const edit of [task, list])
+		expect(reason({ ...edit, args: { ...edit.args, actedAt: 1 } })).toBe(
+			"invalid",
+		);
 	expect(reason({ ...list, text: { title: "x", sortKey: "a0" } })).toBe(
 		"invalid",
 	);
@@ -224,6 +233,150 @@ it("refuses an edit it cannot send, without repeating its text", async () => {
 	await settle();
 	expect(sent).toEqual([]);
 	expect(queue.getSnapshot().pending).toBe(0);
+});
+
+// Built in every case: two lists, a repeating task and a habit.
+const [listId, habitsId, taskId, habitId, newId] = Array.from(
+	{ length: 5 },
+	newPrivateId,
+) as [string, string, string, string, string];
+const day = { workspaceId, habitId, date: "2027-01-02" };
+const everyEdit: { [Name in PrivateMutationName]: PrivateEdit<Name> } = {
+	"privateList.create": edits.list(newId),
+	"privateList.update": {
+		name: "privateList.update",
+		args: { workspaceId, id: listId, completedDisplay: "hide" },
+		text: { title: "Renamed" },
+	},
+	"privateList.delete": {
+		name: "privateList.delete",
+		args: { workspaceId, id: listId },
+	},
+	"privateTask.create": edits.task(newId, listId, "Task", "Notes"),
+	"privateTask.update": edits.notes(taskId, "Notes"),
+	"privateTask.move": edits.move(taskId, habitsId),
+	"privateTask.delete": {
+		name: "privateTask.delete",
+		args: { workspaceId, id: taskId },
+	},
+	"privateTask.complete": edits.complete(taskId),
+	"privateTask.skipOccurrence": {
+		name: "privateTask.skipOccurrence",
+		args: { workspaceId, id: taskId },
+	},
+	"privateHabit.log": {
+		name: "privateHabit.log",
+		args: { ...day, status: "done" },
+	},
+	"privateHabit.unlog": { name: "privateHabit.unlog", args: day },
+};
+
+it.each(
+	Object.keys(privateMutationInputs) as PrivateMutationName[],
+)("sends %s in the form its mutator takes", async (name) => {
+	const { sent, queue, keys } = await setup();
+	const list = edits.list(habitsId, "Habits");
+	queue.enqueue(edits.list(listId), keys);
+	queue.enqueue({ ...list, args: { ...list.args, kind: "habits" } }, keys);
+	queue.enqueue(edits.task(taskId, listId), keys);
+	queue.enqueue(
+		{
+			name: "privateTask.update",
+			args: {
+				workspaceId,
+				id: taskId,
+				dueAt: Date.UTC(2027, 0, 2),
+				rrule: "FREQ=DAILY;INTERVAL=1",
+			},
+		},
+		keys,
+	);
+	queue.enqueue(edits.task(habitId, habitsId, "Habit"), keys);
+	await queue.drain();
+	expect(sent).toHaveLength(5);
+
+	const edit = everyEdit[name];
+	expect(await queue.enqueue(edit, keys).client).toEqual(ok);
+	expect(sent[5]?.name).toBe(name);
+	expect(sent[5]?.args).toMatchObject(edit.args);
+	expect(parsePrivateEdit(name, sent[5]?.args)).toEqual(sent[5]?.args);
+});
+
+it("names the habit when its log cannot be saved", async () => {
+	const { queue, keys } = await setup();
+	queue.enqueue(everyEdit["privateHabit.log"], keys);
+	await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
+	expect(queue.getSnapshot().failed).toEqual({
+		workspaceId,
+		id: habitId,
+		reason: "local",
+	});
+});
+
+describe("the time of an action", () => {
+	const noon = Date.UTC(2027, 0, 2, 12);
+	const hour = 3_600_000;
+	// Only the clock: Zero and the queue still need real timers.
+	beforeEach(() => {
+		vi.useFakeTimers({ toFake: ["Date"], now: noon });
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("is when the edit was accepted, whatever the clock does before it is sealed", async () => {
+		const { sent, gate, queue, keys } = await setup();
+		queue.enqueue(edits.list(listId), keys);
+		const held = gate.hold("Slow");
+		queue.enqueue(edits.task(taskId, listId, "Slow"), keys);
+		vi.setSystemTime(noon - hour);
+		queue.enqueue(edits.complete(taskId), keys);
+		await settle();
+		vi.setSystemTime(noon + hour);
+		held.release();
+		await queue.drain();
+		expect(sent.map(({ args }) => args.actedAt)).toEqual([
+			undefined,
+			noon,
+			noon - hour,
+		]);
+	});
+
+	it.each([
+		["the seal failed", "seal"],
+		["the key could not be derived", "key"],
+		["Zero could not store it", "zero"],
+	])("stays the same in a retry much later, after %s", async (_, broken) => {
+		const { sent, gate, queue, keys } = await setup();
+		queue.enqueue(edits.list(listId), keys);
+		await queue.drain();
+		const held = gate.hold("Task");
+		if (broken === "seal") held.fail();
+		else held.release();
+		const derive = vi.spyOn(crypto.subtle, "deriveKey");
+		if (broken === "key") derive.mockRejectedValueOnce(new Error("no key"));
+		const write = vi.spyOn(LazyStore.prototype, "write");
+		if (broken === "zero") write.mockRejectedValueOnce(new Error("no write"));
+		try {
+			queue.enqueue(edits.task(taskId, listId), keys);
+			await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
+			expect(queue.getSnapshot().failed?.reason).toBe(
+				broken === "zero" ? "local" : "seal",
+			);
+			held.clear();
+			vi.setSystemTime(noon + 30 * 24 * hour);
+			expect(queue.retry(unlocked("a", 2).keys)).toBe(true);
+			await queue.drain();
+		} finally {
+			derive.mockRestore();
+			write.mockRestore();
+		}
+		expect(sent.at(-1)?.args).toMatchObject({
+			id: taskId,
+			actedAt: noon,
+			keyVersion: broken === "key" ? 2 : 1,
+		});
+	});
 });
 
 it("stops at a failed seal, keeps the values, and sends each edit once on retry", async () => {
