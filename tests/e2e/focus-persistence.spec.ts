@@ -9,7 +9,6 @@ import {
 	signUp,
 	uniqueEmail,
 } from "./helpers.ts";
-import { installPersistenceControls } from "./zero-persistence-controls.ts";
 
 type FocusState = import("../../src/web/focus/timer-persistence.ts").FocusState;
 
@@ -329,7 +328,6 @@ for (const deferredDisk of [true, false]) {
 		page,
 		context,
 	}) => {
-		await page.addInitScript(installPersistenceControls);
 		let refuseConnection = false;
 		await context.routeWebSocket(/\/sync\/v\d+\/connect/, (socket) => {
 			if (refuseConnection) socket.close();
@@ -370,16 +368,22 @@ for (const deferredDisk of [true, false]) {
 							},
 							{ once: true },
 						);
+						if (deferredDisk) {
+							// An open request keeps the write uncommitted until the reload
+							// aborts it.
+							const hold = () => {
+								this.get("held").onsuccess = hold;
+							};
+							hold();
+							(
+								window as unknown as { focusWriteHeld: boolean }
+							).focusWriteHeld = true;
+						}
 					}
 					return key === undefined
 						? put.call(this, value)
 						: put.call(this, value, key);
 				};
-				if (deferredDisk) {
-					window.__zeroCloseControls.marker = marker;
-					window.__zeroCloseControls.idleHeld = true;
-					window.__zeroCloseControls.idleRequests = 0;
-				}
 			},
 			{ marker: intervalId ?? "", userId, deferredDisk },
 		);
@@ -403,9 +407,13 @@ for (const deferredDisk of [true, false]) {
 		if (deferredDisk) {
 			await expect
 				.poll(() =>
-					page.evaluate(() => window.__zeroCloseControls.idleRequests),
+					page.evaluate(
+						() =>
+							(window as unknown as { focusWriteHeld?: boolean })
+								.focusWriteHeld,
+					),
 				)
-				.toBeGreaterThan(0);
+				.toBe(true);
 			expect(
 				await page.evaluate(
 					() =>

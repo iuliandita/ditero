@@ -598,6 +598,10 @@ again, so that it is not sent twice. No released feature uses this yet. The chec
 lives in memory only: upgrade and rollback need no migration, backup change or
 sync reset, and edits already queued stay as they are.
 
+Updated clients write an edit to the browser's database right after it is made
+instead of when the browser is idle. The database format is the same: upgrade,
+backup and rollback need no extra step, and older clients keep reading it.
+
 ## Private Workspace ID Reservation
 
 Take the usual coordinated backup and apply migration 0102 with the migration
