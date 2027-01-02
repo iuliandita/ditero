@@ -13,6 +13,7 @@ import { vendorLicenses } from "./scripts/vendor-licenses.ts";
 
 const testEntries = {
 	"e2e-account-setup-browser": "./tests/e2e/account-setup-browser.tsx",
+	"e2e-private-rows-browser": "./tests/e2e/private-rows-browser.tsx",
 	"e2e-download": "./src/web/lib/e2e/download.ts",
 	"e2e-ciphertext-staging": "./src/web/lib/e2e/ciphertext-staging.ts",
 	"e2e-zero-lifecycle": "./src/web/lib/zero-lifecycle.ts",
@@ -105,9 +106,12 @@ export default defineConfig(({ mode }) => ({
 			name: "public-pwa-shell",
 			apply: "build",
 			generateBundle(_options, bundle) {
-				const assets = Object.values(bundle).filter(
-					(item) =>
-						item.type === "chunk" || item.fileName.startsWith("assets/"),
+				const assets = Object.values(bundle).filter((item) =>
+					// Installing the app must not fetch what most accounts never use.
+					// The accounts that do get it from the network.
+					item.type === "chunk"
+						? item.name !== "private-ui"
+						: item.fileName.startsWith("assets/"),
 				);
 				const bytes = assets.reduce(
 					(sum, item) =>

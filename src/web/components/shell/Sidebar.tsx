@@ -202,7 +202,7 @@ export function NavGroup({
 	children,
 }: {
 	title: string;
-	section: NavSection | "lists";
+	section: NavSection | "lists" | "private";
 	open?: boolean;
 	onToggle?: () => void;
 	hideTitle?: boolean;
@@ -271,6 +271,7 @@ export function Sidebar({
 	onCreateWorkspace,
 	canManageMembers,
 	groups,
+	privateNav,
 	progressByList,
 	openListId,
 	onOpenList,
@@ -309,6 +310,7 @@ export function Sidebar({
 	onCreateWorkspace: () => void;
 	canManageMembers: boolean;
 	groups: ListGroup[];
+	privateNav?: ReactNode;
 	progressByList: Map<string, { done: number; total: number }>;
 	openListId: string | null;
 	onOpenList: (id: string) => void;
@@ -504,6 +506,7 @@ export function Sidebar({
 						</ul>
 					)}
 				</NavGroup>
+				{privateNav}
 			</nav>
 
 			<div className="border-t p-2">

@@ -3,6 +3,7 @@ export type WorkspaceContent =
 	// Mobile Lists tab; desktop keeps its index in the sidebar.
 	| { kind: "index" }
 	| { kind: "list"; id: string }
+	| { kind: "private-list"; id: string }
 	| { kind: "view"; id: string }
 	| { kind: "dashboard"; id: string }
 	| { kind: "settings" };

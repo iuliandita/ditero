@@ -11,6 +11,7 @@ import {
 } from "react";
 import { m } from "../../paraglide/messages.js";
 import { ConnectionRequired } from "../components/ConnectionRequired.tsx";
+import { PrivateRowsProvider } from "../components/private/PrivateRowsProvider.tsx";
 import { ShellSkeleton } from "../components/shell/AppSkeleton.tsx";
 import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
@@ -506,7 +507,7 @@ export function AppZeroProvider({
 								<PrivateQueueContext.Provider value={client.privateQueue}>
 									{client.zero.context?.privateWorkspaces ? (
 										<PrivateKarmaEventsProvider>
-											{children}
+											<PrivateRowsProvider>{children}</PrivateRowsProvider>
 										</PrivateKarmaEventsProvider>
 									) : (
 										children
