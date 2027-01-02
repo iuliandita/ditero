@@ -76,7 +76,7 @@ async function seed(native: number, imported: number) {
 	for (let i = 0; i < native; i++)
 		await admin.query(
 			`insert into task_completion_event(id,task_id,actor_user_id,origin,recorded_at,action,before_due_all_day,before_done,after_done) values ($1,'hr-task','hr-owner','member_mutation',$2,'complete',false,false,true)`,
-			[`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, at],
+			[`00000000-0000-4000-8002-${String(i).padStart(12, "0")}`, at],
 		);
 	for (let i = 0; i < imported; i++)
 		await admin.query(
