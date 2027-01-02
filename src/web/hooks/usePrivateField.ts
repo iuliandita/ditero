@@ -30,6 +30,8 @@ export function usePrivateText(userId: string): PrivateText {
 	return text;
 }
 
+const URGENCY = ["pending", "unavailable", "unverified", "settled"] as const;
+
 // How it stands with the keys of these workspaces: "open" once all are there.
 export function usePrivateKeyStatus(
 	userId: string,
@@ -39,9 +41,10 @@ export function usePrivateKeyStatus(
 		const keys = unlockedKeys();
 		if (keys?.userId !== userId || keys.generation() === undefined)
 			return "locked";
-		return workspaceIds.every((id) => keys.activeKey(id))
-			? "open"
-			: keys.privateKeys.status;
+		const missing = workspaceIds
+			.filter((id) => !keys.activeKey(id))
+			.map(keys.privateKeys.status);
+		return URGENCY.find((status) => missing.includes(status)) ?? "open";
 	};
 	return useSyncExternalStore(subscribeToUnlockedKeys, read, read);
 }

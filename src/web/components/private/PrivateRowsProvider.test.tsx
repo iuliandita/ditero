@@ -141,22 +141,30 @@ it("gives up the text of rows that were removed, and of all with the account", a
 	expect(onRows).toHaveBeenLastCalledWith(null);
 });
 
-it("asks for the key of a workspace that arrived after the keys did", async () => {
+it.each([
+	"settled",
+	"unverified",
+] as const)("asks for the key of a workspace that arrived after the keys did, beside one that is %s", async (status) => {
 	const { PrivateRowsSync } = await import("./private-ui.tsx");
 	const { keys } = unlocked();
 	const want = vi.fn();
 	const activeKey = keys.activeKey;
 	const stop = provideUnlockedKeys({
 		...keys,
-		activeKey: (id) => (id === "old" ? activeKey(id) : undefined),
-		privateKeys: { ...keys.privateKeys, want },
+		activeKey: (id) =>
+			id === "old" && status === "settled" ? activeKey(id) : undefined,
+		privateKeys: {
+			...keys.privateKeys,
+			status: (id) => (id === "old" ? status : "settled"),
+			want,
+		},
 	});
 	made.workspaces = [{ id: "old" }];
 	const view = mount(
 		<Sync component={PrivateRowsSync} text={{ retain: () => {} } as never} />,
 	);
 	view.render();
-	expect(want).not.toHaveBeenCalled();
+	want.mockClear();
 	made.workspaces = [{ id: "old" }, { id: "new" }];
 	view.render();
 	expect(want).toHaveBeenCalledExactlyOnceWith(["old", "new"]);

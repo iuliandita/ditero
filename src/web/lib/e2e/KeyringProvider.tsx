@@ -996,9 +996,8 @@ export function KeyringProvider({
 						generation: () =>
 							retired.current ? undefined : keyring.generation(),
 						privateKeys: {
-							get status() {
-								return privateKeys?.status() ?? "settled";
-							},
+							status: (workspaceId) =>
+								privateKeys?.statusOf(workspaceId) ?? "settled",
 							want: (workspaceIds) => privateKeys?.want(workspaceIds),
 							retry: () => void privateKeys?.load(true),
 						},

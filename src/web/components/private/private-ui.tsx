@@ -60,7 +60,8 @@ export function PrivateRowsSync({
 	const keyStatus = usePrivateKeyStatus(userId, workspaceIds);
 	// A workspace made on another device arrives after its key was asked for.
 	useEffect(() => {
-		if (keyStatus === "settled") unlockedKeys()?.privateKeys.want(workspaceIds);
+		if (keyStatus === "settled" || keyStatus === "unverified")
+			unlockedKeys()?.privateKeys.want(workspaceIds);
 	}, [keyStatus, workspaceIds]);
 	useEffect(() => {
 		onRows(rows);
@@ -91,10 +92,14 @@ function KeyNotice({
 				{m.private_keys_pending()}
 			</p>
 		);
-	if (status === "unavailable")
+	if (status === "unavailable" || status === "unverified")
 		return (
 			<RetryNotice
-				message={m.private_keys_unavailable()}
+				message={
+					status === "unavailable"
+						? m.private_keys_unavailable()
+						: m.private_keys_unverified()
+				}
 				retry={() => unlockedKeys()?.privateKeys.retry()}
 			/>
 		);

@@ -126,6 +126,7 @@ describe("a key that is not here", () => {
 	it.each([
 		["pending", "Getting the key for your private lists", false],
 		["unavailable", "could not be fetched. Ditero will try again", true],
+		["unverified", "could not be verified. You can fetch it again", true],
 		["settled", "Your account has no key for this text", false],
 	] as const)("is described as it is: %s", async (status, message, retry) => {
 		const { keys } = unlocked();
@@ -134,7 +135,7 @@ describe("a key that is not here", () => {
 			...keys,
 			activeKey: () => undefined,
 			key: () => undefined,
-			privateKeys: { ...keys.privateKeys, status },
+			privateKeys: { ...keys.privateKeys, status: () => status },
 		});
 		const text = createPrivateText({ userId: "a", keys: unlockedKeys });
 		for (const row of rows.lists)
@@ -171,7 +172,7 @@ describe("a key that is not here", () => {
 		const { keys } = unlocked();
 		stop = provideUnlockedKeys({
 			...keys,
-			privateKeys: { ...keys.privateKeys, status: "unavailable" },
+			privateKeys: { ...keys.privateKeys, status: () => "unavailable" },
 		});
 		const rows = await collection([]);
 		const html = renderToStaticMarkup(

@@ -12,6 +12,13 @@ import {
 
 const READ_TIMEOUT_MS = 20_000;
 
+const sameVersion = (a: OwnWorkspaceKey) => (b: OwnWorkspaceKey) =>
+	a.workspaceId === b.workspaceId && a.keyVersion === b.keyVersion;
+const sameWrap = (a: OwnWorkspaceKey, b: OwnWorkspaceKey) =>
+	a.enc === b.enc &&
+	a.ciphertext === b.ciphertext &&
+	a.commitment === b.commitment;
+
 // The caller's own keys of private workspaces. Read and saved apart from the
 // ordinary ones, so that neither list can remove what the other one brought.
 export function createPrivateKeys({
@@ -29,7 +36,7 @@ export function createPrivateKeys({
 	fetcher: E2eFetcher;
 	store: Pick<
 		ReturnType<typeof createOfflineKeyStore>,
-		"readPrivate" | "writePrivate"
+		"readPrivate" | "writePrivate" | "privateRevision"
 	>;
 	/** The identity in use, or undefined while there is none. */
 	publicKey: () => string | undefined;
@@ -39,7 +46,14 @@ export function createPrivateKeys({
 	onStorageError: () => void;
 }) {
 	let offered = false;
+	// Up to two rows for one key: a new one that was not opened yet, and after it
+	// the one it would replace.
 	let wraps: OwnWorkspaceKey[] | null = null;
+	// The saved copy as this tab last saw or wrote it.
+	let revision: string | null = null;
+	// Workspaces whose grant was received but is not a key for this identity.
+	let unusable: string[] = [];
+	let unverified: ReadonlySet<string> = new Set();
 	let opened: OwnWorkspaceKey[] = [];
 	// How the last read ended, and what has been reported of it.
 	let answer: PrivateKeyStatus = "pending";
@@ -61,7 +75,33 @@ export function createPrivateKeys({
 	const status = () => (reportedFor === unlockedWith() ? reported : "pending");
 	const save = (owner: string, rows: OwnWorkspaceKey[]) => {
 		if (!store.writePrivate(owner, rows)) onStorageError();
+		revision = store.privateRevision();
 	};
+
+	// Takes over a list. Whether a row opens is only known once it did, so it
+	// stands beside the one this device already has until then.
+	function merge(owner: string, rows: OwnWorkspaceKey[]): OwnWorkspaceKey[] {
+		const known = [opened, store.readPrivate(owner) ?? [], wraps ?? []];
+		return rows
+			.filter((row, index) => rows.findIndex(sameVersion(row)) === index)
+			.flatMap((row) => {
+				const old = known
+					.map((list) => list.filter(sameVersion(row)).at(-1))
+					.find((found) => found !== undefined);
+				const kept = old ? [{ ...old, active: row.active }] : [];
+				if (!isSavedKey(row, owner)) return kept;
+				return old && !sameWrap(old, row) ? [row, ...kept] : [row];
+			});
+	}
+
+	/** Takes over what another tab saved since this one last looked. */
+	function catchUp(owner: string) {
+		const now = store.privateRevision();
+		if (now === revision) return;
+		revision = now;
+		const saved = wraps && store.readPrivate(owner);
+		if (saved) wraps = merge(owner, saved);
+	}
 
 	async function open(): Promise<void> {
 		const run = Symbol();
@@ -69,26 +109,54 @@ export function createPrivateKeys({
 		const owner = publicKey();
 		const settled = () => report(reading ? "pending" : answer);
 		const openedWith = unlockedWith();
-		if (!owner || !wraps || !openedWith) return settled();
+		const rows = wraps;
+		if (!owner || !rows || !openedWith) return settled();
 		const isCurrent = () =>
 			opening === run && publicKey() === owner && unlockedWith() === openedWith;
-		try {
-			const { loaded } = await openWorkspaceKeys(
-				{
-					privateKey: () => openedWith,
-					putWdk(workspaceId, version, wdk) {
-						if (!isCurrent())
-							throw new DOMException("Key owner changed", "AbortError");
-						keyring.putWdk(workspaceId, version, wdk);
+		const openRows = async (some: OwnWorkspaceKey[]) =>
+			(
+				await openWorkspaceKeys(
+					{
+						privateKey: () => openedWith,
+						putWdk(workspaceId, version, wdk) {
+							if (!isCurrent())
+								throw new DOMException("Key owner changed", "AbortError");
+							keyring.putWdk(workspaceId, version, wdk);
+						},
 					},
-				},
-				userId,
-				owner,
-				wraps,
+					userId,
+					owner,
+					some,
+				)
+			).loaded;
+		try {
+			const newest = rows.filter(
+				(row, index) => rows.findIndex(sameVersion(row)) === index,
+			);
+			const loaded = await openRows(newest);
+			loaded.push(
+				...(await openRows(
+					rows.filter(
+						(row) => !newest.includes(row) && !loaded.some(sameVersion(row)),
+					),
+				)),
 			);
 			if (!isCurrent()) return;
 			opened = loaded;
 			keyring.retainWdks(loaded, "private");
+			// A key that opened settles which of its rows is kept.
+			const kept = rows.filter(
+				(row) => loaded.includes(row) || !loaded.some(sameVersion(row)),
+			);
+			unverified = new Set([
+				...unusable,
+				...kept
+					.filter((row) => !loaded.includes(row))
+					.map((row) => row.workspaceId),
+			]);
+			wraps = kept;
+			if (kept.length < rows.length && store.privateRevision() === revision)
+				save(owner, kept);
 			settled();
 		} catch {
 			// A lock or another account. The next unlock opens them again.
@@ -101,6 +169,7 @@ export function createPrivateKeys({
 		reading = undefined;
 		const owner = publicKey();
 		if (!owner) return;
+		catchUp(owner);
 		if (offline()) {
 			wraps ??= store.readPrivate(owner);
 			answer = "unavailable";
@@ -117,18 +186,15 @@ export function createPrivateKeys({
 				fetcher(input, { ...init, signal: controller.signal }),
 			);
 			if (!isCurrent()) return;
-			const saved = store.readPrivate(owner) ?? [];
-			// A row that cannot be a key for this identity replaces nothing.
-			wraps = rows.flatMap((row) =>
-				isSavedKey(row, owner)
-					? [row]
-					: saved.filter(
-							(old) =>
-								old.workspaceId === row.workspaceId &&
-								old.keyVersion === row.keyVersion,
-						),
-			);
-			save(owner, wraps);
+			// Another tab saved a list meanwhile, which may be newer than this one.
+			// Each turn takes a save of another tab, so two tabs cannot go on.
+			if (store.privateRevision() !== revision) return load(announce);
+			const merged = merge(owner, rows);
+			wraps = merged;
+			unusable = rows
+				.filter((row) => !merged.some(sameVersion(row)))
+				.map((row) => row.workspaceId);
+			save(owner, merged);
 			answer = "settled";
 		} catch (error) {
 			if (!isCurrent()) return;
@@ -149,6 +215,13 @@ export function createPrivateKeys({
 	return {
 		load,
 		status,
+		/** What a missing key of this workspace means. */
+		statusOf: (workspaceId: string): PrivateKeyStatus => {
+			const now = status();
+			return now === "settled" && unverified.has(workspaceId)
+				? "unverified"
+				: now;
+		},
 		opened: (): readonly OwnWorkspaceKey[] => opened,
 		/** Whether this server has private workspaces. Nothing is asked before. */
 		offer(next: boolean) {
@@ -161,7 +234,11 @@ export function createPrivateKeys({
 			askedFor.clear();
 			const owner = publicKey();
 			// "Forget this device" ends with the next unlock.
-			if (owner && wraps && answer === "settled") save(owner, wraps);
+			if (owner && wraps && answer === "settled") {
+				const now = store.privateRevision();
+				if (now === null || now === revision) save(owner, wraps);
+				else catchUp(owner);
+			}
 			if (answer === "unavailable" && !offline() && !reading) void load();
 			void open();
 		},
@@ -170,7 +247,9 @@ export function createPrivateKeys({
 			if (!unlockedWith() || status() !== "settled") return;
 			const missing = workspaceIds.filter(
 				(id) =>
-					!askedFor.has(id) && !opened.some((row) => row.workspaceId === id),
+					!askedFor.has(id) &&
+					!unverified.has(id) &&
+					!opened.some((row) => row.workspaceId === id),
 			);
 			if (missing.length === 0) return;
 			for (const id of missing) askedFor.add(id);
@@ -181,8 +260,12 @@ export function createPrivateKeys({
 			const owner = publicKey();
 			const saved = owner && store.readPrivate(owner);
 			if (!saved) return;
-			wraps = saved;
-			answer = "settled";
+			revision = store.privateRevision();
+			wraps = merge(owner, saved);
+			unusable = [];
+			// An answer on its way may be older than this list.
+			if (reading) void load();
+			else answer = "settled";
 			void open();
 		},
 		/** Drops everything with the identity it was sealed for. Not the copy. */
@@ -192,6 +275,8 @@ export function createPrivateKeys({
 			opening = undefined;
 			wraps = null;
 			opened = [];
+			unusable = [];
+			unverified = new Set();
 			askedFor.clear();
 			answer = "pending";
 			report("pending");

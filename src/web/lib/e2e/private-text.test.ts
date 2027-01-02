@@ -33,9 +33,7 @@ function keyring(userId = "a", versions = [1]) {
 			open && workspace === workspaceId ? held.get(version) : undefined,
 		generation: () => (open ? epoch : undefined),
 		privateKeys: {
-			get status() {
-				return status;
-			},
+			status: () => status,
 			want: () => {},
 			retry: () => {},
 		},
@@ -200,6 +198,10 @@ describe("opening a field", () => {
 		text.refresh();
 		await settled();
 		expect(text.read(field).status).toBe("key-unavailable");
+		ring.report("unverified");
+		text.refresh();
+		await settled();
+		expect(text.read(field).status).toBe("key-unverified");
 
 		ring.report("settled");
 		text.refresh();

@@ -144,7 +144,124 @@ it.each([
 	expect(keyring.wdkFor(w1, 1)).toBeUndefined();
 	expect(keyring.wdkFor(w2, 1)).toEqual(wdkOf(2));
 	expect(keys.opened().map((row) => row.workspaceId)).toEqual([w2]);
+	// Not the same as having no key, and not asked for again by itself.
+	expect(keys.statusOf(w1)).toBe("unverified");
+	expect(keys.statusOf(newPrivateId())).toBe("settled");
 	expect(keys.status()).toBe("settled");
+	keys.want([w1]);
+	expect(fetcher).toHaveBeenCalledOnce();
+
+	fetcher.mockResolvedValueOnce(Response.json([await wrap(w1, 1)]));
+	await keys.load(true);
+	expect(keys.statusOf(w1)).toBe("settled");
+	expect(keyring.wdkFor(w1, 1)).toEqual(wdkOf(1));
+});
+
+// Right in form and for this identity, so only opening it tells.
+const broken = async () =>
+	wrap(w1, 9, { commitment: await commitWdk(wdkOf(8), w1, 1) });
+
+it("keeps an open key and its saved wrap when the replacement does not open", async () => {
+	const { keys, keyring, fetcher } = open();
+	const good = await wrap(w1, 1);
+	fetcher.mockResolvedValueOnce(Response.json([good]));
+	await keys.load();
+	const live = keyring.wdkFor(w1, 1);
+	fetcher.mockResolvedValueOnce(
+		Response.json([{ ...(await broken()), active: false }]),
+	);
+	await keys.load();
+	expect(keyring.wdkFor(w1, 1)).toBe(live);
+	expect(live).toEqual(wdkOf(1));
+	// What the server says about the version itself still counts.
+	expect(saved()).toEqual([{ ...good, active: false }]);
+
+	// A replacement that opens takes the place, and a removed key goes.
+	const next = await wrap(w1, 3);
+	fetcher.mockResolvedValueOnce(Response.json([next]));
+	await keys.load();
+	expect(keyring.wdkFor(w1, 1)).toEqual(wdkOf(3));
+	expect(saved()).toEqual([next]);
+	fetcher.mockResolvedValueOnce(Response.json([]));
+	await keys.load();
+	expect(saved()).toEqual([]);
+});
+
+it.each([
+	["does not open", broken, 1],
+	["opens", () => wrap(w1, 3), 3],
+] as const)("decides at the unlock about a replacement that %s", async (_, replacement, fill) => {
+	const first = open();
+	const good = await wrap(w1, 1);
+	first.fetcher.mockResolvedValueOnce(Response.json([good]));
+	await first.keys.load();
+
+	const candidate = await replacement();
+	const locked = open({ unlocked: false });
+	locked.fetcher.mockResolvedValueOnce(Response.json([candidate]));
+	await locked.keys.load();
+	expect(saved()).toEqual([candidate, good]);
+
+	// Also on a later page that has nothing but the saved copy.
+	const { keys, keyring, now, unlock } = open({ unlocked: false });
+	now.offline = true;
+	await keys.load();
+	for (const page of [locked, { keys, keyring, unlock }]) {
+		page.unlock();
+		await vi.waitFor(() => expect(page.keys.opened()).toHaveLength(1));
+		expect(page.keyring.wdkFor(w1, 1)).toEqual(wdkOf(fill));
+	}
+	expect(saved()).toEqual([fill === 1 ? good : candidate]);
+});
+
+it.each([
+	["with its storage event", true],
+	["before its storage event", false],
+])("asks again when another tab saved a list during the request, %s", async (_, event) => {
+	const { keys, keyring, fetcher, store } = open();
+	const older = Promise.withResolvers<Response>();
+	const both = [await wrap(w1, 1), await wrap(w2, 2)];
+	fetcher
+		.mockReturnValueOnce(older.promise)
+		.mockResolvedValueOnce(Response.json(both));
+	const loading = keys.load();
+	store.writePrivate(publicKey, both);
+	const written = vi.spyOn(localStorage, "setItem");
+	if (event) {
+		keys.adoptSaved();
+		expect(fetcher.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+	}
+	older.resolve(Response.json([both[0]]));
+	await loading;
+	await vi.waitFor(() => expect(keys.opened()).toHaveLength(2));
+	expect(keyring.wdkFor(w2, 1)).toEqual(wdkOf(2));
+	expect(saved()).toEqual(both);
+	expect(fetcher).toHaveBeenCalledTimes(2);
+	// The same list is not written back, so the other tab is left alone.
+	expect(written).not.toHaveBeenCalled();
+});
+
+it("comes to rest when two tabs read different answers at once", async () => {
+	const tabs = [open(), open()];
+	const rows = [await wrap(w1, 1), await wrap(w2, 2)];
+	for (const [index, { fetcher }] of tabs.entries())
+		fetcher.mockImplementation(async () => Response.json([rows[index]]));
+	vi.stubGlobal("localStorage", {
+		getItem: (key: string) => entries.get(key) ?? null,
+		removeItem: (key: string) => entries.delete(key),
+		setItem(key: string, value: string) {
+			if (entries.get(key) === value) return;
+			entries.set(key, value);
+			for (const { keys } of tabs) setTimeout(() => keys.adoptSaved());
+		},
+	});
+	await Promise.all(tabs.map(({ keys }) => keys.load()));
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	const asked = tabs.map(({ fetcher }) => fetcher.mock.calls.length);
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(tabs.map(({ fetcher }) => fetcher.mock.calls.length)).toEqual(asked);
+	expect(Math.max(...asked)).toBeLessThanOrEqual(3);
+	expect(tabs[0]?.keys.opened()).toEqual(tabs[1]?.keys.opened());
 });
 
 it("keeps the saved wrap of a key that the new list only names", async () => {

@@ -9,6 +9,7 @@ type Problem = Exclude<
 const PROBLEMS: Record<Problem, () => string> = {
 	"missing-key": m.private_text_missing_key,
 	"key-unavailable": m.private_text_key_unavailable,
+	"key-unverified": m.private_text_key_unverified,
 	unsupported: m.private_text_unsupported,
 	malformed: m.private_text_malformed,
 	"failed-authentication": m.private_text_not_verified,

@@ -1,9 +1,13 @@
 import type { UnlockedKeys } from "./private-edit-queue.ts";
 
 // What a missing key of a private workspace means right now: it may still
-// arrive, it could not be fetched, or the server was asked and has none that
-// opens.
-export type PrivateKeyStatus = "pending" | "unavailable" | "settled";
+// arrive, it could not be fetched, it was fetched but does not open, or the
+// server was asked and has none.
+export type PrivateKeyStatus =
+	| "pending"
+	| "unavailable"
+	| "unverified"
+	| "settled";
 
 export type OpenKeys = UnlockedKeys & {
 	// Any version this account still holds, or undefined while locked. The same
@@ -12,7 +16,7 @@ export type OpenKeys = UnlockedKeys & {
 	// Changes with every unlock. Undefined while locked.
 	generation: () => number | undefined;
 	privateKeys: {
-		readonly status: PrivateKeyStatus;
+		status: (workspaceId: string) => PrivateKeyStatus;
 		// Asks for workspaces that are newer than the last answer, once each.
 		want: (workspaceIds: readonly string[]) => void;
 		retry: () => void;

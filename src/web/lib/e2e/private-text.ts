@@ -27,6 +27,7 @@ export type PrivateTextState =
 				| "absent"
 				| "missing-key"
 				| "key-unavailable"
+				| "key-unverified"
 				| "unsupported"
 				| "malformed"
 				| "failed-authentication";
@@ -37,6 +38,7 @@ const LOCKED: PrivateTextState = { status: "locked" };
 const ABSENT: PrivateTextState = { status: "absent" };
 const MISSING_KEY: PrivateTextState = { status: "missing-key" };
 const KEY_UNAVAILABLE: PrivateTextState = { status: "key-unavailable" };
+const KEY_UNVERIFIED: PrivateTextState = { status: "key-unverified" };
 const UNSUPPORTED: PrivateTextState = { status: "unsupported" };
 const MALFORMED: PrivateTextState = { status: "malformed" };
 const FAILED: PrivateTextState = { status: "failed-authentication" };
@@ -44,6 +46,7 @@ const FAILED: PrivateTextState = { status: "failed-authentication" };
 const WITHOUT_KEY: Record<PrivateKeyStatus, PrivateTextState> = {
 	pending: LOADING,
 	unavailable: KEY_UNAVAILABLE,
+	unverified: KEY_UNVERIFIED,
 	settled: MISSING_KEY,
 };
 
@@ -240,7 +243,7 @@ export function createPrivateText({
 			if (!textKey) {
 				const wdk = held.key(workspaceId, keyVersion);
 				if (!wdk) {
-					settle(entry, WITHOUT_KEY[held.privateKeys.status]);
+					settle(entry, WITHOUT_KEY[held.privateKeys.status(workspaceId)]);
 					return;
 				}
 				textKey = {

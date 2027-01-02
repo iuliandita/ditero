@@ -1841,7 +1841,7 @@ it.each([
 	expect((await value.workspaceKey("ws_1"))?.wdk).toEqual(WDK);
 	await waitForRender(
 		"failure reported",
-		() => unlockedKeys()?.privateKeys.status === "unavailable",
+		() => unlockedKeys()?.privateKeys.status(privateId) === "unavailable",
 	);
 	expect(savedPrivate()).toBe(before);
 
@@ -1849,7 +1849,7 @@ it.each([
 	await vi.advanceTimersByTimeAsync(30_000);
 	await waitForRender(
 		"private keys fetched by the retry",
-		() => unlockedKeys()?.privateKeys.status === "settled",
+		() => unlockedKeys()?.privateKeys.status(privateId) === "settled",
 	);
 	expect(privateOpen()).toBe(true);
 });
@@ -1928,4 +1928,27 @@ it("browser: a new private list from another tab is taken over", async () => {
 		Object.assign(new Event("storage"), { key: browserStore.privateKey }),
 	);
 	await waitForRender("private key opened", privateOpen);
+});
+
+it("browser: a private grant that does not open is reported, and only asked for again on request", async () => {
+	await privateSetup();
+	const good = privateRows;
+	// Sealed for one workspace and named for another.
+	const other = newPrivateId();
+	privateRows = privateRows.map((row) => ({ ...row, workspaceId: other }));
+	await browserMount(false, true);
+	await browserUnlock();
+	const status = (id: string) => unlockedKeys()?.privateKeys.status(id);
+	await waitForRender("grant refused", () => status(other) === "unverified");
+	expect(status(newPrivateId())).toBe("settled");
+	const asked = privateRequests().length;
+	await settle(120_000);
+	unlockedKeys()?.privateKeys.want([other]);
+	await settle();
+	expect(privateRequests()).toHaveLength(asked);
+
+	privateRows = good;
+	unlockedKeys()?.privateKeys.retry();
+	await waitForRender("private key opened", privateOpen);
+	expect(privateRequests()).toHaveLength(asked + 1);
 });
