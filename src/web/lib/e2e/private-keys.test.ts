@@ -333,6 +333,23 @@ it("closes an open key when the server refuses, and only then", async () => {
 	expect(keys.opened()).toEqual([]);
 });
 
+it("does not bring back a key that the server removed while locked", async () => {
+	const { keys, keyring, fetcher, unlock } = open();
+	fetcher.mockResolvedValueOnce(Response.json([await wrap(w1, 1)]));
+	await keys.load();
+	keyring.lockNow();
+	await keys.load();
+	expect(saved()).toEqual([]);
+	// Opens nothing, so only the removed key could stand in for it.
+	const broken = await wrap(w1, 2, { sealedFor: w2 });
+	fetcher.mockResolvedValueOnce(Response.json([broken]));
+	await keys.load();
+	unlock();
+	await vi.waitFor(() => expect(keys.status()).toBe("settled"));
+	expect(keyring.wdkFor(w1, 1)).toBeUndefined();
+	expect(saved()).toEqual([broken]);
+});
+
 it("replaces the saved wraps with a valid empty list", async () => {
 	const { keys, keyring, fetcher } = open();
 	fetcher.mockResolvedValueOnce(Response.json([await wrap(w1, 1)]));

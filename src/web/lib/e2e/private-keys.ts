@@ -94,13 +94,19 @@ export function createPrivateKeys({
 			});
 	}
 
+	function take(rows: OwnWorkspaceKey[]) {
+		wraps = rows;
+		// While locked nothing else forgets a key that is no longer listed.
+		opened = opened.filter((row) => rows.some(sameVersion(row)));
+	}
+
 	/** Takes over what another tab saved since this one last looked. */
 	function catchUp(owner: string) {
 		const now = store.privateRevision();
 		if (now === revision) return;
 		revision = now;
 		const saved = wraps && store.readPrivate(owner);
-		if (saved) wraps = merge(owner, saved);
+		if (saved) take(merge(owner, saved));
 	}
 
 	async function open(): Promise<void> {
@@ -190,7 +196,7 @@ export function createPrivateKeys({
 			// Each turn takes a save of another tab, so two tabs cannot go on.
 			if (store.privateRevision() !== revision) return load(announce);
 			const merged = merge(owner, rows);
-			wraps = merged;
+			take(merged);
 			unusable = rows
 				.filter((row) => !merged.some(sameVersion(row)))
 				.map((row) => row.workspaceId);
@@ -261,7 +267,7 @@ export function createPrivateKeys({
 			const saved = owner && store.readPrivate(owner);
 			if (!saved) return;
 			revision = store.privateRevision();
-			wraps = merge(owner, saved);
+			take(merge(owner, saved));
 			unusable = [];
 			// An answer on its way may be older than this list.
 			if (reading) void load();

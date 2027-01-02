@@ -3,7 +3,7 @@
 	"groups": {
 		"ui": {
 			"sourceDigest": "70bc3223a5b312e2ea14f833733be29f04602b12662c1e95488ba316d00a7a5b",
-			"docs": ["docs/security.md", "docs/runbooks/backup-restore.md"],
+			"docs": ["docs/security.md"],
 			"note": "Edits are stored on the device right after they are made. The browser asks before the page is closed or reloaded only while an edit is neither stored there nor on the server. Deleting the account leaves without asking. If the browser's storage never answers when the user leaves, a notice above every page counts the unsaved edits and offers to discard them and reload. With nothing unsaved, leaving finishes by itself. Signing out with the changes deleted ends the session first, so a sign-out that fails loses nothing. Private edits that still wait on the device are held back while that sign-out runs. Signing out also removes the copy Ditero keeps in memory when the browser refuses local storage, unless it holds unsent edits the user did not choose to delete. Private workspaces are still unavailable, so nobody sees a new list or control. The code to read private lists, refused edits and earlier edits while unlocked is in place: text is opened in memory, disappears on lock, and private edits can be copied but are never in the JSON file. The browser can now fetch the keys of private workspaces and save them, still wrapped, apart from the other keys, but asks for none while the server does not offer the feature. The unlock dialog speaks of encrypted content instead of files. A new wrap for a saved private key replaces it only after it opens, and one that does not open is reported with a retry."
 		},
 		"release": {
