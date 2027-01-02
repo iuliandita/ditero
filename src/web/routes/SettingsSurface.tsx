@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { NativeSettingsSection } from "../../domain/native-settings.ts";
 import type { Role } from "../../domain/role.ts";
 import { m } from "../../paraglide/messages.js";
@@ -62,6 +62,8 @@ export function SettingsSurface({
 }) {
 	const native = useNativeAccount();
 	const backRef = useRef<HTMLButtonElement>(null);
+	// Decided once, at opening: resizing the window must not move focus.
+	const [focusBackOnOpen] = useState(autoFocusBack);
 	useEffect(() => {
 		if (initialSection && initialSection !== "account") {
 			const sectionId = settingsSectionDomId(initialSection);
@@ -71,8 +73,8 @@ export function SettingsSurface({
 				?.focus({ preventScroll: true });
 			return;
 		}
-		if (autoFocusBack) backRef.current?.focus();
-	}, [autoFocusBack, initialSection]);
+		if (focusBackOnOpen) backRef.current?.focus();
+	}, [focusBackOnOpen, initialSection]);
 	// Order is the reading order: who you are, how it looks, what reaches you,
 	// how the account is protected, then the everyday tools, then your data,
 	// and the irreversible action alone at the end.
