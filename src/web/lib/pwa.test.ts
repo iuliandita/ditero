@@ -235,6 +235,7 @@ describe("the private part of the app offline", () => {
 		);
 		vi.stubGlobal("caches", {
 			keys: async () => [...stores.keys()],
+			delete: async (name: string) => stores.delete(name),
 			open: async (name: string) => {
 				const paths = stores.get(name) ?? new Set<string>();
 				stores.set(name, paths);
@@ -275,6 +276,58 @@ describe("the private part of the app offline", () => {
 		expect(await hadPrivateFiles()).toBe(true);
 		browserCaches({ "another-app": [chunk] });
 		expect(await hadPrivateFiles()).toBe(false);
+	});
+
+	async function install(files: string[], privateFiles: string[]) {
+		const handlers = new Map<string, (event: object) => void>();
+		vi.stubGlobal("skipWaiting", () => {});
+		vi.stubGlobal(
+			"addEventListener",
+			(type: string, handler: (event: object) => void) =>
+				handlers.set(type, handler),
+		);
+		vi.stubGlobal("__PWA_FILES__", files);
+		vi.stubGlobal("__PWA_PRIVATE_FILES__", privateFiles);
+		vi.stubGlobal("__PWA_VERSION__", "2");
+		vi.resetModules();
+		await import("../service-worker.ts");
+		let done: unknown;
+		handlers.get("install")?.({
+			waitUntil: (work: unknown) => {
+				done = work;
+			},
+		});
+		await done;
+	}
+	const shell = "/assets/index-abcdefgh.js";
+	const nextChunk = "/assets/private-ui-ijklmnop.js";
+
+	it("is carried over by an update, only where it was kept", async () => {
+		const { stores } = browserCaches({ "ditero-public-shell-1": [chunk] });
+		await install([shell], [nextChunk]);
+		expect([...(stores.get("ditero-public-shell-2") ?? [])]).toEqual([
+			shell,
+			nextChunk,
+		]);
+
+		const without = browserCaches({ "ditero-public-shell-1": [shell] });
+		await install([shell], [nextChunk]);
+		expect([...(without.stores.get("ditero-public-shell-2") ?? [])]).toEqual([
+			shell,
+		]);
+	});
+
+	it("stops an update that cannot bring it along, and keeps the old version", async () => {
+		const { stores, fetched } = browserCaches({
+			"ditero-public-shell-1": [chunk],
+		});
+		fetched
+			.mockResolvedValueOnce(new Response("code"))
+			.mockRejectedValueOnce(new TypeError("offline"));
+		await expect(install([shell], [nextChunk])).rejects.toThrow("offline");
+		expect([...stores].map(([name, paths]) => [name, [...paths]])).toEqual([
+			["ditero-public-shell-1", [chunk]],
+		]);
 	});
 
 	it("is asked for through the worker, where there is one", async () => {

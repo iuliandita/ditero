@@ -59,6 +59,10 @@ E2E_PRIVATE_WORKSPACES=1 \
   bun run test:e2e tests/e2e/private-workspace.spec.ts --project=chromium
 ```
 
+Its checks of the service worker's cache need a built app. They are skipped unless
+`E2E_BROWSER_MODE=compiled` is set, after `bun run tests/e2e/compiled-web.ts build`
+and with `E2E_COMPILED_WEB_DIR` set to the directory that prints, as CI does.
+
 Run the second phase even if the first fails. Each invocation creates and removes
 a fresh test stack. CI shards run on separate hosted runners. The separate output
 directories and JSON reports preserve evidence from both phases; CI uploads
