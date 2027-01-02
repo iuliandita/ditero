@@ -1044,6 +1044,29 @@ test("membership: making a member an admin confirms the password", async ({
 	await choose("member");
 	await expect(badge("Member")).toBeVisible();
 	await expect(confirmation).toHaveCount(0);
+
+	// A change queued offline reaches the server before the raise does.
+	await page.context().setOffline(true);
+	await choose("viewer");
+	await expect(badge("Viewer")).toBeVisible();
+	await choose("admin");
+	await expect(panel.getByRole("alert")).toContainText("You're offline");
+	await page.context().setOffline(false);
+	await choose("admin");
+	await expect(confirmation).toBeVisible({ timeout: 15000 });
+	const pool = new Pool({ connectionString: process.env.E2E_DATABASE_URL });
+	try {
+		const { rows } = await pool.query(
+			`select m.role from membership m join "user" u on u.id = m.user_id
+				where u.email = $1 and m.role <> 'owner'`,
+			[memberEmail],
+		);
+		expect(rows).toEqual([{ role: "viewer" }]);
+	} finally {
+		await pool.end();
+	}
+	await confirmPassword(page);
+	await expect(badge("Admin")).toBeVisible({ timeout: 15000 });
 });
 
 // --- Step 2: axe merge gate on the four sharing surfaces ---

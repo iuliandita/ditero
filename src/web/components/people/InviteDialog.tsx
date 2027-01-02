@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -76,7 +76,8 @@ export function InviteDialog({
 	const [mail, setMail] = useState<InviteMailStatus | undefined>(undefined);
 	const [sentTo, setSentTo] = useState("");
 	const [copied, setCopied] = useState(false);
-	const [confirming, setConfirming] = useState(false);
+	// The attempt that asked for the password.
+	const [confirming, setConfirming] = useState<AbortSignal | null>(null);
 	const submitButton = useRef<HTMLButtonElement>(null);
 	const attempt = useRef<AbortController | null>(null);
 	const emailId = useId();
@@ -84,7 +85,7 @@ export function InviteDialog({
 	function reset() {
 		attempt.current?.abort();
 		setBusy(false);
-		setConfirming(false);
+		setConfirming(null);
 		setEmail("");
 		setError(null);
 		setLink(null);
@@ -92,6 +93,9 @@ export function InviteDialog({
 		setSentTo("");
 		setCopied(false);
 	}
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: closing the dialog in any way or showing another workspace ends the attempt.
+	useEffect(() => reset, [open, workspaceId]);
 
 	async function submit() {
 		if (busy) return;
@@ -127,7 +131,7 @@ export function InviteDialog({
 			);
 			if (signal.aborted && !res.ok) return;
 			if (passwordRequired(refused)) {
-				setConfirming(true);
+				setConfirming(signal);
 				return;
 			}
 			if (refused) {
@@ -310,9 +314,11 @@ export function InviteDialog({
 				<ConfirmSignInFactor
 					action="create-admin-invite"
 					returnFocus={submitButton}
-					onClose={() => setConfirming(false)}
+					onClose={() => setConfirming(null)}
 					onConfirmed={() => {
-						setConfirming(false);
+						// The password can be accepted after the dialog was closed.
+						if (confirming.aborted) return;
+						setConfirming(null);
 						void submit();
 					}}
 				/>

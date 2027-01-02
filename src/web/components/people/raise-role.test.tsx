@@ -9,6 +9,8 @@ const app = vi.hoisted(() => ({
 	confirm: vi.fn(),
 	mutate: vi.fn(),
 	native: null as object | null,
+	pending: vi.fn<() => Promise<number>>(),
+	connection: "connected",
 	rows: [] as object[],
 }));
 vi.mock("react", async (original) => ({
@@ -17,7 +19,12 @@ vi.mock("react", async (original) => ({
 	useId: () => "id",
 }));
 vi.mock("@rocicorp/zero/react", () => ({
-	useZero: () => ({ userID: "me", mutate: app.mutate }),
+	useZero: () => ({
+		userID: "me",
+		mutate: app.mutate,
+		pendingMutations: app.pending,
+		connection: { state: { current: { name: app.connection } } },
+	}),
 	useQuery: (query: string) => [query === "members" ? app.rows : []],
 }));
 vi.mock("../../../zero/queries.ts", () => ({
@@ -68,9 +75,12 @@ beforeEach(() => {
 	app.confirm.mockReset();
 	app.mutate.mockReset().mockReturnValue({ client: Promise.resolve({}) });
 	app.native = null;
+	app.pending.mockReset().mockResolvedValue(0);
+	app.connection = "connected";
 	app.rows = [row("me", "owner"), row("sam", "member")];
 	request.mockReset();
 	vi.stubGlobal("fetch", request);
+	vi.stubGlobal("navigator", { onLine: true });
 	vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -80,11 +90,11 @@ const settled = async () => {
 };
 
 function panel() {
-	const state = { open: true };
+	const state = { open: true, workspaceId: "w1" };
 	const Shell = () => (
 		<MembersPanel
 			open={state.open}
-			workspaceId="w1"
+			workspaceId={state.workspaceId}
 			workspaceName="Home"
 			onOpenChange={() => {}}
 		/>
@@ -171,6 +181,82 @@ test("without a connection the change is reported as not saved", async () => {
 	await settled();
 	expect(view.alert()).toBe(m.mutation_offline_not_saved());
 	expect(view.roles()[0].disabledReason).toBeUndefined();
+});
+
+test("a raise waits until the edits queued in this browser were sent", async () => {
+	let sent = (_: number) => {};
+	app.pending.mockReturnValueOnce(
+		new Promise((resolve) => {
+			sent = resolve;
+		}),
+	);
+	request.mockResolvedValue(Response.json({}));
+	const view = panel();
+	view.choose("admin");
+	await settled();
+	expect(request).not.toHaveBeenCalled();
+	expect(text(view.shown())).toContain(m.quiet_hours_saving());
+	sent(1);
+	await settled();
+	expect(request).not.toHaveBeenCalled();
+	await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+	await settled();
+	expect(view.alert()).toBeUndefined();
+	expect(text(view.shown())).not.toContain(m.quiet_hours_saving());
+});
+
+test("closing the panel stops a raise that still waits", async () => {
+	let sent = (_: number) => {};
+	app.pending.mockReturnValueOnce(
+		new Promise((resolve) => {
+			sent = resolve;
+		}),
+	);
+	const view = panel();
+	view.choose("admin");
+	view.state.open = false;
+	view.shown();
+	sent(0);
+	await settled();
+	expect(request).not.toHaveBeenCalled();
+	expect(view.alert()).toBeUndefined();
+});
+
+test.each([
+	["offline", false, "connecting", m.mutation_offline_not_saved],
+	["a server that does not answer", true, "connected", m.pat_error_retry],
+] as const)("nothing is sent while older edits wait: %s", async (_, onLine, connection, message) => {
+	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+	try {
+		vi.stubGlobal("navigator", { onLine });
+		app.connection = connection;
+		app.pending.mockResolvedValue(1);
+		const view = panel();
+		view.choose("admin");
+		await vi.advanceTimersByTimeAsync(11_000);
+		expect(request).not.toHaveBeenCalled();
+		expect(view.alert()).toBe(message());
+		expect(view.roles()[0].disabledReason).toBeUndefined();
+	} finally {
+		vi.useRealTimers();
+	}
+});
+
+test.each([
+	["the panel closed", { open: false }],
+	["another workspace was opened", { workspaceId: "w2" }],
+])("a password accepted after %s sends nothing", async (_, change) => {
+	request.mockResolvedValue(refusal("PASSWORD_CONFIRMATION_REQUIRED"));
+	const view = panel();
+	view.choose("admin");
+	await settled();
+	const prompt = view.prompt();
+	Object.assign(view.state, change);
+	view.shown();
+	expect(view.prompt()).toBeUndefined();
+	prompt?.onConfirmed();
+	await settled();
+	expect(request).toHaveBeenCalledOnce();
 });
 
 test("another refusal is reported without asking again", async () => {

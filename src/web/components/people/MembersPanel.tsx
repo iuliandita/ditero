@@ -24,6 +24,7 @@ import {
 	passwordRequired,
 	withRecentSignIn,
 } from "../../lib/factor-confirmation.ts";
+import { waitUntilSent } from "../../lib/local-saves.ts";
 import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
 import { useNativeAccount } from "../../lib/native-account.tsx";
 import { runMutation } from "../../lib/run-mutation.ts";
@@ -74,7 +75,10 @@ export function MembersPanel({
 	const [copiedId, setCopiedId] = useState<string | null>(null);
 	const native = useNativeAccount();
 	const [savingRole, setSavingRole] = useState(false);
-	const [confirming, setConfirming] = useState<RoleChange | null>(null);
+	const [confirming, setConfirming] = useState<{
+		change: RoleChange;
+		signal: AbortSignal;
+	} | null>(null);
 	const [browserNote, setBrowserNote] = useState(false);
 	const attempt = useRef<AbortController | null>(null);
 	// The refusal can arrive while the menu still closes, so the prompt cannot
@@ -145,6 +149,16 @@ export function MembersPanel({
 		setError(null);
 		setSavingRole(true);
 		try {
+			// An older change still in the queue would undo this one.
+			if (!(await waitUntilSent(zero, signal))) {
+				if (!signal.aborted)
+					setError(
+						zero.connection.state.current.name === "connected"
+							? m.pat_error_retry()
+							: m.mutation_offline_not_saved(),
+					);
+				return;
+			}
 			const { response, error: refused } = await withRecentSignIn(
 				"raise-member-role",
 				async () => {
@@ -162,7 +176,7 @@ export function MembersPanel({
 			if (signal.aborted) return;
 			if (passwordRequired(refused)) {
 				promptedFrom.current = rowButtons.current.get(change.id) ?? null;
-				setConfirming(change);
+				setConfirming({ change, signal });
 				return;
 			}
 			if (refused) {
@@ -385,8 +399,10 @@ export function MembersPanel({
 						returnFocus={promptedFrom}
 						onClose={() => setConfirming(null)}
 						onConfirmed={() => {
+							// The password can be accepted after the panel was closed.
+							if (confirming.signal.aborted) return;
 							setConfirming(null);
-							void raiseRole(confirming);
+							void raiseRole(confirming.change);
 						}}
 					/>
 				)}

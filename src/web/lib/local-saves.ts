@@ -110,6 +110,38 @@ export function saveEditsPromptly(
 	};
 }
 
+const SENT_MS = 10_000;
+const SENT_CHECK_MS = 250;
+
+// Resolves to true once the server has answered every edit that waits in Zero's
+// queue, edits from before a reload included. For a request that an older edit
+// must not overtake. False when it is offline, aborted or out of time.
+export async function waitUntilSent(
+	zero: { pendingMutations(): Promise<number> },
+	signal: AbortSignal,
+): Promise<boolean> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let late = false;
+	// A store that never opens leaves the count without an answer.
+	const expired = new Promise<void>((resolve) => {
+		timer = setTimeout(() => {
+			late = true;
+			resolve();
+		}, SENT_MS);
+	});
+	try {
+		while (!signal.aborted) {
+			const pending = await Promise.race([zero.pendingMutations(), expired]);
+			if (pending === 0) return !signal.aborted;
+			if (late || !navigator.onLine) return false;
+			await new Promise((resolve) => setTimeout(resolve, SENT_CHECK_MS));
+		}
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 const warn = (event: BeforeUnloadEvent) => {
 	event.preventDefault();
 	event.returnValue = true;

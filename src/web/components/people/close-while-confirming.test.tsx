@@ -66,19 +66,19 @@ const settled = async () => {
 	for (let i = 0; i < 20; i++) await new Promise((done) => setImmediate(done));
 };
 
+type DialogState = { open: boolean; workspaceId: string };
 const dialogs: {
 	name: string;
-	element: ReactElement;
+	element: (state: DialogState) => ReactElement;
 	fields: string[];
 	submit: string;
 	result: string;
 }[] = [
 	{
 		name: "invite",
-		element: (
+		element: (state) => (
 			<InviteDialog
-				open
-				workspaceId="w1"
+				{...state}
 				callerRole="owner"
 				onOpenChange={() => {}}
 				onCreated={onCreated}
@@ -90,7 +90,7 @@ const dialogs: {
 	},
 	{
 		name: "child account",
-		element: <AddKid open workspaceId="w1" onOpenChange={() => {}} />,
+		element: (state) => <AddKid {...state} onOpenChange={() => {}} />,
 		fields: ["add-kid-name", "add-kid-password"],
 		submit: "add-kid-submit",
 		result: "add-kid-handle",
@@ -98,7 +98,12 @@ const dialogs: {
 ];
 
 function open({ element, fields, submit, result }: (typeof dialogs)[number]) {
-	const view = mount(element);
+	const state = { open: true, workspaceId: "w1", mounted: true };
+	const Shell = () =>
+		state.mounted
+			? element({ open: state.open, workspaceId: state.workspaceId })
+			: null;
+	const view = mount(<Shell />);
 	const node = (id: string) => {
 		const found = find(view.render(), byTestId(id));
 		if (!found) throw new Error(`${id} is missing`);
@@ -114,6 +119,14 @@ function open({ element, fields, submit, result }: (typeof dialogs)[number]) {
 	};
 	return {
 		type,
+		prompt: () =>
+			find(view.render(), ({ type }) => type === "confirm")?.props as
+				| { onConfirmed(): void }
+				| undefined,
+		change(next: Partial<typeof state>) {
+			Object.assign(state, next);
+			view.render();
+		},
 		submit: () => node(submit).onClick(),
 		reopen() {
 			const dialog = find(view.render(), ({ type }) => type === "dialog");
@@ -175,4 +188,27 @@ test.each(
 	dialog.expectUntouched();
 	// The invite exists, so the pending list still gets its link.
 	expect(onCreated).toHaveBeenCalledTimes(item.name === "invite" ? 1 : 0);
+});
+
+test.each(
+	dialogs.flatMap((item) => [
+		{ ...item, event: "was closed", change: { open: false } },
+		{ ...item, event: "moved on", change: { workspaceId: "w2" } },
+		{ ...item, event: "was removed", change: { mounted: false } },
+	]),
+)("a password accepted after the $name dialog $event sends nothing", async (item) => {
+	request.mockResolvedValue(
+		Response.json({ code: "PASSWORD_CONFIRMATION_REQUIRED" }, { status: 403 }),
+	);
+	const dialog = open(item);
+	dialog.type("first");
+	dialog.submit();
+	await settled();
+	const prompt = dialog.prompt();
+	expect(prompt).toBeDefined();
+	dialog.change(item.change);
+	expect(dialog.prompt()).toBeUndefined();
+	prompt?.onConfirmed();
+	await settled();
+	expect(request).toHaveBeenCalledOnce();
 });

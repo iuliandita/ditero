@@ -11,6 +11,7 @@ import { mutators } from "../../zero/mutators.ts";
 import {
 	leaveWithoutAsking,
 	saveEditsPromptly,
+	waitUntilSent,
 	warnBeforeUnload,
 } from "./local-saves.ts";
 import { createZeroClient, type ZeroClient } from "./zero-client.ts";
@@ -186,6 +187,34 @@ describe("edits this device cannot store", () => {
 			await vi.advanceTimersByTimeAsync(1_000);
 			expect(unsaved).toBe(0);
 			stop();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
+describe("waitUntilSent", () => {
+	const wait = (zero: { pendingMutations(): Promise<number> }) =>
+		waitUntilSent(zero, new AbortController().signal);
+
+	it("counts an edit made just before, and one from before a reload", async () => {
+		vi.stubGlobal("navigator", { onLine: false });
+		const userID = randomUUID();
+		const zero = open(userID);
+		expect(await wait(zero)).toBe(true);
+		const mutation = edit(zero);
+		expect(await wait(zero)).toBe(false);
+		await mutation.client;
+		await zero.persistNow();
+		expect(await wait(open(userID))).toBe(false);
+	});
+
+	it("gives up on a store that never opens", async () => {
+		vi.useFakeTimers();
+		try {
+			const sent = wait({ pendingMutations: () => new Promise(() => {}) });
+			await vi.advanceTimersByTimeAsync(10_000);
+			expect(await sent).toBe(false);
 		} finally {
 			vi.useRealTimers();
 		}
