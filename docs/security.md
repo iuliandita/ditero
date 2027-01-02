@@ -468,6 +468,11 @@ account. An edit above 256 KiB, or one that would take the account past 100 kept
 Data exports do not include these rows; see
 [Data export](runbooks/data-portability.md#other-export-exclusions).
 
+Private workspaces are not available yet. For a refused edit in one, the row holds the
+text as the browser sealed it, so neither the server nor a dump can read it. The browser
+opens it only while the account's encryption is unlocked, keeps it in memory, and drops it
+when it locks. It opens even if the task or list is gone. Dismissing it deletes it, as above.
+
 The Android and desktop apps do not show this list yet. They still report that an edit was
 refused, and its text can be read by signing in with a browser.
 

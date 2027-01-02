@@ -577,6 +577,11 @@ JSON file. Android and desktop open the system save dialog. The file contains
 plain text and can include private task names, notes and comments. Keep it
 private.
 
+Private workspaces are not available yet. Edits in one stay sealed in the
+browser's database. The viewer opens their text only after you unlock your
+encryption, and only to copy it. They are never part of the JSON file, and the
+viewer says so when it leaves some out.
+
 The viewer leaves the local data untouched and sends no edits. It shows
 unsupported edits without their arguments and reports when the list is
 incomplete, for example if a commit is missing or there is too much data to
