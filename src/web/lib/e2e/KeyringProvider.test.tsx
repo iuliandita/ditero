@@ -17,6 +17,7 @@ import {
 	encodeBytes,
 	encodeWrapped,
 } from "../../../domain/e2e/wire.ts";
+import { unlockedKeys } from "../unlocked-keys.ts";
 import {
 	clearDeviceKey,
 	loadWrappedPrivateKey,
@@ -71,6 +72,15 @@ vi.mock("react", async (importOriginal) => {
 		hooks.slots[index] = { deps, value };
 		return value;
 	};
+	const effect = (
+		run: () => undefined | (() => void),
+		deps?: readonly unknown[],
+	) => {
+		const index = hooks.cursor++;
+		const slot = hooks.slots[index] as EffectSlot | undefined;
+		if (slot && same(slot.deps, deps)) return;
+		hooks.pending.push({ index, run, deps });
+	};
 	return {
 		...actual,
 		useState: (initial: unknown) => {
@@ -95,15 +105,8 @@ vi.mock("react", async (importOriginal) => {
 		useMemo: memo,
 		useCallback: (fn: unknown, deps?: readonly unknown[]) =>
 			memo(() => fn, deps),
-		useEffect: (
-			run: () => undefined | (() => void),
-			deps?: readonly unknown[],
-		) => {
-			const index = hooks.cursor++;
-			const slot = hooks.slots[index] as EffectSlot | undefined;
-			if (slot && same(slot.deps, deps)) return;
-			hooks.pending.push({ index, run, deps });
-		},
+		useEffect: effect,
+		useLayoutEffect: effect,
 	};
 });
 vi.mock("./ciphertext-staging.ts", () => ({
@@ -739,6 +742,27 @@ it("browser: cold offline unlock rejects a wrong passphrase and opens only the c
 	expect(fixture.browserFetcher.mock.calls.map(([url]) => url)).toEqual([
 		"/api/e2e/identity",
 	]);
+});
+
+it("browser: the active key can be read without waiting, until the lock", async () => {
+	await browserSetup();
+	await browserMount();
+	expect(value.activeKey("ws_1")).toBeUndefined();
+	expect(unlockedKeys()).toBeUndefined();
+	await browserUnlock();
+	const key = value.activeKey("ws_1");
+	expect(key).toEqual({ keyVersion: 1, wdk: WDK });
+	expect(value.activeKey("ws_2")).toBeUndefined();
+	expect(unlockedKeys()?.userId).toBe(BROWSER_USER);
+	expect(unlockedKeys()?.activeKey("ws_1")).toEqual(key);
+
+	const keys = unlockedKeys();
+	value.lockNow();
+	// At once, before anything renders.
+	expect(keys?.activeKey("ws_1")).toBeUndefined();
+	expect(key?.wdk).toEqual(new Uint8Array(32));
+	await settle();
+	expect(unlockedKeys()).toBeUndefined();
 });
 
 it("browser: reconnect screen can restore the existing remembered key without a network request", async () => {

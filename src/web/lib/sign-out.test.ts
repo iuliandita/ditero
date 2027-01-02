@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { createSchema, string, table, Zero } from "@rocicorp/zero";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/replicache-impl.js";
+import { newPrivateId } from "../../domain/private-workspace.ts";
 import {
 	loadWrappedPrivateKey,
 	storeWrappedPrivateKey,
@@ -17,6 +18,8 @@ import {
 	eraseDatabase,
 	mayHoldUnsyncedEdits,
 } from "./earlier-edits.ts";
+import { createPrivateQueue } from "./private-edit-queue.ts";
+import { edits, gatedSeal, unlocked } from "./private-queue.test-util.ts";
 import { answerReplicaRemoval, withPeersClosed } from "./replica-peers.ts";
 import {
 	clearBrowserEncryptionAccount,
@@ -29,6 +32,7 @@ import {
 	duringReplicaRemoval,
 	liveClientIDs,
 	onlyPageWithReplica,
+	openPrivateQueues,
 	registerZeroClient,
 	replicaLockName,
 	retireZeroClients,
@@ -257,6 +261,38 @@ it("keeps unconfirmed edits by default and deletes them only on request", async 
 		dataKept: false,
 	});
 	expect(await holdsData(kept.name)).toBe(false);
+});
+
+it("signs out over a private edit that cannot be saved only when told to delete it", async () => {
+	const userID = randomUUID();
+	const gate = gatedSeal();
+	const { keys } = unlocked(userID);
+	registerZeroClient(
+		userID,
+		{ userID, mutate: vi.fn(), close: async () => {} },
+		() => {},
+		undefined,
+		undefined,
+		(mutate) =>
+			createPrivateQueue({
+				userId: userID,
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			}),
+	);
+	const [queue] = openPrivateQueues(userID);
+	gate.hold("Broken").fail();
+	queue?.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+	expect(await hasUnsyncedReplicas(userID, 0)).toBe(true);
+	const leave = vi.fn(async () => {});
+	await expect(signOutAndRemoveReplicas(leave, userID)).rejects.toThrow();
+	expect(leave).not.toHaveBeenCalled();
+	expect(queue?.getSnapshot().pending).toBe(1);
+
+	await signOutAndRemoveReplicas(leave, userID, true);
+	expect(leave).toHaveBeenCalledOnce();
+	expect(openPrivateQueues(userID)).toEqual([]);
 });
 
 it("waits for edits another client left behind while the server confirms them", async () => {

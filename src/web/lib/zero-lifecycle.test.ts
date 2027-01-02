@@ -738,6 +738,152 @@ describe("Zero retirement with private edits", () => {
 		});
 	});
 
+	describe("edits that cannot be saved", () => {
+		// A client whose local store never opens: nothing it was asked settles.
+		const stuckClient = () => {
+			const never = new Promise<never>(() => {});
+			return {
+				...client(),
+				mutate: vi.fn(() => ({ client: never, server: never })),
+				pendingMutations: vi.fn(() => never as Promise<number>),
+			};
+		};
+		const storageOf = (zero: { pendingMutations: () => Promise<number> }) => ({
+			storageFailed: () => false,
+			pendingMutations: zero.pendingMutations,
+		});
+		const late = async (ms: number) => {
+			await vi.advanceTimersByTimeAsync(ms);
+		};
+
+		it.each([
+			"private",
+			"ordinary",
+		] as const)("gives up on a store that never opens (%s), and drops the edits only when told", async (kind) => {
+			const zero = stuckClient();
+			const { queue, keys, onRetire } = register("a", zero, storageOf(zero));
+			const sent = zero.mutate;
+			if (kind === "private") {
+				queue.enqueue(edits.list(newPrivateId(), "First"), keys);
+				queue.enqueue(edits.list(newPrivateId(), "Second"), keys);
+			} else {
+				(zero.mutate as () => unknown)();
+				(zero.mutate as () => unknown)();
+			}
+			await vi.waitFor(() => expect(sent).toHaveBeenCalled());
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			let failure: unknown;
+			try {
+				const leaving = lifecycle.retireZeroClients().catch((error) => {
+					failure = error;
+				});
+				await late(10_999);
+				expect(failure).toBeUndefined();
+				await late(1);
+				await leaving;
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(failure).toMatchObject({ count: 2 });
+			expect(lifecycle.retirementErrorMessage(failure)).toContain("2");
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(onRetire).not.toHaveBeenCalled();
+			expect(lifecycle.heldEdits()).toMatchObject([{ userID: "a", stuck: 2 }]);
+			lifecycle.abandonStuckClients();
+			expect(onRetire).toHaveBeenCalledOnce();
+			expect(lifecycle.heldEdits()).toEqual([]);
+			await lifecycle.retireZeroClients();
+		});
+
+		it("keeps waiting for a slow commit while the store answers", async () => {
+			const local = deferred<{ type: string }>();
+			const zero = client();
+			zero.mutate.mockReturnValueOnce({
+				client: local.promise,
+				server: new Promise<unknown>(() => {}),
+			});
+			register("a", zero, {
+				storageFailed: () => false,
+				pendingMutations: async () => 1,
+			});
+			zero.mutate();
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			const leaving = lifecycle.retireZeroClients();
+			try {
+				await late(60_000);
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(lifecycle.heldEdits()).toEqual([]);
+			local.resolve({ type: "success" });
+			await leaving;
+			expect(zero.close).toHaveBeenCalledOnce();
+		});
+
+		it("shows a failed edit at once, also after its page is gone", async () => {
+			const zero = client();
+			const { owner, queue, gate, keys } = register("a", zero);
+			const changed = vi.fn();
+			const unsubscribe = lifecycle.subscribeToHeldEdits(changed);
+			gate.hold("Broken").fail();
+			queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+			await vi.waitFor(() =>
+				expect(lifecycle.heldEdits()).toMatchObject([
+					{ userID: "a", pending: 1, stuck: 0, failed: { reason: "seal" } },
+				]),
+			);
+			expect(changed).toHaveBeenCalledOnce();
+			await expect(owner.retire()).rejects.toMatchObject({ count: 1 });
+			expect(lifecycle.heldEdits()).toHaveLength(1);
+			lifecycle.heldEdits()[0]?.queue?.discard("first");
+			expect(lifecycle.heldEdits()).toEqual([]);
+			unsubscribe();
+			await lifecycle.retireZeroClients();
+		});
+
+		it("shows an edit that is still sealing once leaving gave up on it", async () => {
+			const zero = client();
+			const { queue, gate, keys } = register("a", zero);
+			const held = gate.hold("Slow");
+			queue.enqueue(edits.list(newPrivateId(), "Slow"), keys);
+			expect(lifecycle.heldEdits()).toEqual([]);
+			vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+			try {
+				const leaving = lifecycle.retireZeroClients().catch(() => {});
+				await late(10_000);
+				await leaving;
+			} finally {
+				vi.useRealTimers();
+			}
+			expect(lifecycle.heldEdits()).toMatchObject([
+				{ pending: 1, failed: null, stuck: 0 },
+			]);
+			held.release();
+			await vi.waitFor(() => expect(lifecycle.heldEdits()).toEqual([]));
+			await lifecycle.retireZeroClients();
+		});
+
+		it("saves the accepted edits for an exit that keeps the client open", async () => {
+			const zero = client();
+			const { queue, gate, keys } = register("a", zero);
+			const mutate = vi.spyOn(zero, "mutate");
+			queue.enqueue(edits.list(newPrivateId()), keys);
+			await lifecycle.saveAcceptedEdits();
+			expect(mutate).toHaveBeenCalledOnce();
+			expect(zero.close).not.toHaveBeenCalled();
+			expect(queue.getSnapshot()).toMatchObject({ pending: 0, frozen: false });
+			gate.hold("Broken").fail();
+			queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+			await expect(lifecycle.saveAcceptedEdits()).rejects.toMatchObject({
+				cause: { count: 1 },
+			});
+			expect(queue.getSnapshot()).toMatchObject({ pending: 1, frozen: false });
+			queue.discard("all");
+			await lifecycle.retireZeroClients();
+		});
+	});
+
 	it("lets a subscriber ask for retirement from both notifications", async () => {
 		const zero = client();
 		const { owner, queue, gate, keys } = register("a", zero);

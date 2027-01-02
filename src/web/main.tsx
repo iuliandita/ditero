@@ -15,6 +15,7 @@ import { activatePwaUpdate, registerPwa } from "./lib/pwa.ts";
 import { confirmDraftDeparture } from "./lib/task-draft-navigation.ts";
 import { applyTheme, readLocalTheme } from "./lib/theme.ts";
 import {
+	openPrivateQueues,
 	retirementErrorMessage,
 	retireZeroClients,
 } from "./lib/zero-lifecycle.ts";
@@ -27,12 +28,17 @@ installCryptoVectorHarness();
 
 // Compile-time gated: production bundles expose no retirement control.
 if (import.meta.env.MODE === "test") {
-	window.__diteroZeroLifecycle = { retireZeroClients, retirementErrorMessage };
+	window.__diteroZeroLifecycle = {
+		openPrivateQueues,
+		retireZeroClients,
+		retirementErrorMessage,
+	};
 }
 
 declare global {
 	interface Window {
 		__diteroZeroLifecycle?: {
+			openPrivateQueues: typeof openPrivateQueues;
 			retireZeroClients: typeof retireZeroClients;
 			retirementErrorMessage: typeof retirementErrorMessage;
 		};

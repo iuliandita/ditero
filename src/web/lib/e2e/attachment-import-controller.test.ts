@@ -126,6 +126,7 @@ function controller(
 		signOut: vi.fn(),
 		adoptPrivateKey: vi.fn(),
 		refreshWorkspaceKeys: vi.fn(),
+		activeKey: () => undefined,
 		workspaceKey,
 		cacheWorkspaceKey: vi.fn(),
 		privateKey: vi.fn(),

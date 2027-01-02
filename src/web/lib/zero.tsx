@@ -149,6 +149,7 @@ export function AppZeroProvider({
 		let stopConnectionWatch: (() => void) | undefined;
 		let stopQueueWatch: (() => void) | undefined;
 		let stopExportWatch: (() => void) | undefined;
+		let stopPrivateWatch: (() => void) | undefined;
 		let stopRefusedWatch: (() => void) | undefined;
 		let exportBoundary: ReturnType<typeof createExportBoundary> | undefined;
 		let cancelled = false;
@@ -200,6 +201,7 @@ export function AppZeroProvider({
 							stopConnectionWatch?.();
 							stopQueueWatch?.();
 							stopExportWatch?.();
+							stopPrivateWatch?.();
 							stopRefusedWatch?.();
 							exportBoundary?.dispose();
 						},
@@ -218,10 +220,21 @@ export function AppZeroProvider({
 						},
 					);
 					trackMutations(instance, tracker);
+					// Zero and the sync status do not know about these yet.
+					const unwatchPrivate = privateQueue.subscribe(() => {
+						const { pending, unsent } = privateQueue.getSnapshot();
+						tracker.setUnsent(unsent);
+						warnBeforeUnload(privateQueue, pending > 0);
+					});
+					stopPrivateWatch = () => {
+						unwatchPrivate();
+						warnBeforeUnload(privateQueue, false);
+					};
 					const boundary = createExportBoundary({
 						userID,
 						storageScope,
 						clientID: instance.clientID,
+						queued: privateQueue,
 						isConnected: () =>
 							!cancelled &&
 							navigator.onLine &&

@@ -17,6 +17,8 @@ import {
 	duringReplicaRemoval,
 	hasUnsyncedEdits,
 	liveClientIDs,
+	openPrivateQueues,
+	retireZeroClients,
 	runAfterZeroRetirement,
 } from "./zero-lifecycle.ts";
 
@@ -119,6 +121,11 @@ export async function signOutAndRemoveReplicas(
 	userID: string,
 	discardEdits = false,
 ): Promise<{ dataKept: boolean }> {
+	if (discardEdits)
+		await retireZeroClients().catch(() => {
+			// The user chose to delete what cannot be saved.
+			for (const queue of openPrivateQueues(userID)) queue.discard("all");
+		});
 	await runAfterZeroRetirement(signOut);
 	return removeLocalReplicas(userID, discardEdits);
 }

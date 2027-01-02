@@ -7,6 +7,10 @@ import { authErrorMessage } from "../../lib/auth-messages.ts";
 import { withRecentSignIn } from "../../lib/factor-confirmation.ts";
 import { fetchPublicConfig } from "../../lib/public-config.ts";
 import { signInProviderOptions } from "../../lib/sign-in-providers.ts";
+import {
+	retirementErrorMessage,
+	saveAcceptedEdits,
+} from "../../lib/zero-lifecycle.ts";
 import { ProviderMark } from "../auth/ProviderMark.tsx";
 import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
 
@@ -61,6 +65,13 @@ export function LinkedProvidersPanel() {
 		if (busy) return;
 		setBusy(true);
 		setError(null);
+		try {
+			await saveAcceptedEdits();
+		} catch (failure) {
+			setError(retirementErrorMessage(failure));
+			setBusy(false);
+			return;
+		}
 		try {
 			const here = new URL(window.location.href);
 			here.searchParams.delete("error");
