@@ -625,7 +625,7 @@ index 4d62563..09b26b0 100644
  }
  //#endregion
 diff --git a/out/replicache/src/replicache-impl.d.ts b/out/replicache/src/replicache-impl.d.ts
-index bfbe5e5..20baa9b 100644
+index bfbe5e5..0114643 100644
 --- a/out/replicache/src/replicache-impl.d.ts
 +++ b/out/replicache/src/replicache-impl.d.ts
 @@ -262,7 +262,7 @@ export declare class ReplicacheImpl<MD extends MutatorDefs = {}> {
@@ -637,8 +637,16 @@ index bfbe5e5..20baa9b 100644
      maybeEndPull(syncHead: Hash, requestID: string): Promise<void>;
      /**
       * Push pushes pending changes to the {@link pushURL}.
+@@ -313,6 +313,7 @@ export declare class ReplicacheImpl<MD extends MutatorDefs = {}> {
+     poke(poke: PokeInternal): Promise<void>;
+     beginPull(): Promise<BeginPullResult>;
+     persist(): Promise<void>;
++    persistNow(): Promise<boolean>;
+     refresh(): Promise<void>;
+     /**
+      * Stops every write to the local store, for an instance whose database is
 diff --git a/out/replicache/src/replicache-impl.js b/out/replicache/src/replicache-impl.js
-index 0732d55..98da6cd 100644
+index 0732d55..60d5254 100644
 --- a/out/replicache/src/replicache-impl.js
 +++ b/out/replicache/src/replicache-impl.js
 @@ -5,25 +5,27 @@ import { getDefaultPuller, isDefaultPuller } from "./get-default-puller.js";
@@ -673,7 +681,14 @@ index 0732d55..98da6cd 100644
  import { throwIfClosed } from "./transaction-closed-error.js";
  import { getDocumentVisibilityWatcher } from "../../shared/src/document-visible.js";
  import { PullDelegate, PushDelegate } from "./connection-loop-delegates.js";
-@@ -99,8 +101,10 @@ var ReplicacheImpl = class {
+@@ -94,13 +96,17 @@ var ReplicacheImpl = class {
+ 	#kvStoreProvider;
+ 	#perKVStore;
+ 	lastMutationID = 0;
++	/** The last mutation known to be in the local store. */
++	#persistedMutationID = 0;
+ 	/**
+ 	* This is the name Replicache uses for the IndexedDB database where data is
  	* stored.
  	*/
  	get idbName() {
@@ -685,7 +700,7 @@ index 0732d55..98da6cd 100644
  	/**
  	* The KV store backing this instance. It is a memory store once a storage
  	* failure while opening moved the instance onto memory (see
-@@ -120,7 +124,7 @@ var ReplicacheImpl = class {
+@@ -120,7 +126,7 @@ var ReplicacheImpl = class {
  	schemaVersion;
  	get #idbDatabase() {
  		return {
@@ -694,7 +709,7 @@ index 0732d55..98da6cd 100644
  			replicacheName: this.name,
  			replicacheFormatVersion: 7,
  			schemaVersion: this.schemaVersion
-@@ -172,6 +176,11 @@ var ReplicacheImpl = class {
+@@ -172,6 +178,11 @@ var ReplicacheImpl = class {
  	#idbDatabases;
  	#lc;
  	#zero;
@@ -706,7 +721,7 @@ index 0732d55..98da6cd 100644
  	#closeAbortController = new AbortController();
  	/**
  	* Aborted on close, on a storage failure after the open, and by
-@@ -227,9 +236,9 @@ var ReplicacheImpl = class {
+@@ -227,9 +238,9 @@ var ReplicacheImpl = class {
  	* longer be used. This happens when:
  	* - the persistent client has been garbage collected. This can happen if the
  	*   client has no pending mutations and has not been used for a while.
@@ -719,7 +734,7 @@ index 0732d55..98da6cd 100644
  	*
  	* The default behavior is to reload the page (using `location.reload()`). Set
  	* this to `null` or provide your own function to prevent the page from
-@@ -259,11 +268,10 @@ var ReplicacheImpl = class {
+@@ -259,11 +270,10 @@ var ReplicacheImpl = class {
  	* caller, and is reported here as well, whichever caller it was (a query,
  	* a mutation, a poke, a background process). An invalid ref count reported while
  	* the store is failing with `cannot-open` or `io-error` is NOT treated as
@@ -734,7 +749,7 @@ index 0732d55..98da6cd 100644
  	*
  	* After the open, the failure is detected when a transaction on the store
  	* fails to begin or to commit, whichever caller ran it (`persist()`, the
-@@ -378,12 +386,19 @@ var ReplicacheImpl = class {
+@@ -378,12 +388,19 @@ var ReplicacheImpl = class {
  		this.#onPersist = initOnPersistChannel(this.name, this.#closeAbortController.signal, (persistInfo) => {
  			this.#handlePersist(persistInfo);
  		});
@@ -760,7 +775,7 @@ index 0732d55..98da6cd 100644
  			}
  			if (!this.#closed && this.#kvStoreProvider.fallBack(e)) return open().catch((e) => {
  				this.#openFailed.resolve();
-@@ -394,12 +409,16 @@ var ReplicacheImpl = class {
+@@ -394,12 +411,16 @@ var ReplicacheImpl = class {
  			this.#lc.error?.("Error during open", e);
  		});
  	}
@@ -780,7 +795,7 @@ index 0732d55..98da6cd 100644
  		const [client, headHash, , isNewClientGroup] = await initClientV6(clientID, this.#lc, this.perdag, Object.keys(this.#mutatorRegistry), indexes, 7, enableClientGroupForking);
  		resolveClientGroupID(client.clientGroupID);
  		await withWrite(this.memdag, (write) => write.setHead(DEFAULT_HEAD_NAME, headHash));
-@@ -489,24 +508,82 @@ var ReplicacheImpl = class {
+@@ -489,24 +510,82 @@ var ReplicacheImpl = class {
  	*
  	* When closed all subscriptions end and no more read or writes are allowed.
  	*/
@@ -881,7 +896,7 @@ index 0732d55..98da6cd 100644
  	}
  	async maybeEndPull(syncHead, requestID) {
  		for (;;) {
-@@ -741,25 +818,31 @@ var ReplicacheImpl = class {
+@@ -741,25 +820,34 @@ var ReplicacheImpl = class {
  		};
  	}
  	persist() {
@@ -895,7 +910,10 @@ index 0732d55..98da6cd 100644
 +			if (!duringClose && (this.#closed || this.#storageFailure || this.#persistAbortController.signal.aborted)) return;
  			try {
 -				await persistDD31(this.#lc, clientID, this.memdag, this.perdag, this.#mutatorRegistry, () => this.#closed, 7, this.#zero?.getTxData);
++				const { lastMutationID } = this;
 +				await persistDD31(this.#lc, clientID, this.memdag, this.perdag, this.#mutatorRegistry, () => this.#closed && !duringClose, 7, this.#zero?.getTxData);
++				// Memory stands in for a store that could not be opened.
++				if (!this.#closed && !this.#kvStoreProvider.failure && !this.#corruptDatabaseRecovery) this.#persistedMutationID = lastMutationID;
  			} catch (e) {
 +				if (duringClose) throw e;
  				if (e instanceof ClientStateNotFoundError) this.#clientStateNotFoundOnClient(clientID);
@@ -916,7 +934,23 @@ index 0732d55..98da6cd 100644
  			const clientGroupID = await this.#clientGroupIDPromise;
  			assert(clientGroupID, "Expected clientGroupID to be defined");
  			this.#onPersist({
-@@ -840,16 +923,16 @@ var ReplicacheImpl = class {
+@@ -770,6 +858,15 @@ var ReplicacheImpl = class {
+ 		this.#persistInFlight = run.catch(noop);
+ 		return run;
+ 	}
++	/**
++	* Persists now instead of when the browser is idle. Resolves to whether every
++	* mutation committed before this call is in the local store.
++	*/
++	async persistNow() {
++		const { lastMutationID } = this;
++		await this.#persistScheduler.run();
++		return this.#persistedMutationID >= lastMutationID;
++	}
+ 	refresh() {
+ 		const run = this.#refresh();
+ 		this.#refreshInFlight = run.catch(noop);
+@@ -840,16 +937,16 @@ var ReplicacheImpl = class {
  	*/
  	#onMemFallBack(failure) {
  		this.#lc.warn?.(`Local store storage failed (${failure.kind}) opening ${this.idbName}; running this instance in memory`, failure);
@@ -936,7 +970,7 @@ index 0732d55..98da6cd 100644
  		} catch (e) {
  			this.#lc.error?.("onStorageFailure threw", e);
  		}
-@@ -872,14 +955,18 @@ var ReplicacheImpl = class {
+@@ -872,14 +969,18 @@ var ReplicacheImpl = class {
  	* Disabling the client group is not enough: the corrupt ref count stays in
  	* the underlying kv store and any later write that touches that chunk (for
  	* example rewriting the `clients` chunk when a new client starts) would hit
@@ -961,7 +995,7 @@ index 0732d55..98da6cd 100644
  	*/
  	#handleInvalidRefCount(e) {
  		if (this.#storageFailure !== void 0 && this.#storageFailure.kind !== "full") {
-@@ -887,33 +974,67 @@ var ReplicacheImpl = class {
+@@ -887,33 +988,67 @@ var ReplicacheImpl = class {
  			return promiseVoid;
  		}
  		if (this.#corruptDatabaseRecovery === void 0) {
@@ -1039,7 +1073,7 @@ index 0732d55..98da6cd 100644
  	}
  	async #clientStateNotFoundOnServer() {
  		const clientGroupID = await this.#clientGroupIDPromise;
-@@ -959,6 +1080,8 @@ var ReplicacheImpl = class {
+@@ -959,6 +1094,8 @@ var ReplicacheImpl = class {
  		const clientGroupID = await this.#clientGroupIDPromise;
  		assert(clientGroupID, "Expected clientGroupID to be defined");
  		this.isClientGroupDisabled = true;
@@ -1048,7 +1082,7 @@ index 0732d55..98da6cd 100644
  		await withWrite(this.perdag, (dagWrite) => disableClientGroup(clientGroupID, dagWrite));
  	}
  	#fireOnUpdateNeeded(reason) {
-@@ -1076,8 +1199,12 @@ var ReplicacheImpl = class {
+@@ -1076,8 +1213,12 @@ var ReplicacheImpl = class {
  	#register(name, mutatorImpl) {
  		this.#mutatorRegistry[name] = mutatorImpl;
  		return (args) => {
@@ -1061,7 +1095,7 @@ index 0732d55..98da6cd 100644
  			if (trackingData) return {
  				client: result,
  				server: trackingData.serverPromise
-@@ -1111,6 +1238,8 @@ var ReplicacheImpl = class {
+@@ -1111,6 +1252,8 @@ var ReplicacheImpl = class {
  					throwIfClosed(dbWrite);
  					const lastMutationID = await dbWrite.getMutationID();
  					[newHead, diffs] = await dbWrite.commitWithDiffs(DEFAULT_HEAD_NAME, this.#subscriptions);
@@ -1070,7 +1104,7 @@ index 0732d55..98da6cd 100644
  					this.lastMutationID = lastMutationID;
  				} catch (e) {
  					if (trackingData) this.#zero?.rejectMutation(trackingData.ephemeralID, e);
-@@ -1145,9 +1274,14 @@ var ReplicacheImpl = class {
+@@ -1145,9 +1288,14 @@ var ReplicacheImpl = class {
  	*
  	* @experimental This method is experimental and may change in the future.
  	*/
@@ -1245,10 +1279,10 @@ index 4ec1485..eea854a 100644
  }
  function reportReloadReason(lc) {
 diff --git a/out/zero-client/src/client/zero.d.ts b/out/zero-client/src/client/zero.d.ts
-index 4a4cb9d..d94c7ef 100644
+index 4a4cb9d..fae4c8a 100644
 --- a/out/zero-client/src/client/zero.d.ts
 +++ b/out/zero-client/src/client/zero.d.ts
-@@ -303,6 +303,10 @@ export declare class Zero<const S extends BaseDefaultSchema = DefaultSchema, MD
+@@ -303,6 +303,15 @@ export declare class Zero<const S extends BaseDefaultSchema = DefaultSchema, MD
       * longer query or mutate data with it, and its query views stop updating.
       */
      close(): Promise<void>;
@@ -1256,11 +1290,16 @@ index 4a4cb9d..d94c7ef 100644
 +    pendingMutations(): Promise<number>;
 +    /** Whether a mutation called with this very args object was committed locally. */
 +    hasStoredMutation(args: object): boolean;
++    /**
++     * Writes committed mutations to the local store now instead of when the
++     * browser is idle. Resolves to whether all of them are in it.
++     */
++    persistNow(): Promise<boolean>;
      /**
       * A rough heuristic for whether the client is currently online and
       * authenticated.
 diff --git a/out/zero-client/src/client/zero.js b/out/zero-client/src/client/zero.js
-index a1fec24..e7506b3 100644
+index a1fec24..53bad38 100644
 --- a/out/zero-client/src/client/zero.js
 +++ b/out/zero-client/src/client/zero.js
 @@ -4,7 +4,7 @@ import { AbortError } from "../../../shared/src/abort-error.js";
@@ -1356,7 +1395,7 @@ index a1fec24..e7506b3 100644
  		reportReloadReason(this.#lc);
  		this.#metrics = new MetricManager({
  			reportIntervalMs: REPORT_INTERVAL_MS,
-@@ -635,36 +673,65 @@ var Zero = class Zero {
+@@ -635,36 +673,72 @@ var Zero = class Zero {
  	get closed() {
  		return this.#connectionManager.is(Closed);
  	}
@@ -1367,6 +1406,13 @@ index a1fec24..e7506b3 100644
 +	/** Whether a mutation called with this very args object was committed locally. */
 +	hasStoredMutation(args) {
 +		return this.#rep.hasStoredMutation(args);
++	}
++	/**
++	* Writes committed mutations to the local store now instead of when the
++	* browser is idle. Resolves to whether all of them are in it.
++	*/
++	persistNow() {
++		return this.#rep.persistNow();
 +	}
  	/**
  	* Closes this Zero instance.
@@ -1440,7 +1486,7 @@ index a1fec24..e7506b3 100644
  		}
  	}
  	#onMessage = (e) => {
-@@ -785,8 +852,7 @@ var Zero = class Zero {
+@@ -785,8 +859,7 @@ var Zero = class Zero {
  					message: "A WebSocket message exceeded the server message size limit. This is usually caused by a mutation's args containing a large value such as a base64-encoded image. Consider uploading large files to object storage and storing only the URL in Zero." + recentMessagesInfo
  				});
  				this.#disconnect(lc, messageTooLargeError);
@@ -1450,7 +1496,7 @@ index a1fec24..e7506b3 100644
  			} else {
  				const closeError = new ClientError(wasClean ? {
  					kind: CleanClose,
-@@ -822,18 +888,18 @@ var Zero = class Zero {
+@@ -822,18 +895,18 @@ var Zero = class Zero {
  			message
  		});
  		else if (kind === "SchemaVersionNotSupported") {
@@ -1477,7 +1523,7 @@ index a1fec24..e7506b3 100644
  		}
  	}
  	async #handleConnectedMessage(lc, connectedMessage) {
-@@ -1221,7 +1287,11 @@ var Zero = class Zero {
+@@ -1221,7 +1294,11 @@ var Zero = class Zero {
  							throwIfConnectionError(visibilityResult.result);
  							break;
  						}

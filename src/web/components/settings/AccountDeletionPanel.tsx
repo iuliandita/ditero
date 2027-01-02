@@ -9,6 +9,7 @@ import {
 	withRecentSignIn,
 } from "../../lib/factor-confirmation.ts";
 import { formatList } from "../../lib/intl-format.ts";
+import { leaveWithoutAsking } from "../../lib/local-saves.ts";
 import {
 	carryDataKeptNotice,
 	removeLocalReplicas,
@@ -137,6 +138,7 @@ export function AccountDeletionPanel() {
 			);
 			const { dataKept } = await removeLocalReplicas(userId, true);
 			if (dataKept) carryDataKeptNotice();
+			leaveWithoutAsking();
 			window.location.assign("/");
 		} catch (failure) {
 			console.error(failure);

@@ -494,10 +494,12 @@ test("desktop: a real expired session returns to login and preserves queued edit
 	}, title);
 	try {
 		await addTask(page, title);
+		// Stored without waiting for the browser to be idle.
 		await expect
-			.poll(() => page.evaluate(() => window.__zeroCloseControls.idleRequests))
+			.poll(() =>
+				page.evaluate(() => window.__zeroCloseControls.completedTransactions),
+			)
 			.toBeGreaterThan(0);
-		expect(await page.evaluate(() => window.__zeroCloseControls.puts)).toBe(0);
 		await expireSession(email);
 		const expiredToken = await page.request.get("/api/auth/token");
 		expect(expiredToken.status()).toBe(401);
@@ -505,11 +507,6 @@ test("desktop: a real expired session returns to login and preserves queued edit
 		await context.setOffline(false);
 		await expect(page.getByTestId("signin")).toBeVisible({ timeout: 30000 });
 		expect(await serverHasTask(title)).toBe(false);
-		await expect
-			.poll(() =>
-				page.evaluate(() => window.__zeroCloseControls.completedTransactions),
-			)
-			.toBeGreaterThan(0);
 		refuseConnection = false;
 		await page.getByTestId("email").fill(email);
 		await page.getByTestId("password").fill("pw-123456");

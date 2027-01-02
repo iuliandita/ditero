@@ -347,6 +347,8 @@ Zero, or private user responses. Opening or reloading the browser app offline
 shows a connection-required page instead of opening cached workspaces. It retries
 automatically when the connection returns, with a Retry button for manual attempts.
 Already-open tabs keep working offline and sync queued edits after reconnecting.
+Edits are stored on the device as you make them. The browser asks before you close
+or reload the page only while an edit is neither stored there nor on the server.
 Private synced records remain in Zero's separate local storage; startup still
 requires live session verification. Updates
 show a notice and reload only on user choice, after durable local sync retirement.

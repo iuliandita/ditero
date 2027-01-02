@@ -24,6 +24,7 @@ import {
 	withoutCopies,
 } from "./earlier-edits.ts";
 import { createExportBoundary } from "./export-boundary.ts";
+import { saveEditsPromptly, warnBeforeUnload } from "./local-saves.ts";
 import { createPrivateQueue, type PrivateQueue } from "./private-edit-queue.ts";
 import { createRefusedEdits, type RefusedEdits } from "./refused-edits.ts";
 import { answerReplicaRemoval } from "./replica-peers.ts";
@@ -185,11 +186,16 @@ export function AppZeroProvider({
 						},
 						onLocalDamage: tracker.setStorageFailed,
 					});
+					// First, so the other wrappers' refusals are never counted as edits.
+					const saves = saveEditsPromptly(instance, (unsaved) =>
+						warnBeforeUnload(instance, unsaved > 0),
+					);
 					let privateQueue!: PrivateQueue;
 					owner = registerZeroClient(
 						userID,
 						instance,
 						() => {
+							saves.stop();
 							stopAuthRefresh?.();
 							stopConnectionWatch?.();
 							stopQueueWatch?.();
