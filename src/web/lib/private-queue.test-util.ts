@@ -5,6 +5,7 @@ import {
 	type ZeroOptions,
 } from "@rocicorp/zero";
 import { sealText } from "../../domain/e2e/text.ts";
+import type { Occurrence } from "../../domain/occurrence.ts";
 import { newPrivateId } from "../../domain/private-workspace.ts";
 import { randomId } from "../../domain/random-id.ts";
 import { mutators } from "../../zero/mutators.ts";
@@ -142,8 +143,8 @@ export const edits = {
 		name: "privateTask.move" as const,
 		args: { ...row(id), listId, sortKey: "a1" },
 	}),
-	complete: (id: string) => ({
+	complete: (id: string, occurrence: Occurrence = null) => ({
 		name: "privateTask.complete" as const,
-		args: row(id),
+		args: { ...row(id), occurrence },
 	}),
 };

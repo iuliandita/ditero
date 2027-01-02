@@ -114,7 +114,7 @@ const hasText = (edit: PrivateEdit) =>
 	entriesOf(edit.text).some(([, value]) => typeof value === "string");
 
 const copyOf = ({ name, args, text }: PrivateEdit) =>
-	({ name, args: { ...args }, text: { ...text } }) as PrivateEdit;
+	({ name, args: structuredClone(args), text: { ...text } }) as PrivateEdit;
 
 const rowIdOf = ({ args }: PrivateEdit) =>
 	"habitId" in args ? args.habitId : args.id;

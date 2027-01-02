@@ -1,6 +1,10 @@
 import { defineMutator, type Transaction } from "@rocicorp/zero";
 import type { z } from "zod";
 import {
+	isCurrentOccurrence,
+	plausibleActionTime,
+} from "../domain/occurrence.ts";
+import {
 	type PrivateMutationName,
 	parsePrivateEdit,
 	privateMutationInputs,
@@ -24,8 +28,6 @@ import {
 	suppliedFields,
 	taskSchedulePatch,
 } from "./task-write-fields.ts";
-
-const EARLIEST_ACTION_AT = Date.UTC(2026, 0, 1);
 
 type Tx = Transaction<Schema>;
 type PrivateInput<Name extends PrivateMutationName> = z.infer<
@@ -51,8 +53,7 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 			// substitutes receipt time for a bad device clock.
 			const actedAt = "actedAt" in input ? input.actedAt : now;
 			const actionAt =
-				tx.location === "server" &&
-				(actedAt < EARLIEST_ACTION_AT || actedAt > now + 5 * 60_000)
+				tx.location === "server" && !plausibleActionTime(actedAt, now)
 					? now
 					: actedAt;
 			await execute(tx, ctx.id, input, { now, actionAt });
@@ -265,7 +266,7 @@ export const privateTask = {
 	),
 	complete: definePrivateMutator(
 		"privateTask.complete",
-		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+		async (tx, actorId, { id, workspaceId, occurrence }, { now, actionAt }) => {
 			const { list, task } = await assertPrivateGraph(
 				tx,
 				actorId,
@@ -277,6 +278,9 @@ export const privateTask = {
 				},
 			);
 			if (!task) throw new PrivateWriteError("task");
+			// Like completing a finished task: someone was faster, or the schedule
+			// changed since the user acted.
+			if (!isCurrentOccurrence(task, occurrence, now)) return;
 			await applyTaskCompletion(
 				tx,
 				actorId,
@@ -290,7 +294,7 @@ export const privateTask = {
 	),
 	skipOccurrence: definePrivateMutator(
 		"privateTask.skipOccurrence",
-		async (tx, actorId, { id, workspaceId }, { now, actionAt }) => {
+		async (tx, actorId, { id, workspaceId, occurrence }, { now, actionAt }) => {
 			const { list, task } = await assertPrivateGraph(
 				tx,
 				actorId,
@@ -302,6 +306,7 @@ export const privateTask = {
 				},
 			);
 			if (!task) throw new PrivateWriteError("task");
+			if (!isCurrentOccurrence(task, occurrence, now)) return;
 			await applyOccurrenceSkip(
 				tx,
 				actorId,

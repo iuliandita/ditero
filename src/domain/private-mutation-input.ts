@@ -86,17 +86,21 @@ const habitOccurrence = {
 				!value.startsWith("0000") && z.iso.date().safeParse(value).success,
 		),
 };
+const storedTime = z
+	.number()
+	.int()
+	.min(-210_866_803_200_000)
+	.max(8_640_000_000_000_000);
+const occurrence = z.strictObject({
+	consumed: z.number().int().min(0).max(2_147_483_647),
+	start: storedTime.nullable(),
+});
 const taskFields = {
 	notes: sealed("task.notes").nullish(),
 	quantity: sealed("task.quantity").nullish(),
 	unit: sealed("task.unit").nullish(),
 	category: sealed("task.category").nullish(),
-	dueAt: z
-		.number()
-		.int()
-		.min(-210_866_803_200_000)
-		.max(8_640_000_000_000_000)
-		.nullish(),
+	dueAt: storedTime.nullish(),
 	dueAllDay: z.boolean().optional(),
 	priority: z.number().int().min(0).max(3).optional(),
 };
@@ -171,8 +175,14 @@ export const privateMutationInputs = {
 		sortKey,
 	}),
 	"privateTask.delete": z.strictObject(reference),
-	"privateTask.complete": z.strictObject(timedReference),
-	"privateTask.skipOccurrence": z.strictObject(timedReference),
+	"privateTask.complete": z.strictObject({
+		...timedReference,
+		occurrence: occurrence.nullable(),
+	}),
+	"privateTask.skipOccurrence": z.strictObject({
+		...timedReference,
+		occurrence,
+	}),
 	"privateHabit.log": z.strictObject({
 		...habitOccurrence,
 		status: z.enum(["done", "skipped"]),

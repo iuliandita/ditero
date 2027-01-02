@@ -7,6 +7,7 @@ import {
 	type SealedTextField,
 	sealText,
 } from "../../domain/e2e/text.ts";
+import { occurrenceOf } from "../../domain/occurrence.ts";
 import {
 	type PrivateMutationName,
 	parsePrivateEdit,
@@ -241,6 +242,7 @@ const [listId, habitsId, taskId, habitId, newId] = Array.from(
 	newPrivateId,
 ) as [string, string, string, string, string];
 const day = { workspaceId, habitId, date: "2027-01-02" };
+const first = { consumed: 0, start: Date.UTC(2027, 0, 2) };
 const everyEdit: { [Name in PrivateMutationName]: PrivateEdit<Name> } = {
 	"privateList.create": edits.list(newId),
 	"privateList.update": {
@@ -259,10 +261,10 @@ const everyEdit: { [Name in PrivateMutationName]: PrivateEdit<Name> } = {
 		name: "privateTask.delete",
 		args: { workspaceId, id: taskId },
 	},
-	"privateTask.complete": edits.complete(taskId),
+	"privateTask.complete": edits.complete(taskId, first),
 	"privateTask.skipOccurrence": {
 		name: "privateTask.skipOccurrence",
-		args: { workspaceId, id: taskId },
+		args: { workspaceId, id: taskId, occurrence: first },
 	},
 	"privateHabit.log": {
 		name: "privateHabit.log",
@@ -285,7 +287,7 @@ it.each(
 			args: {
 				workspaceId,
 				id: taskId,
-				dueAt: Date.UTC(2027, 0, 2),
+				dueAt: first.start,
 				rrule: "FREQ=DAILY;INTERVAL=1",
 			},
 		},
@@ -300,6 +302,60 @@ it.each(
 	expect(sent[5]?.name).toBe(name);
 	expect(sent[5]?.args).toMatchObject(edit.args);
 	expect(parsePrivateEdit(name, sent[5]?.args)).toEqual(sent[5]?.args);
+});
+
+it.each([
+	"complete",
+	"skipOccurrence",
+] as const)("takes a double tap as one %s while an earlier edit is still sealing", async (action) => {
+	const { zero, gate, queue, keys } = await setup();
+	const read = async () => {
+		const row = await zero.run(zql.task.where("id", taskId).one());
+		if (!row) throw new Error("no task");
+		return row;
+	};
+	const tap = async () =>
+		queue.enqueue(
+			{
+				name: `privateTask.${action}`,
+				args: {
+					workspaceId,
+					id: taskId,
+					occurrence: occurrenceOf(await read()) ?? first,
+				},
+			},
+			keys,
+		);
+	queue.enqueue(edits.list(listId), keys);
+	queue.enqueue(edits.task(taskId, listId), keys);
+	queue.enqueue(
+		{
+			name: "privateTask.update",
+			args: {
+				workspaceId,
+				id: taskId,
+				dueAt: first.start,
+				rrule: "FREQ=DAILY;INTERVAL=1",
+			},
+		},
+		keys,
+	);
+	await queue.drain();
+	const held = gate.hold("Slow");
+	queue.enqueue(edits.notes(taskId, "Slow"), keys);
+	await tap();
+	const second = await tap();
+	held.release();
+	await queue.drain();
+	expect(await second.client).toEqual(ok);
+	expect(await read()).toMatchObject({
+		recurrenceConsumed: 1,
+		dueAt: first.start + 86_400_000,
+	});
+	// Once the first tap shows, another one is for the next day.
+	await tap();
+	await queue.drain();
+	expect((await read()).recurrenceConsumed).toBe(2);
 });
 
 it("names the habit when its log cannot be saved", async () => {
@@ -680,6 +736,20 @@ it("gives out copies of the unsaved edits", async () => {
 	await queue.drain();
 	expect(sent.map(({ args }) => args.sortKey)).toEqual(["a0", "a0"]);
 	expect(await readable(sent[0]?.args.title, "list.title", id)).toBe("Slow");
+});
+
+it("keeps its own copy of the occurrence", async () => {
+	const { gate, queue, keys } = await setup();
+	gate.hold("Slow");
+	queue.enqueue(edits.list(listId, "Slow"), keys);
+	const seen = { ...first };
+	queue.enqueue(edits.complete(taskId, seen), keys);
+	seen.consumed = 5;
+	for (const { args } of queue.unsaved())
+		if ("occurrence" in args)
+			Object.assign(args.occurrence ?? {}, { start: 1 });
+	expect(queue.unsaved()[1]?.args).toMatchObject({ occurrence: first });
+	queue.discard("all");
 });
 
 it("does not wait for the server, and passes its answer on", async () => {
