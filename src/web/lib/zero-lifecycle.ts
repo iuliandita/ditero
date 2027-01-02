@@ -68,7 +68,6 @@ function isGone(error: unknown): boolean {
 function retire(entry: Entry, retry = false): Promise<void> {
 	if (entry.completion && !(retry && entry.failed)) return entry.completion;
 	entry.retiring = true;
-	entry.privateHold ??= entry.privateQueue?.freeze();
 	entry.failed = false;
 	let resolve!: () => void;
 	let reject!: (error: unknown) => void;
@@ -77,6 +76,8 @@ function retire(entry: Entry, retry = false): Promise<void> {
 		reject = rej;
 	});
 	entry.completion = completion;
+	// Tells its subscribers, which may ask for retirement too.
+	entry.privateHold ??= entry.privateQueue?.freeze();
 	let closeStarted = false;
 	void (async () => {
 		// Accepted private edits may still be sealing. They pass the latch, and
@@ -119,12 +120,14 @@ function retire(entry: Entry, retry = false): Promise<void> {
 			)
 				error = new ZeroRetirementBlockedError(error.pendingMutations);
 			entry.failed = true;
+			reject(error);
 			if (!closeStarted || error instanceof ZeroRetirementBlockedError) {
 				entry.retiring = false;
-				entry.privateHold?.resume();
+				const hold = entry.privateHold;
 				entry.privateHold = undefined;
+				// Last: a subscriber may start the next attempt from here.
+				hold?.resume();
 			}
-			reject(error);
 		},
 	);
 	return completion;
@@ -213,14 +216,16 @@ export function registerZeroClient(
 		});
 		return { client: failure, server: failure };
 	};
-	// The private request being handed over right now, until Zero takes it.
-	let admitted: { request: unknown; result?: Mutation } | undefined;
+	// The private request being handed over right now. It passes the latch once.
+	let handover:
+		| { request: unknown; used: boolean; result?: Mutation }
+		| undefined;
 	const tracked = (...args: unknown[]) => {
-		const ticket =
-			admitted && !admitted.result && admitted.request === args[0]
-				? admitted
-				: undefined;
+		const ticket = handover?.request === args[0] ? handover : undefined;
+		if (ticket?.used) return refuse("The edit was already sent");
 		if (entry.retiring && !ticket) return refuse("Zero client is retiring");
+		// Before the call, which may come back here.
+		if (ticket) ticket.used = true;
 		const result = mutate(...args);
 		if (ticket) ticket.result = result;
 		// A failed local mutation never applied. Its caller reports that failure;
@@ -236,8 +241,8 @@ export function registerZeroClient(
 	Object.assign(tracked, mutate);
 	Object.defineProperty(zero, "mutate", { value: tracked, configurable: true });
 	entry.privateQueue = createPrivateQueue?.((request) => {
-		const ticket: typeof admitted = { request };
-		admitted = ticket;
+		const ticket: NonNullable<typeof handover> = { request, used: false };
+		handover = ticket;
 		try {
 			// Read here: export and sync tracking wrap it after registration.
 			return (zero.mutate as (request: unknown) => Mutation)(request);
@@ -245,7 +250,7 @@ export function registerZeroClient(
 			// A wrapper threw. If Zero took the edit first, its result counts.
 			return ticket.result ?? refuse("The edit did not reach Zero");
 		} finally {
-			admitted = undefined;
+			handover = undefined;
 		}
 	});
 	return { retire: () => retire(entry) };
@@ -337,17 +342,28 @@ export async function runAfterZeroRetirement<T>(
 export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 	const deadline = Date.now() + graceMs;
 	for (;;) {
-		const counts = await Promise.all(
-			[...clients].map(({ storage, privateQueue }) => {
-				// Accepted private edits Zero does not know about yet.
-				const pending = privateQueue?.getSnapshot().pending;
-				if (pending) return pending;
-				return storage && !storage.storageFailed()
-					? storage.pendingMutations().catch(() => 1)
-					: 0;
-			}),
+		// An edit can move from a private queue to Zero during the count, so the
+		// count only holds if the queues were empty and did nothing meanwhile.
+		const queues = [...clients].flatMap(({ privateQueue }) =>
+			privateQueue
+				? [{ privateQueue, before: privateQueue.getSnapshot() }]
+				: [],
 		);
-		if (counts.every((count) => count === 0)) return false;
+		const counts = await Promise.all(
+			[...clients].map(({ storage }) =>
+				storage && !storage.storageFailed()
+					? storage.pendingMutations().catch(() => 1)
+					: 0,
+			),
+		);
+		if (
+			counts.every((count) => count === 0) &&
+			queues.every(
+				({ privateQueue, before }) =>
+					before.pending === 0 && privateQueue.getSnapshot() === before,
+			)
+		)
+			return false;
 		if (Date.now() >= deadline) return true;
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}

@@ -13,6 +13,7 @@ import {
 	unlocked,
 } from "./private-queue.test-util.ts";
 import { createSyncTracker, trackMutations } from "./sync-status.ts";
+import type { ZeroClient } from "./zero-client.ts";
 
 function deferred<T>() {
 	let resolve!: (value: T) => void;
@@ -444,7 +445,14 @@ describe("Zero retirement with private edits", () => {
 			() => false,
 			storage,
 			(mutate) => {
-				queue = createPrivateQueue({ userId: userID, mutate, seal: gate.seal });
+				queue = createPrivateQueue({
+					userId: userID,
+					mutate,
+					isStored: (args) =>
+						"hasStoredMutation" in zero &&
+						(zero as ZeroClient).hasStoredMutation(args),
+					seal: gate.seal,
+				});
 				return queue;
 			},
 		);
@@ -701,6 +709,144 @@ describe("Zero retirement with private edits", () => {
 		await queue.drain().catch(() => {});
 		expect(queue.getSnapshot().failed?.reason).toBe(reason);
 		expect(inner).toHaveBeenCalledTimes(calls);
+	});
+
+	it("does not hand an edit to Zero twice when the call comes back", async () => {
+		const zero = client();
+		const { queue, keys } = register("a", zero);
+		const inner = vi.fn();
+		const late: Promise<unknown>[] = [];
+		const again = zero.mutate as unknown as (request: unknown) => {
+			client: Promise<unknown>;
+		};
+		// Zero's own call reenters before it has returned anything.
+		const outer = client();
+		outer.mutate.mockImplementation(((request: unknown) => {
+			inner();
+			if (late.length === 0)
+				late.push((outer.mutate as unknown as typeof again)(request).client);
+			const result = Promise.resolve({ type: "success" });
+			return { client: result, server: result };
+		}) as never);
+		expect(queue.getSnapshot().pending).toBe(0);
+		const second = register("a", outer);
+		second.queue.enqueue(edits.list(newPrivateId()), keys);
+		await second.queue.drain();
+		expect(inner).toHaveBeenCalledOnce();
+		expect(await late[0]).toMatchObject({
+			error: { message: "The edit was already sent" },
+		});
+	});
+
+	it("lets a subscriber ask for retirement from both notifications", async () => {
+		const zero = client();
+		const { owner, queue, gate, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		const held = gate.hold("Broken");
+		held.fail();
+		queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
+		await expect(queue.drain()).rejects.toMatchObject({ count: 1 });
+		const seen: [boolean, Promise<void>][] = [];
+		let busy = false;
+		queue.subscribe(() => {
+			const { frozen } = queue.getSnapshot();
+			if (busy || seen.some(([before]) => before === frozen)) return;
+			busy = true;
+			if (!frozen) held.clear();
+			seen.push([
+				frozen,
+				frozen ? owner.retire() : lifecycle.retireZeroClients(),
+			]);
+			busy = false;
+		});
+		const first = owner.retire();
+		expect(seen).toEqual([[true, first]]);
+		await expect(first).rejects.toMatchObject({ count: 1 });
+		await vi.waitFor(() => expect(seen).toHaveLength(2));
+		// The second attempt keeps its own hold and finishes the job.
+		expect(queue.getSnapshot().frozen).toBe(true);
+		await seen[1]?.[1];
+		expect(queue.getSnapshot().frozen).toBe(true);
+		expect(mutate).toHaveBeenCalledOnce();
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("stops waiting for a seal after ten seconds", async () => {
+		const zero = client();
+		const { queue, gate, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		const held = gate.hold("Stuck");
+		queue.enqueue(edits.list(newPrivateId(), "Stuck"), keys);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		try {
+			const settled = vi.fn();
+			const retiring = lifecycle.retireZeroClients().catch(settled);
+			await vi.advanceTimersByTimeAsync(9_999);
+			expect(settled).not.toHaveBeenCalled();
+			await vi.advanceTimersByTimeAsync(1);
+			await retiring;
+			expect(settled).toHaveBeenCalledExactlyOnceWith(
+				expect.objectContaining({
+					name: "PrivateEditsUnsavedError",
+					count: 1,
+				}),
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(zero.close).not.toHaveBeenCalled();
+		expect(queue.getSnapshot()).toMatchObject({ pending: 1, frozen: false });
+		await expect(zero.mutate().client).resolves.toMatchObject({
+			type: "success",
+		});
+		mutate.mockClear();
+		expect(queue.discard("first")).toBe(1);
+		await lifecycle.retireZeroClients();
+		held.release();
+		await settle();
+		expect(mutate).not.toHaveBeenCalled();
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("keeps waiting for a local commit after the ten seconds", async () => {
+		const local = deferred<{ type: string }>();
+		const zero = client();
+		zero.mutate.mockReturnValueOnce({
+			client: local.promise,
+			server: new Promise<unknown>(() => {}),
+		});
+		const { queue, keys } = register("a", zero);
+		const mutate = vi.spyOn(zero, "mutate");
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		await vi.waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const settled = vi.fn();
+		const retiring = lifecycle.retireZeroClients();
+		void retiring.then(settled, settled);
+		try {
+			await vi.advanceTimersByTimeAsync(60_000);
+		} finally {
+			vi.useRealTimers();
+		}
+		expect(settled).not.toHaveBeenCalled();
+		local.resolve({ type: "success" });
+		await retiring;
+		expect(zero.close).toHaveBeenCalledOnce();
+	});
+
+	it("notices an edit that reached Zero while its queue was counted", async () => {
+		const zero = client();
+		const count = deferred<number>();
+		const { queue, keys } = register("a", zero, {
+			storageFailed: () => false,
+			pendingMutations: () => count.promise,
+		});
+		const unsynced = lifecycle.hasUnsyncedEdits(0);
+		queue.enqueue(edits.list(newPrivateId()), keys);
+		await queue.drain();
+		expect(queue.getSnapshot().pending).toBe(0);
+		count.resolve(0); // Counted before the edit arrived.
+		expect(await unsynced).toBe(true);
 	});
 
 	it("reports edits that are still sealing as unsynced", async () => {

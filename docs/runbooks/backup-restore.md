@@ -593,6 +593,11 @@ edit that exceeds its group's remaining budget can be skipped while smaller
 edits are recovered. The list and the JSON download contain up to 2,000 edits
 across all databases and report when recovery is incomplete.
 
+Updated clients can check whether the device stored an edit before they try it
+again, so that it is not sent twice. No released feature uses this yet. The check
+lives in memory only: upgrade and rollback need no migration, backup change or
+sync reset, and edits already queued stay as they are.
+
 ## Private Workspace ID Reservation
 
 Take the usual coordinated backup and apply migration 0102 with the migration

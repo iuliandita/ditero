@@ -1,4 +1,9 @@
-import { defineMutator, defineMutators, Zero } from "@rocicorp/zero";
+import {
+	defineMutator,
+	defineMutators,
+	Zero,
+	type ZeroOptions,
+} from "@rocicorp/zero";
 import { sealText } from "../../domain/e2e/text.ts";
 import { newPrivateId } from "../../domain/private-workspace.ts";
 import { randomId } from "../../domain/random-id.ts";
@@ -28,7 +33,11 @@ const registry = defineMutators(mutators, {
 });
 
 // A real offline client that owns a private workspace.
-export async function offlineZero(userID = "a", storageKey = randomId()) {
+export async function offlineZero(
+	userID = "a",
+	options: Partial<ZeroOptions<typeof schema>> = {},
+) {
+	const storageKey = randomId();
 	const open = () =>
 		new Zero<typeof schema>({
 			cacheURL: null,
@@ -39,6 +48,7 @@ export async function offlineZero(userID = "a", storageKey = randomId()) {
 			mutators: registry,
 			schema,
 			userID,
+			...options,
 		});
 	const zero = open();
 	await zero.mutate(registry.fixture.seed()).client;

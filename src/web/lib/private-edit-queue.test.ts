@@ -1,10 +1,14 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LazyStore } from "../../../node_modules/@rocicorp/zero/out/replicache/src/dag/lazy-store.js";
+import { SubscriptionsManagerImpl } from "../../../node_modules/@rocicorp/zero/out/replicache/src/subscriptions.js";
 import {
 	deriveTextKey,
 	openText,
 	type SealedTextField,
+	sealText,
 } from "../../domain/e2e/text.ts";
 import { newPrivateId } from "../../domain/private-workspace.ts";
+import { mutators } from "../../zero/mutators.ts";
 import { zql } from "../../zero/schema.gen.ts";
 import {
 	createPrivateQueue,
@@ -28,8 +32,8 @@ afterEach(async () => {
 	await Promise.all(open.splice(0).map((zero) => zero.close()));
 });
 
-async function setup() {
-	const { zero } = await offlineZero();
+async function setup(options?: Parameters<typeof offlineZero>[1]) {
+	const { zero } = await offlineZero("a", options);
 	open.push(zero);
 	const sent = recordMutations(zero);
 	const gate = gatedSeal();
@@ -37,6 +41,7 @@ async function setup() {
 		userId: "a",
 		mutate: (request) =>
 			(zero.mutate as unknown as (request: unknown) => Mutation)(request),
+		isStored: (args) => zero.hasStoredMutation(args),
 		seal: gate.seal,
 	});
 	return { zero, sent, gate, queue, ...unlocked() };
@@ -186,6 +191,23 @@ it("refuses an edit it cannot send, without repeating its text", async () => {
 	expect(reason({ ...list, args: { ...list.args, title: "canary" } })).toBe(
 		"invalid",
 	);
+	// Shaped like sealed text, but nothing here sealed it.
+	const envelope = `dtxt1.1.${btoa("canary".repeat(20)).slice(0, 123)}`;
+	for (const column of ["title", "notes", "quantity"])
+		expect(
+			reason({ ...list, args: { ...list.args, [column]: envelope } }),
+		).toBe("invalid");
+	const task = edits.task(id, newPrivateId(), "Task");
+	expect(reason({ ...task, args: { ...task.args, notes: envelope } })).toBe(
+		"invalid",
+	);
+	expect(reason({ ...list, text: { title: "x", sortKey: "a0" } })).toBe(
+		"invalid",
+	);
+	for (const quantity of ["canary", "0", "1234567", "1,2345"])
+		expect(reason({ ...task, text: { title: "Task", quantity } })).toBe(
+			"invalid",
+		);
 	expect(reason({ ...list, args: { ...list.args, sortKey: "?" } })).toBe(
 		"invalid",
 	);
@@ -243,6 +265,7 @@ it("sends nothing when sealing returns readable text", async () => {
 	const queue = createPrivateQueue({
 		userId: "a",
 		mutate,
+		isStored: () => false,
 		seal: async (text) => text,
 	});
 	queue.enqueue(edits.list(newPrivateId(), "canary"), unlocked().keys);
@@ -268,7 +291,7 @@ it("stops when Zero refuses an edit locally, and goes on only after a discard", 
 	expect(names(sent)).toEqual(["privateTask.update", "privateTask.update"]);
 	expect(sent[1]?.args).toEqual(sent[0]?.args);
 
-	queue.discard("failed");
+	queue.discard("first");
 	expect(await orphan.client).toMatchObject({ error: { type: "zero" } });
 	expect(await orphan.server).toMatchObject({ error: { type: "zero" } });
 	expect(await behind.client).toMatchObject(ok);
@@ -276,47 +299,234 @@ it("stops when Zero refuses an edit locally, and goes on only after a discard", 
 	expect(names(sent)).toHaveLength(3);
 });
 
-it("drops everything unsaved on request", async () => {
+it("discards an edit that never finishes sealing, and never sends it", async () => {
 	const { sent, gate, queue, keys } = await setup();
-	gate.hold("Broken").fail();
-	const first = queue.enqueue(edits.list(newPrivateId(), "Broken"), keys);
-	const second = queue.enqueue(edits.list(newPrivateId()), keys);
-	queue.discard("all"); // Nothing has failed yet: no effect.
-	expect(queue.getSnapshot().pending).toBe(2);
-	await expect(queue.drain()).rejects.toThrow();
-	queue.discard("all");
-	await queue.drain();
-	expect(await first.client).toMatchObject({ type: "error" });
-	expect(await second.client).toMatchObject({ type: "error" });
-	expect(sent).toEqual([]);
+	const [stuck, next] = [newPrivateId(), newPrivateId()];
+	const held = gate.hold("Stuck");
+	const first = queue.enqueue(edits.list(stuck, "Stuck"), keys);
+	const second = queue.enqueue(edits.list(next), keys);
+	await settle();
+	expect(queue.unsaved()).toHaveLength(2);
+	expect(queue.discard("first")).toBe(1);
+	expect(await first.client).toMatchObject({ error: { type: "zero" } });
+	expect(await second.client).toMatchObject(ok);
+	held.release();
+	await settle();
+	expect(sent.map(({ args }) => args.id)).toEqual([next]);
+	expect(queue.discard("all")).toBe(0);
 });
 
-it.each([
-	[
-		"an error after Zero stored it",
-		() => Promise.resolve(failure("app")),
-		never,
-	],
-	[
-		"an error while the connection drops",
-		() => Promise.resolve(failure("app")),
-		Promise.resolve(failure("zero")),
-	],
-	["an unknown answer", () => Promise.resolve({}), never],
-	["a rejection", () => Promise.reject(new Error("x")), never],
-])("never sends an edit again after %s", async (_, client, server) => {
-	const mutate = vi.fn(() => ({ client: client(), server }));
-	const queue = createPrivateQueue({ userId: "a", mutate });
-	queue.enqueue(edits.list(newPrivateId()), unlocked().keys);
-	await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
-	expect(queue.getSnapshot().failed?.reason).toBe("uncertain");
-	expect(queue.retry()).toBe(false);
-	await expect(queue.drain({ retryFailed: true })).rejects.toThrow();
-	expect(mutate).toHaveBeenCalledOnce();
-	expect(queue.unsaved()).toHaveLength(1);
-	queue.discard("failed");
+it("does not send an edit discarded in the moment its seal is ready", async () => {
+	for (let ticks = 0; ticks < 12; ticks++) {
+		const sealed = Promise.withResolvers<string>();
+		const mutate = vi.fn(() => ({ client: never, server: never }));
+		const queue = createPrivateQueue({
+			userId: "a",
+			mutate,
+			isStored: () => false,
+			seal: () => sealed.promise,
+		});
+		const id = newPrivateId();
+		const list = queue.enqueue(edits.list(id), unlocked().keys);
+		await settle();
+		const text = await sealText(
+			"List",
+			await deriveTextKey(new Uint8Array(32).fill(1), workspaceId, 1),
+			"list.title",
+			id,
+		);
+		sealed.resolve(text);
+		for (let tick = 0; tick < ticks; tick++) await null;
+		const dropped = queue.discard("first");
+		await settle();
+		// Sent or discarded, never both.
+		expect(mutate).toHaveBeenCalledTimes(1 - dropped);
+		if (dropped) expect(await list.client).toMatchObject({ type: "error" });
+	}
+});
+
+it("keeps an edit Zero is working on when the rest is discarded", async () => {
+	const client = Promise.withResolvers<unknown>();
+	const mutate = vi.fn(() => ({ client: client.promise, server: never }));
+	const queue = createPrivateQueue({
+		userId: "a",
+		mutate,
+		isStored: () => false,
+	});
+	const { keys } = unlocked();
+	const first = queue.enqueue(edits.list(newPrivateId()), keys);
+	queue.enqueue(edits.list(newPrivateId()), keys);
+	await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
+	expect(queue.discard("first")).toBe(0);
+	expect(queue.discard("all")).toBe(1);
+	client.resolve(ok);
+	expect(await first.client).toEqual(ok);
 	await queue.drain();
 	expect(mutate).toHaveBeenCalledOnce();
+});
+
+describe("against Zero's own record", () => {
+	it("goes on after an edit whose notification failed", async () => {
+		const { zero, sent, queue, keys } = await setup();
+		const [listId, taskId] = [newPrivateId(), newPrivateId()];
+		const fire = vi.spyOn(SubscriptionsManagerImpl.prototype, "fire");
+		const outcomes: unknown[] = [];
+		const mutate = zero.mutate as unknown as (request: unknown) => Mutation;
+		Object.defineProperty(zero, "mutate", {
+			value: (request: unknown) => {
+				if (sent.length === 0)
+					fire.mockRejectedValueOnce(new Error("callback failed"));
+				const mutation = mutate(request);
+				void mutation.client.then((result) => outcomes.push(result));
+				return mutation;
+			},
+		});
+		try {
+			const create = queue.enqueue(edits.list(listId), keys);
+			queue.enqueue(edits.task(taskId, listId), keys);
+			await queue.drain();
+			// Zero reports an error for an edit it kept.
+			expect(outcomes).toMatchObject([{ error: { type: "app" } }, ok]);
+			expect(await create.client).toEqual(ok);
+			expect(sent.map(({ args }) => args.id)).toEqual([listId, taskId]);
+			expect(await zero.pendingMutations()).toBe(3); // With the seed.
+		} finally {
+			fire.mockRestore();
+		}
+	});
+
+	it("can retry an edit refused just after the connection was given up", async () => {
+		const refuse = Promise.withResolvers<void>();
+		const { fn } = mutators.privateTask.update;
+		const update = vi
+			.spyOn(mutators.privateTask.update, "fn")
+			.mockImplementation(async (options) => {
+				await refuse.promise;
+				return fn(options);
+			});
+		try {
+			const { zero, sent, queue, keys } = await setup({
+				// Nothing listens here.
+				cacheURL: "http://127.0.0.1:9",
+				auth: "unused",
+				disconnectTimeoutMs: 300,
+			});
+			const answers: unknown[] = [];
+			const mutate = zero.mutate as unknown as (request: unknown) => Mutation;
+			Object.defineProperty(zero, "mutate", {
+				value: (request: unknown) => {
+					const mutation = mutate(request);
+					void mutation.server.then((answer) => answers.push(answer));
+					return mutation;
+				},
+			});
+			queue.enqueue(edits.notes(newPrivateId(), "kept"), keys);
+			await vi.waitFor(() => expect(answers).toHaveLength(1), 5_000);
+			expect(answers[0]).toMatchObject({ error: { type: "zero" } });
+			refuse.resolve();
+			await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
+			expect(queue.getSnapshot().failed?.reason).toBe("local");
+			expect(zero.hasStoredMutation(sent[0]?.args as object)).toBe(false);
+			expect(queue.retry()).toBe(true);
+			await queue.drain().catch(() => {});
+			expect(sent).toHaveLength(2);
+		} finally {
+			update.mockRestore();
+		}
+	});
+
+	it("can retry an edit for which no local write could start", async () => {
+		const { zero, sent, queue, keys } = await setup();
+		const id = newPrivateId();
+		const mutate = zero.mutate as unknown as (request: unknown) => Mutation;
+		const write = vi.spyOn(LazyStore.prototype, "write");
+		let servers = 0;
+		Object.defineProperty(zero, "mutate", {
+			configurable: true,
+			value: (request: unknown) => {
+				if (sent.length === 0)
+					write.mockRejectedValueOnce(new Error("no write"));
+				const mutation = mutate(request);
+				void mutation.server.then(() => servers++);
+				return mutation;
+			},
+		});
+		try {
+			const create = queue.enqueue(edits.list(id), keys);
+			await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
+			// Zero never settles this one, so its answer cannot be what decides.
+			expect(servers).toBe(0);
+			expect(queue.getSnapshot().failed?.reason).toBe("local");
+			expect(queue.retry()).toBe(true);
+			expect(await create.client).toEqual(ok);
+			expect(sent).toHaveLength(2);
+			expect(await zero.pendingMutations()).toBe(2);
+		} finally {
+			write.mockRestore();
+		}
+	});
+});
+
+it("waits for an unsettled edit instead of sending it again", async () => {
+	const client = Promise.withResolvers<unknown>();
+	const mutate = vi.fn(() => ({ client: client.promise, server: never }));
+	const queue = createPrivateQueue({
+		userId: "a",
+		mutate,
+		isStored: () => false,
+	});
+	queue.enqueue(edits.list(newPrivateId()), unlocked().keys);
+	await vi.waitFor(() => expect(mutate).toHaveBeenCalled());
+	expect(queue.retry()).toBe(false);
+	const drained = queue.drain({ retryFailed: true });
+	await settle();
+	expect(mutate).toHaveBeenCalledOnce();
+	client.reject(new Error("x"));
+	await expect(drained).rejects.toThrow(PrivateEditsUnsavedError);
+	expect(queue.retry()).toBe(true);
+	expect(mutate).toHaveBeenCalledOnce();
+	await settle();
+	expect(mutate).toHaveBeenCalledTimes(2);
+});
+
+it("derives a new key for a retry only from an unlocked workspace of this account", async () => {
+	const { sent, queue, keys } = await setup();
+	const id = newPrivateId();
+	const derive = vi
+		.spyOn(crypto.subtle, "deriveKey")
+		.mockRejectedValueOnce(new Error("no key"));
+	queue.enqueue(edits.list(id, "First"), keys);
+	await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
+	derive.mockRestore();
+	expect(queue.getSnapshot().failed?.reason).toBe("seal");
+	const gone = unlocked();
+	gone.lock();
+	for (const source of [undefined, unlocked("b").keys, gone.keys])
+		expect(queue.retry(source)).toBe(false);
+	expect(queue.getSnapshot().failed?.reason).toBe("seal");
+	// The workspace key was rotated meanwhile.
+	expect(queue.retry(unlocked("a", 2).keys)).toBe(true);
+	await queue.drain();
+	expect(sent[0]?.args.keyVersion).toBe(2);
+	expect(await readable(sent[0]?.args.title, "list.title", id, 2)).toBe(
+		"First",
+	);
+});
+
+it("gives out copies of the unsaved edits", async () => {
+	const { sent, gate, queue, keys } = await setup();
+	const held = gate.hold("Slow");
+	const id = newPrivateId();
+	queue.enqueue(edits.list(id, "Slow"), keys);
+	queue.enqueue(edits.list(newPrivateId(), "Next"), keys);
+	for (const edit of queue.unsaved()) {
+		Object.assign(edit.args, { sortKey: "a9" });
+		Object.assign(edit.text ?? {}, { title: "Changed" });
+	}
+	held.release();
+	await queue.drain();
+	expect(sent.map(({ args }) => args.sortKey)).toEqual(["a0", "a0"]);
+	expect(await readable(sent[0]?.args.title, "list.title", id)).toBe("Slow");
 });
 
 it("does not wait for the server, and passes its answer on", async () => {
@@ -331,6 +541,7 @@ it("does not wait for the server, and passes its answer on", async () => {
 			client: Promise.resolve(ok),
 			server: answers[calls++]?.promise ?? never,
 		}),
+		isStored: () => true,
 	});
 	const { keys } = unlocked();
 	const first = queue.enqueue(edits.list(newPrivateId()), keys);
@@ -353,17 +564,27 @@ it("survives listeners that add edits or throw while one is being sent", async (
 		const result = Promise.resolve(results[mutate.mock.calls.length - 1]);
 		return { client: result, server: result };
 	});
-	const queue = createPrivateQueue({ userId: "a", mutate });
+	const queue = createPrivateQueue({
+		userId: "a",
+		mutate,
+		isStored: () => false,
+	});
 	const report = vi.spyOn(console, "error").mockImplementation(() => {});
 	queue.subscribe(() => {
-		throw new Error("broken view");
+		throw new Error("canary");
 	});
+	queue.subscribe((async () => {
+		throw new Error("canary");
+	}) as () => void);
 	queue.enqueue(edits.list(first), keys);
 	await expect(queue.drain()).rejects.toThrow();
 	queue.retry();
 	await queue.drain();
 	expect(ids).toEqual([first, first, added]);
-	expect(report).toHaveBeenCalled();
+	await settle();
+	expect(new Set(report.mock.calls.map((call) => call.join()))).toEqual(
+		new Set(["Private edit listener failed"]),
+	);
 	report.mockRestore();
 });
 

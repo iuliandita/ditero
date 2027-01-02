@@ -203,7 +203,11 @@ export function AppZeroProvider({
 							pendingMutations: () => instance.pendingMutations(),
 						},
 						(mutate) => {
-							privateQueue = createPrivateQueue({ userId: userID, mutate });
+							privateQueue = createPrivateQueue({
+								userId: userID,
+								mutate,
+								isStored: (args) => instance.hasStoredMutation(args),
+							});
 							return privateQueue;
 						},
 					);
