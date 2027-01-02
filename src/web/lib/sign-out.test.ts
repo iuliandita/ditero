@@ -29,6 +29,7 @@ import {
 } from "./sign-out.ts";
 import {
 	createAfterZeroRetirement,
+	discardZeroClients,
 	duringReplicaRemoval,
 	liveClientIDs,
 	onlyPageWithReplica,
@@ -293,6 +294,104 @@ it("signs out over a private edit that cannot be saved only when told to delete 
 	await signOutAndRemoveReplicas(leave, userID, true);
 	expect(leave).toHaveBeenCalledOnce();
 	expect(openPrivateQueues(userID)).toEqual([]);
+});
+
+const never = new Promise<never>(() => {});
+
+// Clients that retirement refuses: one whose store never opened, and one whose
+// store failed while the server had not confirmed an edit.
+const refusing = {
+	"never opened": {
+		storeState: "opening" as const,
+		pendingMutations: () => never,
+		close: () => never,
+		client: never,
+	},
+	"cannot save": {
+		storeState: "open" as const,
+		pendingMutations: async () => 1,
+		close: async () => {
+			throw Object.assign(new Error("unsaved"), { pendingMutations: 1 });
+		},
+		client: Promise.resolve({ type: "success" }),
+	},
+};
+
+function registerRefusing(userID: string, kind: keyof typeof refusing) {
+	const { storeState, pendingMutations, close, client } = refusing[kind];
+	const zero = {
+		userID,
+		storeState,
+		close: vi.fn(close),
+		abandon: vi.fn(),
+		mutate: vi.fn((_request?: unknown) => ({ client, server: never })),
+	};
+	const sent = zero.mutate;
+	const gate = gatedSeal();
+	registerZeroClient(
+		userID,
+		zero,
+		() => {},
+		undefined,
+		{ storageFailed: () => false, pendingMutations },
+		(mutate) =>
+			createPrivateQueue({
+				userId: userID,
+				mutate,
+				isStored: () => false,
+				seal: gate.seal,
+			}),
+	);
+	zero.mutate();
+	return { zero, sent, gate };
+}
+
+it.each(
+	Object.keys(refusing) as (keyof typeof refusing)[],
+)("deletes the changes of a client that %s and signs out, for this account only", async (kind) => {
+	const [userID, otherID] = [randomUUID(), randomUUID()];
+	const { zero } = registerRefusing(userID, kind);
+	const other = registerRefusing(otherID, kind);
+	const held = vi.fn();
+	const leave = vi.fn(async () => {
+		held(zero.abandon.mock.calls.length, (await locksHeld(userID)).length);
+	});
+	expect(await signOutAndRemoveReplicas(leave, userID, true)).toEqual({
+		dataKept: false,
+	});
+	// Nothing was dropped before the server had ended the session.
+	expect(held).toHaveBeenCalledExactlyOnceWith(0, 1);
+	expect(zero.abandon).toHaveBeenCalledOnce();
+	expect(openPrivateQueues(userID)).toEqual([]);
+	expect(await locksHeld(userID)).toEqual([]);
+
+	expect(other.zero.abandon).not.toHaveBeenCalled();
+	expect(other.zero.close).not.toHaveBeenCalled();
+	expect(openPrivateQueues(otherID)).toHaveLength(1);
+	await discardZeroClients(otherID);
+});
+
+it.each(
+	Object.keys(refusing) as (keyof typeof refusing)[],
+)("keeps every change of a client that %s when signing out fails", async (kind) => {
+	const userID = randomUUID();
+	const { zero, sent, gate } = registerRefusing(userID, kind);
+	const [queue] = openPrivateQueues(userID);
+	gate.hold("Kept");
+	queue?.enqueue(edits.list(newPrivateId(), "Kept"), unlocked(userID).keys);
+	const offline = async () => {
+		throw new Error("offline");
+	};
+	await expect(signOutAndRemoveReplicas(offline, userID, true)).rejects.toThrow(
+		"offline",
+	);
+	expect(zero.abandon).not.toHaveBeenCalled();
+	expect(queue?.getSnapshot()).toMatchObject({ pending: 1, frozen: false });
+	// The user goes on working.
+	sent.mockClear();
+	zero.mutate();
+	expect(sent).toHaveBeenCalledOnce();
+	await discardZeroClients(userID);
 });
 
 it("waits for edits another client left behind while the server confirms them", async () => {

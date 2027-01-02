@@ -89,6 +89,11 @@ test("desktop: a private edit that cannot be saved stops every exit until it is 
 	await enqueue(page, owner);
 
 	await expect(notice(page)).toHaveAttribute("data-reason", "refused");
+	// Only the message is announced, not the buttons below it.
+	await expect(notice(page).getByRole("alert")).toHaveCount(1);
+	await expect(notice(page).getByRole("alert").getByRole("button")).toHaveCount(
+		0,
+	);
 	// This account has no key for it.
 	await expect(notice(page)).toContainText("Unlock the workspace");
 	await expect(notice(page)).not.toContainText(CANARY);
@@ -119,6 +124,7 @@ test("desktop: a private edit that cannot be saved stops every exit until it is 
 		.click();
 	await page.getByRole("button", { name: "Discard", exact: true }).click();
 	await expect(notice(page)).toHaveCount(0);
+	await expect(page.getByRole("main")).toBeFocused();
 	expect(await asksBeforeReload(page)).toBe(false);
 	await waitWorkspaceReady(page);
 	expect(lines.join("\n")).not.toContain(CANARY);
@@ -183,17 +189,11 @@ test("desktop: an account is deleted only after its private edits are saved or d
 	expect(deletions).toBeGreaterThan(0);
 });
 
-test("desktop: a local store that never opens leaves a way out", async ({
-	page,
-}) => {
-	test.setTimeout(90_000);
-	await signUp(page, uniqueEmail("private-stuck"));
-	await waitWorkspaceReady(page);
-	const owner = await userID(page);
+// From the reload on, the browser neither opens Zero's database nor says why.
+async function neverOpenStore(page: Page) {
 	await page.addInitScript(() => {
 		const open = IDBFactory.prototype.open;
 		IDBFactory.prototype.open = function (name, version) {
-			// Neither succeeds nor fails.
 			return name.startsWith("rep:zero-") &&
 				sessionStorage.getItem("stuck") === "1"
 				? ({} as IDBOpenDBRequest)
@@ -202,6 +202,53 @@ test("desktop: a local store that never opens leaves a way out", async ({
 	});
 	await page.evaluate(() => sessionStorage.setItem("stuck", "1"));
 	await page.reload();
+}
+
+for (const choice of ["keep", "delete"] as const) {
+	test(`desktop: signing out works when the local store never opens (${choice})`, async ({
+		page,
+	}) => {
+		test.setTimeout(90_000);
+		await signUp(page, uniqueEmail(`stuck-${choice}`));
+		await waitWorkspaceReady(page);
+		const owner = await userID(page);
+		await neverOpenStore(page);
+		if (choice === "delete") await enqueue(page, owner);
+		await goToSettings(page);
+		await page.getByTestId("sign-out").click();
+		// What the store holds cannot be counted, so the user is asked.
+		await page.getByTestId(`sign-out-${choice}-changes`).click();
+		await expect(page.getByTestId("signin")).toBeVisible({ timeout: 30_000 });
+		await expect(notice(page)).toHaveCount(0);
+		await expect.poll(() => queueCount(page, owner)).toBe(0);
+	});
+}
+
+test("desktop: deleting the account works when the local store never opens", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	await signUp(page, uniqueEmail("stuck-deleted"));
+	await waitWorkspaceReady(page);
+	await neverOpenStore(page);
+	await goToSettings(page);
+	await page.getByTestId("delete-account-open").click();
+	await page.getByTestId("delete-account-confirm").click();
+	// The sign-in page shows before the cleanup, which ends with a reload.
+	const left = page.waitForEvent("load", { timeout: 30_000 });
+	await confirmPassword(page);
+	await left;
+	await expect(page.getByTestId("signin")).toBeVisible({ timeout: 30_000 });
+});
+
+test("desktop: a local store that never opens leaves a way out", async ({
+	page,
+}) => {
+	test.setTimeout(90_000);
+	await signUp(page, uniqueEmail("private-stuck"));
+	await waitWorkspaceReady(page);
+	const owner = await userID(page);
+	await neverOpenStore(page);
 	await enqueue(page, owner);
 	const message = await page.evaluate(async (path) => {
 		const lifecycle: Pick<
@@ -217,6 +264,23 @@ test("desktop: a local store that never opens leaves a way out", async ({
 	}, MODULE);
 	expect(message).toContain("Storage in this browser isn't responding");
 	await expect(notice(page)).toHaveAttribute("data-reason", "stuck");
+	await expect(notice(page)).toContainText("Unsaved changes: 1.");
+
+	// The answer to a question about one edit must not drop a second one.
+	await notice(page)
+		.getByRole("button", { name: "Discard and reload" })
+		.click();
+	const confirm = page.getByRole("button", { name: "Discard", exact: true });
+	await expect(confirm).toBeVisible();
+	await page.evaluate(() => Object.assign(window, { stillHere: true }));
+	await enqueue(page, owner, "Second edit");
+	await confirm.click();
+	await expect(notice(page)).toContainText("Unsaved changes: 2.");
+	await expect(
+		notice(page).getByRole("button", { name: "Discard and reload" }),
+	).toBeFocused();
+	expect(await page.evaluate(() => "stillHere" in window)).toBe(true);
+
 	await page.evaluate(() => sessionStorage.removeItem("stuck"));
 	let asked = false;
 	page.on("dialog", (dialog) => {

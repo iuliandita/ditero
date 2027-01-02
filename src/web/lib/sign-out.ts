@@ -14,11 +14,10 @@ import {
 import { withPeersClosed } from "./replica-peers.ts";
 import {
 	currentReplica,
+	discardZeroClients,
 	duringReplicaRemoval,
 	hasUnsyncedEdits,
 	liveClientIDs,
-	openPrivateQueues,
-	retireZeroClients,
 	runAfterZeroRetirement,
 } from "./zero-lifecycle.ts";
 
@@ -121,12 +120,12 @@ export async function signOutAndRemoveReplicas(
 	userID: string,
 	discardEdits = false,
 ): Promise<{ dataKept: boolean }> {
-	if (discardEdits)
-		await retireZeroClients().catch(() => {
-			// The user chose to delete what cannot be saved.
-			for (const queue of openPrivateQueues(userID)) queue.discard("all");
-		});
-	await runAfterZeroRetirement(signOut);
+	if (discardEdits) {
+		// The clients go on until the server has ended the session, so a sign-out
+		// that fails loses nothing and leaves the account usable.
+		await signOut();
+		await discardZeroClients(userID);
+	} else await runAfterZeroRetirement(signOut);
 	return removeLocalReplicas(userID, discardEdits);
 }
 
