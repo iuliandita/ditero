@@ -36,6 +36,10 @@ membership ID and `owner` or `admin`. Sync refuses those raises with
 `role_confirmation_required`. See
 [security](../security.md#authentication).
 
+Adding a notification channel or changing its delivery configuration, including a
+test that saves changes, uses the `change-notification-channel` confirmation in the
+browser. Unchanged saves and tests, toggling and deletion do not need it.
+
 The client generates a random PKCE verifier with 43 to 128 unreserved ASCII
 characters, then computes its SHA-256 challenge in canonical unpadded base64url.
 Only S256 is supported. The verifier stays with the client.

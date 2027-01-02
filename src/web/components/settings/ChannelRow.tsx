@@ -19,6 +19,13 @@ import {
 } from "../../lib/channel-messages.ts";
 import { copyText } from "../../lib/clipboard.ts";
 import {
+	confirmationMessage,
+	passwordRequired,
+	settle,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
+import { ConfirmSignInFactor } from "./ConfirmSignInFactor.tsx";
+import {
 	appModeDisabled,
 	CHANNEL_MODES,
 	type ChannelCapabilities,
@@ -95,6 +102,10 @@ export function ChannelRow({
 		Record<string, ChannelFieldError>
 	>({});
 	const [rowError, setRowError] = useState<string | null>(null);
+	const [confirming, setConfirming] = useState<"save" | "test" | null>(null);
+	const action = useRef<AbortController | null>(null);
+	const saveButton = useRef<HTMLButtonElement>(null);
+	const testButton = useRef<HTMLButtonElement>(null);
 	const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
 	useEffect(() => {
@@ -108,6 +119,7 @@ export function ChannelRow({
 	useEffect(
 		() => () => {
 			if (copiedTimer.current) clearTimeout(copiedTimer.current);
+			action.current?.abort();
 		},
 		[],
 	);
@@ -141,26 +153,46 @@ export function ChannelRow({
 		return Object.keys(errors).length === 0;
 	}
 
-	async function onSave() {
-		if (unavailable || !validateFields()) return;
+	async function runChange(operation: "save" | "test") {
+		if (unavailable || !validateFields() || action.current) return;
+		const controller = new AbortController();
+		action.current = controller;
 		setBusy(true);
 		try {
-			const failure = await save(payload());
-			setRowError(failure);
-			if (failure === null) setResult({ state: "untested" });
+			const input = payload();
+			const response = await withRecentSignIn(
+				"change-notification-channel",
+				() =>
+					settle<string | null | TestResult>(
+						operation === "save"
+							? save(input, controller.signal)
+							: test(input, controller.signal),
+					),
+				undefined,
+				controller.signal,
+			);
+			if (controller.signal.aborted) return;
+			if (passwordRequired(response.error)) {
+				setConfirming(operation);
+				return;
+			}
+			if (response.error) {
+				setRowError(confirmationMessage(response.error) ?? m.mutation_failed());
+				return;
+			}
+			if (operation === "save") {
+				const failure = response.data as string | null;
+				setRowError(failure);
+				if (failure === null) setResult({ state: "untested" });
+			} else {
+				setRowError(null);
+				setResult(response.data as TestResult);
+			}
 		} finally {
-			setBusy(false);
-		}
-	}
-
-	async function onTest() {
-		if (unavailable || !validateFields()) return;
-		setBusy(true);
-		try {
-			setRowError(null);
-			setResult(await test(payload()));
-		} finally {
-			setBusy(false);
+			if (!controller.signal.aborted) {
+				action.current = null;
+				setBusy(false);
+			}
 		}
 	}
 
@@ -461,18 +493,20 @@ export function ChannelRow({
 					<div className="mt-1 flex flex-wrap items-center gap-2">
 						<Button
 							size="sm"
+							ref={saveButton}
 							data-testid={`${rowId}-save`}
 							disabled={busy || unavailable !== null}
-							onClick={() => void onSave()}
+							onClick={() => void runChange("save")}
 						>
 							{m.channel_action_save()}
 						</Button>
 						<Button
 							size="sm"
 							variant="outline"
+							ref={testButton}
 							data-testid={`${rowId}-test`}
 							disabled={busy || unavailable !== null}
-							onClick={() => void onTest()}
+							onClick={() => void runChange("test")}
 						>
 							{m.channel_action_test()}
 						</Button>
@@ -528,6 +562,18 @@ export function ChannelRow({
 						</p>
 					)}
 				</div>
+			)}
+			{confirming && (
+				<ConfirmSignInFactor
+					action="change-notification-channel"
+					returnFocus={confirming === "save" ? saveButton : testButton}
+					onClose={() => setConfirming(null)}
+					onConfirmed={() => {
+						const operation = confirming;
+						setConfirming(null);
+						void runChange(operation);
+					}}
+				/>
 			)}
 		</section>
 	);

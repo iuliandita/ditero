@@ -43,6 +43,7 @@ import {
 import { loadChannels } from "../../src/server/notifications/recipients.ts";
 import { warnNotificationChannelState } from "../../src/server/notifications/startup.ts";
 import type { OutboxRow } from "../../src/server/notifications/worker.ts";
+import { queriesBlockedBy } from "../support/auth-locks.ts";
 import { startSmtpSink } from "../support/smtp-sink.ts";
 
 const databaseURL = process.env.DATABASE_URL;
@@ -507,6 +508,81 @@ describe("mask/restore round trip", () => {
 });
 
 describe("test send", () => {
+	it("rechecks the destination under the owner lock before a test send", async () => {
+		await saveChannel(db, USER, { kind: "ntfy", config: CONFIG });
+		const { adapter, sent } = stubAdapter({ ok: true, status: 200 });
+		const blocker = await pool.connect();
+		let pending: Promise<{ error?: unknown }> | undefined;
+		try {
+			await blocker.query("begin");
+			const {
+				rows: [{ pid }],
+			} = await blocker.query("select pg_backend_pid() as pid");
+			await blocker.query(
+				'select id from "user" where id=$1 for no key update',
+				[USER],
+			);
+			pending = testChannel(
+				db,
+				USER,
+				{ kind: "ntfy", config: CONFIG },
+				{
+					adapters: { ntfy: adapter },
+					authorizeChange: async () => {
+						throw new Error("confirmation required");
+					},
+				},
+			).then(
+				() => ({}),
+				(error: unknown) => ({ error }),
+			);
+			await expect
+				.poll(async () => (await queriesBlockedBy(pool, pid)).length, {
+					timeout: 5000,
+				})
+				.toBe(1);
+			await blocker.query(
+				"update notification_channel set config=jsonb_set(config, '{topic}', '\"new\"') where user_id=$1 and kind='ntfy'",
+				[USER],
+			);
+			await blocker.query("commit");
+			expect((await pending).error).toMatchObject({
+				message: "confirmation required",
+			});
+			expect(sent).toHaveLength(0);
+		} finally {
+			await blocker.query("rollback");
+			blocker.release();
+			await pending;
+		}
+	}, 12000);
+
+	it("only sends after a changed configuration is authorized", async () => {
+		await saveChannel(db, USER, { kind: "ntfy", config: CONFIG });
+		const { adapter, sent } = stubAdapter({ ok: true, status: 200 });
+		const authorizeChange = vi.fn(async () => {
+			throw new Error("confirmation required");
+		});
+		const deps = { adapters: { ntfy: adapter }, authorizeChange };
+		await expect(
+			testChannel(
+				db,
+				USER,
+				{
+					kind: "ntfy",
+					config: { ...CONFIG, topic: "changed" },
+				},
+				deps,
+			),
+		).rejects.toThrow("confirmation required");
+		expect(sent).toHaveLength(0);
+		expect(
+			await testChannel(db, USER, { kind: "ntfy", config: CONFIG }, deps),
+		).toMatchObject({ ok: true });
+		expect(sent).toHaveLength(1);
+		expect(authorizeChange).toHaveBeenCalledTimes(1);
+	});
+
 	it("marks the channel verified on success", async () => {
 		const { adapter } = stubAdapter({ ok: true, status: 200 });
 		const result = await testChannel(

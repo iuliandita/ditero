@@ -10,8 +10,10 @@ import {
 import { Pool } from "pg";
 import {
 	configuredOrigin,
+	confirmPassword,
 	goToSettings,
 	openMoreOptions,
+	passwordConfirmation,
 	setDueDate,
 	signUp,
 	uniqueEmail,
@@ -85,6 +87,15 @@ async function saveChannelApi(
 	body: Record<string, unknown>,
 ): Promise<void> {
 	const res = await page.evaluate(async (b) => {
+		const confirmation = await fetch("/api/auth/confirm-sign-in-factor", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				action: "change-notification-channel",
+				password: "pw-123456",
+			}),
+		});
+		if (!confirmation.ok) throw new Error("confirmation failed");
 		const r = await fetch("/api/notifications/channel", {
 			method: "POST",
 			credentials: "include",
@@ -205,6 +216,29 @@ test.describe("channel settings surface", () => {
 		await settings(page);
 	});
 
+	test("channel confirmation preserves the form after cancel", async ({
+		page,
+	}) => {
+		await expand(page, "ntfy");
+		await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
+		await page.getByTestId("channel-ntfy-topic").fill("confirm-topic");
+		const save = page.getByTestId("channel-ntfy-save");
+		await save.click();
+		const dialog = page.getByRole("dialog", { name: "Confirm your password" });
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole("button", { name: "Close" }).click();
+		await expect(save).toBeFocused();
+		await expect(page.getByTestId("channel-ntfy-topic")).toHaveValue(
+			"confirm-topic",
+		);
+		await save.click();
+		await confirmPassword(page);
+		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
+			"aria-checked",
+			"true",
+		);
+	});
+
 	test("rows collapse by default with a public-only summary, and expand", async ({
 		page,
 	}) => {
@@ -239,6 +273,7 @@ test.describe("channel settings surface", () => {
 		await page.getByTestId("channel-ntfy-topic").fill("summary-topic");
 		await page.getByTestId("channel-ntfy-token").fill("tok_secret_value_1");
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",
@@ -260,6 +295,7 @@ test.describe("channel settings surface", () => {
 		await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
 		await page.getByTestId("channel-ntfy-topic").fill("mask-none");
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",
@@ -275,6 +311,10 @@ test.describe("channel settings surface", () => {
 		// Now store a token; on reload the masked field is "***", never cleartext.
 		await page.getByTestId("channel-ntfy-token").fill("tok_secret_value_2");
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
+		// The reload must not cut the save off.
+		await expect(passwordConfirmation(page)).toBeHidden();
+		await expect(page.getByTestId("channel-ntfy-save")).toBeEnabled();
 		await page.reload();
 		await waitWorkspaceReady(page);
 		await settings(page);
@@ -390,6 +430,10 @@ test("email test-send delivers real SMTP bytes to the sink", async ({
 	});
 	expect(res.ok(), await res.text()).toBeTruthy();
 
+	res = await api.post(`${MAIL_API}/api/auth/confirm-sign-in-factor`, {
+		data: { action: "change-notification-channel", password: PASSWORD },
+	});
+	expect(res.ok(), await res.text()).toBeTruthy();
 	// Save & test send drives the shared SMTP transport synchronously.
 	res = await api.post(`${MAIL_API}/api/notifications/channel/test`, {
 		data: { kind: "email", enabled: true, config: { address: email } },
@@ -443,6 +487,7 @@ test("test-send states, and an acked verify capability survives a reload", async
 	await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
 	await page.getByTestId("channel-ntfy-topic").fill("e2e-untested");
 	await page.getByTestId("channel-ntfy-save").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy")).toContainText("Not tested", {
 		timeout: 15_000,
 	});
@@ -451,6 +496,7 @@ test("test-send states, and an acked verify capability survives a reload", async
 	// closed category set, never a passthrough.
 	await page.getByTestId("channel-ntfy-topic").fill("reject-me");
 	await page.getByTestId("channel-ntfy-test").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy-test-result")).toContainText(
 		"Server rejected the request",
 		{ timeout: 20_000 },
@@ -461,6 +507,7 @@ test("test-send states, and an acked verify capability survives a reload", async
 	const topic = `e2e-verify-${Date.now()}`;
 	await page.getByTestId("channel-ntfy-topic").fill(topic);
 	await page.getByTestId("channel-ntfy-test").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy-test-result")).toContainText(
 		"Sent",
 		{ timeout: 20_000 },
@@ -688,6 +735,7 @@ test("a11y: no serious/critical violations on channel surfaces", async ({
 	await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
 	await page.getByTestId("channel-ntfy-topic").fill("axe-topic");
 	await page.getByTestId("channel-ntfy-save").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 		"aria-checked",
 		"true",

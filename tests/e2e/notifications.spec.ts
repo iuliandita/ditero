@@ -1,6 +1,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
+	confirmPassword,
 	goToSettings,
 	leaveSettings,
 	openMoreOptions,
@@ -98,6 +99,7 @@ test.describe("notification settings", () => {
 		await settings(page);
 		await fillNtfy(page, "e2e-alerts", TOKEN);
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",
@@ -121,6 +123,7 @@ test.describe("notification settings", () => {
 		await settings(page);
 		await fillNtfy(page, "e2e-keep-1", TOKEN);
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",
@@ -141,6 +144,7 @@ test.describe("notification settings", () => {
 		// the "Sent" a successful send produces.
 		await page.getByTestId("channel-ntfy-topic").fill("e2e-keep-2");
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await page.getByTestId("channel-ntfy-test").click();
 		await expect(page.getByTestId("channel-ntfy-test-result")).toContainText(
 			"Sent",
@@ -154,6 +158,7 @@ test.describe("notification settings", () => {
 		await settings(page);
 		await fillNtfy(page, "e2e-verify", TOKEN);
 		await page.getByTestId("channel-ntfy-test").click();
+		await confirmPassword(page);
 		// A send the provider accepted, with no ack pressed, is "Sent" -- never
 		// "Verified", which now means an acknowledgement came back (shell doc 5).
 		await expect(page.getByTestId("channel-ntfy-test-result")).toContainText(
@@ -182,6 +187,7 @@ test.describe("notification settings", () => {
 		// The stub answers 401 on this topic.
 		await fillNtfy(page, "reject-me", TOKEN);
 		await page.getByTestId("channel-ntfy-test").click();
+		await confirmPassword(page);
 		const result = page.getByTestId("channel-ntfy-test-result");
 		await expect(result).toContainText("Server rejected the request", {
 			timeout: 20_000,
@@ -226,6 +232,7 @@ test.describe("notification settings", () => {
 		await settings(page);
 		await fillNtfy(page, "e2e-axe", TOKEN);
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",
@@ -472,6 +479,7 @@ test.describe("per-task reminder policy and in-app ack", () => {
 		await settings(page);
 		await fillNtfy(page, "e2e-unverified", TOKEN);
 		await page.getByTestId("channel-ntfy-save").click();
+		await confirmPassword(page);
 		await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 			"aria-checked",
 			"true",

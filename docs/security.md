@@ -104,10 +104,15 @@ the same confirmation. Without it the server returns 403, creates nothing, sends
 mail and leaves the invitation limit untouched. An invitation that is refused for
 another reason keeps the confirmation until it expires. A managed account spends it
 just before the account is created, so a later failure asks again. Member and
-Viewer invitations, revoking an invitation and notification channels need no
-confirmation. Closing either dialog stops a request that was not sent yet. One the
-server already accepted stays: the invitation is listed as pending, the account as a
-member. Reload tabs that were open during the upgrade.
+Viewer invitations and revoking an invitation need no confirmation. Closing either
+dialog stops a request that was not sent yet. One the server already accepted stays:
+the invitation is listed as pending, the account as a member. Reload tabs that were open during the upgrade.
+
+Adding a notification channel or changing its destination or credentials requires
+the same confirmation, including a test send that saves a changed configuration.
+The server spends it with the channel change. An unchanged save or test, enabling,
+disabling and deleting a channel need no confirmation. Browser and native device
+push enrollment remain available for the current browser or device.
 
 Raising an existing member to Admin or Owner, including Admin to Owner, needs the same
 confirmation. It goes through `POST /api/membership/role`, which applies the rules of

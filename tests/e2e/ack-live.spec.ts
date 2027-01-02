@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import { Pool } from "pg";
 import { parseAckUrl } from "../support/ntfy-tap.ts";
 import {
+	confirmPassword,
 	goToSettings,
 	leaveSettings,
 	openMoreOptions,
@@ -89,6 +90,7 @@ async function configureNtfy(page: Page, topic: string): Promise<void> {
 	await page.getByTestId("channel-ntfy-serverUrl").fill(NTFY);
 	await page.getByTestId("channel-ntfy-topic").fill(topic);
 	await page.getByTestId("channel-ntfy-save").click();
+	await confirmPassword(page);
 	await expect(page.getByTestId("channel-ntfy-toggle")).toHaveAttribute(
 		"aria-checked",
 		"true",
