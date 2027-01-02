@@ -401,8 +401,10 @@ fresh copy.
 Private workspaces are not available yet. The browser is ready to save their wrapped keys in a
 separate entry with the same scope, so neither key list can overwrite the other. A failed request
 for private keys, including an HTTP 401, 403 or 404, keeps the saved wraps and does not lock the
-browser. A valid private key list replaces them, even when the list is empty. Everything above that
-clears the local wraps clears this entry too.
+browser. A valid private key list decides which keys stay, even when it is empty. A new wrap for a
+key this device already has replaces the saved one only after it opens. Until the next unlock both
+are kept. If it does not open, the saved one stays. Everything above that clears the local wraps
+clears this entry too.
 
 If the browser refuses to remove the saved keys, the site's storage settings can clear them.
 Android and desktop use their existing key storage and bridges. They still
