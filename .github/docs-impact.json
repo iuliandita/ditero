@@ -11,12 +11,12 @@
 			"noImpact": "Release builds use Bun 1.5.0 as the runtime image and build tool. Release steps, published variants and the minimum Bun for the terminal clients are unchanged."
 		},
 		"configuration": {
-			"sourceDigest": "4361fe495a634be285e3eb6ae961ddceb43bd63cb2247506277746653d33757f",
-			"noImpact": "The app, relay and all-in-one images run Bun 1.5.0 on the same Alpine 3.24 base. No setting, default or port changes."
+			"sourceDigest": "fbdd3499e17220ce5716ed7a0e164990f559a289fda335ad76be53b7e8f73ba1",
+			"noImpact": "The Zero image build uses pnpm 11.29.2. No runtime setting, default or port changes."
 		},
 		"deployment": {
-			"sourceDigest": "6f1e7e4d981e1c0fb1dfa5273ed9f886259ee752942aef1d827e4f34bf703c62",
-			"noImpact": "The images carry a newer Bun. Services, roles, volumes and upgrade steps stay as documented."
+			"sourceDigest": "c546c5b7d07d1f263565ce66d043040b5e541a6977c0ae6a0f88de472214349e",
+			"noImpact": "The Zero image build uses pnpm 11.29.2. Services, roles, volumes and upgrade steps stay as documented."
 		},
 		"native": {
 			"sourceDigest": "a33eb5e849e0e90bc394fc459bc6f88987d1ff4d83d8eace62e142ab1ed162b4",

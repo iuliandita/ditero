@@ -35,7 +35,7 @@ FROM rocicorp/zero:1.11.6@sha256:bb71781089822124b4ca66de9979fbc99f1a9c884ed0a25
 FROM node:22.23.3-alpine3.24@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS zero-node
 
 FROM zero-node AS zero-deps
-RUN corepack enable && corepack prepare pnpm@11.11.0 --activate
+RUN corepack enable && corepack prepare pnpm@11.29.2 --activate
 WORKDIR /opt/zero-deps
 COPY deploy/docker/zero-runtime/package.json deploy/docker/zero-runtime/pnpm-lock.yaml deploy/docker/zero-runtime/pnpm-workspace.yaml ./
 COPY deploy/docker/zero-runtime/patches ./patches
