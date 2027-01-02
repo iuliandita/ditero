@@ -1815,6 +1815,7 @@ it("browser: saved private keys open after a cold offline start", async () => {
 	await browserMount(false, true);
 	await browserUnlock();
 	await waitForRender("private key opened", privateOpen);
+	expect(value.privateOffline).toBe(false);
 	expect(savedPrivate()).not.toContain(encodeBytes(PRIVATE_WDK));
 	browserUnmount();
 	browserOnline = false;
@@ -1822,10 +1823,49 @@ it("browser: saved private keys open after a cold offline start", async () => {
 	await browserMount(true);
 	expect(value.state).toBe("locked");
 	expect(privateOpen()).toBe(false);
+	expect(value.privateOffline).toBe(false);
 	await browserUnlock();
 	await waitForRender("private key opened offline", privateOpen);
 	expect(value.offlineKeyCount).toBe(2);
+	expect(value.privateOffline).toBe(true);
 	expect(fixture.browserFetcher).not.toHaveBeenCalled();
+	value.lockNow();
+	await settle();
+	expect(value.privateOffline).toBe(false);
+});
+
+it("browser: ordinary keys alone do not open the private workspaces offline", async () => {
+	await browserSetup();
+	await browserMount();
+	await browserUnlock();
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(true);
+	await browserUnlock();
+	expect(value.offlineKeyCount).toBe(1);
+	expect(value.privateOffline).toBe(false);
+});
+
+it.each([
+	401, 403,
+])("browser: a %i after an offline unlock ends the offline private workspaces", async (status) => {
+	await privateSetup();
+	await browserMount(false, true);
+	await browserUnlock();
+	await waitForRender("private key opened", privateOpen);
+	browserUnmount();
+	browserOnline = false;
+	await browserMount(false, true);
+	await browserUnlock();
+	await waitForRender("private key opened offline", privateOpen);
+	expect(value.privateOffline).toBe(true);
+	const saved = savedPrivate();
+	browserOnline = true;
+	serverStatus = status;
+	await value.refresh();
+	await settle();
+	expect(value.privateOffline).toBe(false);
+	expect(savedPrivate()).toBe(saved);
 });
 
 it.each([

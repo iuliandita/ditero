@@ -7,6 +7,7 @@ import { ReplicacheImpl } from "../../../node_modules/@rocicorp/zero/out/replica
 import {
 	type EarlierEditsScan,
 	findEarlierUnsyncedEdits,
+	mayHoldPrivateEdits,
 	scanEarlierUnsyncedEdits,
 	withoutCopies,
 } from "./earlier-edits.ts";
@@ -16,6 +17,7 @@ async function earlierClient(
 	name: string,
 	edits: number,
 	schemaVersion = "51.earlier",
+	mutator = "write",
 ) {
 	const rep = new ReplicacheImpl(
 		{
@@ -23,8 +25,9 @@ async function earlierClient(
 			schemaVersion,
 			kvStore: "idb",
 			mutators: {
-				write: async (tx: { set(key: string, value: string): Promise<void> }) =>
-					await tx.set("edit", randomUUID()),
+				[mutator]: async (tx: {
+					set(key: string, value: string): Promise<void>;
+				}) => await tx.set("edit", randomUUID()),
 			},
 			logSinks: [],
 		},
@@ -35,7 +38,7 @@ async function earlierClient(
 			enablePullAndPushInOpen: false,
 		},
 	);
-	for (let i = 0; i < edits; i++) await rep.mutate.write();
+	for (let i = 0; i < edits; i++) await rep.mutate[mutator]?.();
 	await rep.persist();
 	await rep.close();
 	return rep.idbName;
@@ -65,6 +68,25 @@ it("ignores drained databases, other accounts and scopes, and itself", async () 
 	).toEqual([]);
 	const self = await earlierClient(`zero-${randomUUID()}-key`, 1);
 	expect(await findEarlierUnsyncedEdits(self)).toEqual([]);
+});
+
+it("knows whether private edits wait, in any database of the account", async () => {
+	const user = randomUUID();
+	expect(await mayHoldPrivateEdits(user)).toBe(false);
+	await earlierClient(`zero-${user}-a`, 2);
+	await earlierClient(`zero-${user}-a`, 0, "51.drained", "privateList.create");
+	await earlierClient(
+		`zero-${randomUUID()}-a`,
+		1,
+		"52.x",
+		"privateList.create",
+	);
+	expect(await mayHoldPrivateEdits(user)).toBe(false);
+	await earlierClient(`zero-${user}-b`, 1, "52.x", "privateList.create");
+	expect(await mayHoldPrivateEdits(user)).toBe(true);
+	// Databases that cannot be listed may hold some.
+	const unlisted = { databases: () => Promise.reject(new Error("denied")) };
+	expect(await mayHoldPrivateEdits(user, unlisted as never)).toBe(true);
 });
 
 it("does not take a missing registry, or one without a store, for a damaged list", async () => {

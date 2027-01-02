@@ -1,4 +1,4 @@
-import { useQuery } from "@rocicorp/zero/react";
+import { useQuery, useZero } from "@rocicorp/zero/react";
 import { Circle, CircleCheck, Lock } from "lucide-react";
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
@@ -47,11 +47,21 @@ export function PrivateRowsSync({
 	const [lists, listDetails] = useQuery(queries.privateLists.mine());
 	const [tasks, taskDetails] = useQuery(queries.privateTasks.mine());
 	const [habitLogs] = useQuery(queries.privateHabitLogs.mine());
-	const complete =
-		listDetails.type === "complete" && taskDetails.type === "complete";
+	const offline = useZero().server === null;
+	const complete = [listDetails, taskDetails].every(
+		({ type }) => type === "complete" || (offline && type === "cached"),
+	);
 	const rows = useMemo(
-		() => ({ workspaces, memberships, lists, tasks, habitLogs, complete }),
-		[workspaces, memberships, lists, tasks, habitLogs, complete],
+		() => ({
+			workspaces,
+			memberships,
+			lists,
+			tasks,
+			habitLogs,
+			complete,
+			offline,
+		}),
+		[workspaces, memberships, lists, tasks, habitLogs, complete, offline],
 	);
 	const workspaceIds = useMemo(
 		() => workspaces.map(({ id }) => id),
@@ -105,6 +115,24 @@ function KeyNotice({
 		);
 	return null;
 }
+
+const OfflineNotice = ({ rows }: { rows: PrivateRows }) =>
+	rows.offline ? (
+		<p
+			role="status"
+			data-testid="private-offline-note"
+			className="p-2 text-sm text-muted-foreground"
+		>
+			{rows.complete
+				? m.private_offline_saved()
+				: m.private_offline_incomplete()}
+		</p>
+	) : null;
+
+// What to say instead of rows that are not here. Nothing loads while offline,
+// and the notice above already says that some may be missing.
+const missing = (rows: PrivateRows, none: string) =>
+	rows.complete ? none : rows.offline ? null : m.app_loading();
 
 const seen = new WeakMap<Element, (visible: boolean) => void>();
 let observer: IntersectionObserver | undefined;
@@ -185,6 +213,7 @@ export function PrivateLists({
 			{!collapsed && (
 				<div className="px-2 text-sm">
 					<UnlockToRead userId={userId} message={m.private_lists_locked()} />
+					<OfflineNotice rows={rows} />
 					<KeyNotice
 						userId={userId}
 						workspaceIds={rows.workspaces.map(({ id }) => id)}
@@ -295,9 +324,12 @@ export function PrivateListView({
 				{onBack && <BackButton onClick={onBack} />}
 				<UnlockToRead userId={userId} message={m.private_lists_locked()} />
 				{!locked && (
-					<p className="text-muted-foreground">
-						{rows.complete ? m.private_list_not_found() : m.app_loading()}
-					</p>
+					<>
+						<OfflineNotice rows={rows} />
+						<p className="text-muted-foreground">
+							{missing(rows, m.private_list_not_found())}
+						</p>
+					</>
 				)}
 			</section>
 		);
@@ -335,11 +367,10 @@ function OpenList({
 					<FieldText state={title} />
 				</h1>
 			</header>
+			<OfflineNotice rows={rows} />
 			<KeyNotice userId={userId} workspaceIds={[list.workspaceId]} />
 			{visible.length + completed.length === 0 && (
-				<p className="text-muted-foreground">
-					{rows.complete ? m.list_empty() : m.app_loading()}
-				</p>
+				<p className="text-muted-foreground">{missing(rows, m.list_empty())}</p>
 			)}
 			<TaskPages {...page} tasks={visible} />
 			<CompletedSection

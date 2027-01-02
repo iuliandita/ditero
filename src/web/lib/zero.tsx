@@ -17,9 +17,11 @@ import { EarlierEditsNotice } from "../components/shell/EarlierEditsNotice.tsx";
 import { Button } from "../components/ui/button.tsx";
 import { PrivateKarmaEventsProvider } from "../hooks/useKarma.ts";
 import { ConnectionRequiredError } from "./connection-required.ts";
+import { createOfflineKeyStore } from "./e2e/offline-store.ts";
 import {
 	discardDamagedCopy,
 	type EarlierEditsScan,
+	mayHoldPrivateEdits,
 	readEarlierUnsyncedEdits,
 	scanOnceOpen,
 	withoutCopies,
@@ -100,6 +102,10 @@ export function useSyncTracker(): SyncTracker {
 	return tracker;
 }
 
+// This server would refuse the private edits that wait here, and they would be
+// lost with the refusal.
+class PrivateSyncBlockedError extends Error {}
+
 export function AppZeroProvider({
 	userID,
 	runtime = browserZeroRuntime,
@@ -145,8 +151,12 @@ export function AppZeroProvider({
 		retryPending.current = true;
 		setRetrying(true);
 		try {
-			await retireZeroClients();
-			if (!connectionFailed) setStartupFailed(false);
+			// Without a connection the only client is the one that reads offline. It
+			// stays until the server has answered.
+			if (!connectionFailed) {
+				await retireZeroClients();
+				setStartupFailed(false);
+			}
 			setStartupAttempt((n) => n + 1);
 		} catch (error) {
 			setRetirementError(error);
@@ -183,6 +193,21 @@ export function AppZeroProvider({
 				runtime.fetchConfig(),
 				runtime.getAuth(userID),
 			]);
+			if (
+				runtime.kind === "browser" &&
+				createOfflineKeyStore(userID).privateRevision() !== null &&
+				config.privateWorkspaces !== true &&
+				(await mayHoldPrivateEdits(userID))
+			)
+				throw new PrivateSyncBlockedError("Private edits wait on this device");
+			if (cancelled) return;
+			if (connectionFailed) {
+				// Takes the offline lists off the screen before their client closes.
+				setStartupFailed(false);
+				setConnectionFailed(false);
+				// A failure is reported by the wait below.
+				await retireZeroClients({ retryFailed: false }).catch(() => {});
+			}
 			const created = await createAfterZeroRetirement(
 				userID,
 				() => {
@@ -458,7 +483,9 @@ export function AppZeroProvider({
 				<p role="alert">
 					{startupSaveFailed
 						? retirementErrorMessage(retirementError)
-						: m.mutation_failed()}
+						: retirementError instanceof PrivateSyncBlockedError
+							? m.private_sync_blocked()
+							: m.mutation_failed()}
 				</p>
 				<Button disabled={retrying} onClick={() => void retryStartup()}>
 					{m.action_retry()}

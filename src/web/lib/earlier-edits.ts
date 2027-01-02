@@ -1,3 +1,4 @@
+import { isPrivateMutator } from "../../domain/private-mutation-input.ts";
 import {
 	type EarlierEditRecovery,
 	readRecoveryGroups,
@@ -825,4 +826,31 @@ export async function readEarlierUnsyncedEdits(
 	}
 	signal?.throwIfAborted();
 	return result;
+}
+
+// Whether edits in private workspaces may still wait on this device. Call while
+// no client that can edit runs here: it could hold some that are not saved yet.
+export async function mayHoldPrivateEdits(
+	userID: string,
+	idb: IDBFactory = indexedDB,
+): Promise<boolean> {
+	const databases = await accountDatabases(userID, undefined, idb).catch(
+		() => null,
+	);
+	if (!databases) return true;
+	const scopes = new Map(
+		databases.map(({ name }) => [databaseScope(name), name]),
+	);
+	for (const name of scopes.values()) {
+		const { edits, incomplete } = await readEarlierUnsyncedEdits(name, {
+			idb,
+			inMemory: true,
+		});
+		if (
+			incomplete ||
+			edits.some(({ mutator }) => mutator !== null && isPrivateMutator(mutator))
+		)
+			return true;
+	}
+	return false;
 }

@@ -71,6 +71,8 @@ export type KeyringContextValue = {
 	lockedByTimeout: boolean;
 	offline: boolean;
 	offlineKeyCount: number;
+	/** True while a private key saved on this device is open without a server. */
+	privateOffline?: boolean;
 	workspaceKeysUnavailable?: boolean;
 	hasSavedCopy?: boolean;
 	storageUnavailable: boolean;
@@ -1019,10 +1021,11 @@ export function KeyringProvider({
 	]);
 	useLayoutEffect(() => () => withdraw.current?.(), []);
 
+	const privateKeyCount = privateKeys?.opened().length ?? 0;
 	const openedKeyCount =
-		state === "ready"
-			? offlineKeyCount + (privateKeys?.opened().length ?? 0)
-			: 0;
+		state === "ready" ? offlineKeyCount + privateKeyCount : 0;
+	const privateOffline =
+		state === "ready" && identityMode === "offline" && privateKeyCount > 0;
 	const value = useMemo<KeyringContextValue>(
 		() => ({
 			runtime,
@@ -1037,6 +1040,7 @@ export function KeyringProvider({
 			lockedByTimeout,
 			offline: offlineOnly || identityMode === "offline",
 			offlineKeyCount: openedKeyCount,
+			privateOffline,
 			workspaceKeysUnavailable:
 				workspaceRead === "unavailable" ||
 				workspaceRead === "reconciliation-failed",
@@ -1265,6 +1269,7 @@ export function KeyringProvider({
 			offlineStore,
 			openedKeyCount,
 			privateKeys,
+			privateOffline,
 			ready,
 			refresh,
 			retireWorkspaceKeys,

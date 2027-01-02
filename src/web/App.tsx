@@ -4,6 +4,7 @@ import { m } from "../paraglide/messages.js";
 import { ConnectionRequired } from "./components/ConnectionRequired.tsx";
 import { OfflineUnlock } from "./components/e2e/OfflineUnlock.tsx";
 import { UnlockDialog } from "./components/e2e/UnlockDialog.tsx";
+import { OfflinePrivateWorkspace } from "./components/private/OfflinePrivateWorkspace.tsx";
 import { BootSkeleton } from "./components/shell/AppSkeleton.tsx";
 import { HeldEditsNotice } from "./components/shell/HeldEditsNotice.tsx";
 import { ConfirmProvider } from "./components/ui/confirm.tsx";
@@ -203,7 +204,10 @@ function BrowserAccount({
 	const [privateWorkspaces, setPrivateWorkspaces] = useState(false);
 	const [afterUnlock, setAfterUnlock] = useState<(() => void) | null>(null);
 	const unlock = (
-		<OfflineUnlock onRequestUnlock={(focus) => setAfterUnlock(() => focus)} />
+		<>
+			<OfflineUnlock onRequestUnlock={(focus) => setAfterUnlock(() => focus)} />
+			<OfflinePrivateWorkspace />
+		</>
 	);
 	return (
 		<KeyringProvider
