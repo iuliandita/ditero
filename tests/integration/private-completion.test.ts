@@ -730,11 +730,7 @@ test("private relative recurrence refuses consumption beyond the database intege
 	const occurrence = { consumed: 2_147_483_647, start: dueAt };
 	expect(
 		await push(token, edit("privateTask.complete", { ...ref, occurrence })),
-	).toEqual([{ error: "app", message: "private write failed" }]);
-	expect(console.warn).toHaveBeenCalledWith("private write failed", {
-		mutator: "privateTask.complete",
-		code: "unknown",
-	});
+	).toEqual([{ error: "app", message: "private task has no next occurrence" }]);
 	expect(await storedTask(task.id)).toMatchObject({
 		due_at: new Date(dueAt),
 		recurrence_consumed: 2_147_483_647,

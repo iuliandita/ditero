@@ -88,7 +88,10 @@ async function offline(run: (zero: Zero<typeof schema>) => Promise<void>) {
 }
 
 const ok = { type: "success" };
-const refused = { type: "error", error: { type: "app" } };
+const refused = {
+	type: "error",
+	error: { type: "app", details: { refused: true } },
+};
 const ref = (id: string, space = workspaceId, keyVersion = 1) => ({
 	id,
 	workspaceId: space,

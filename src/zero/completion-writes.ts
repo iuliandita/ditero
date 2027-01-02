@@ -11,6 +11,7 @@ import { PRIVATE_ID_PREFIX } from "../domain/private-id.ts";
 import { newPrivateId } from "../domain/private-workspace.ts";
 import { randomId } from "../domain/random-id.ts";
 import { transitionRecurrence } from "../domain/recurrence.ts";
+import { PrivateWriteError } from "./private-authority.ts";
 import {
 	type HabitLog,
 	type List,
@@ -22,6 +23,17 @@ import { appendZeroCompletionEvent } from "./task-completion-history.ts";
 
 type Tx = Transaction<Schema>;
 type Scope = "standard" | "private";
+
+// The public API matches on the messages of the standard errors.
+function refusal(
+	scope: Scope,
+	reason: "repeat" | "habit",
+	message: string,
+): Error {
+	return scope === "private"
+		? new PrivateWriteError(reason)
+		: new Error(message);
+}
 
 function scopedRowId(scope: Scope): string {
 	return scope === "private" ? newPrivateId() : randomId();
@@ -209,7 +221,7 @@ async function recurrenceTransition(
 	actionAt: number,
 	scope: Scope,
 ) {
-	if (!task.rrule) throw new Error("not a recurring task");
+	if (!task.rrule) throw refusal(scope, "repeat", "not a recurring task");
 	if (
 		scope === "private" &&
 		task.recurrenceRelative &&
@@ -244,14 +256,14 @@ async function recurrenceTransition(
 		new Date(actionAt),
 	);
 	if (result.status === "capped" || result.status === "needs-start")
-		throw new Error(`recurrence ${result.status}`);
+		throw refusal(scope, "repeat", `recurrence ${result.status}`);
 	const dueAt = result.series.dueAt?.getTime() ?? null;
 	if (
 		scope === "private" &&
 		((dueAt !== null && !Number.isFinite(dueAt)) ||
 			(result.series.consumed ?? 0) > 2_147_483_647)
 	)
-		throw new Error("recurrence out of range");
+		throw new PrivateWriteError("repeat");
 	return {
 		dueAt,
 		recurrenceAnchorAt: result.series.anchorAt?.getTime() ?? null,
@@ -270,7 +282,8 @@ export async function applyTaskCompletion(
 	scope: Scope,
 	actionAt = now,
 ): Promise<void> {
-	if (kind === "habits") throw new Error("habits complete via habit.log");
+	if (kind === "habits")
+		throw refusal(scope, "habit", "habits complete via habit.log");
 	if (task.done) return;
 	const transition = task.rrule
 		? await recurrenceTransition(tx, task, now, actionAt, scope)
@@ -317,8 +330,9 @@ export async function applyOccurrenceSkip(
 	scope: Scope,
 	actionAt = now,
 ): Promise<void> {
-	if (!task.rrule) throw new Error("not a recurring task");
-	if (kind === "habits") throw new Error("habits skip via habit.log");
+	if (!task.rrule) throw refusal(scope, "repeat", "not a recurring task");
+	if (kind === "habits")
+		throw refusal(scope, "habit", "habits skip via habit.log");
 	if (task.done) return;
 	const transition = await recurrenceTransition(tx, task, now, actionAt, scope);
 	await tx.mutate.task.update({ id: task.id, ...transition });

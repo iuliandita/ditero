@@ -243,6 +243,7 @@ const [listId, habitsId, taskId, habitId, newId] = Array.from(
 ) as [string, string, string, string, string];
 const day = { workspaceId, habitId, date: "2027-01-02" };
 const first = { consumed: 0, start: Date.UTC(2027, 0, 2) };
+const today = { consumed: 0, start: null };
 const everyEdit: { [Name in PrivateMutationName]: PrivateEdit<Name> } = {
 	"privateList.create": edits.list(newId),
 	"privateList.update": {
@@ -365,7 +366,7 @@ it("names the habit when its log cannot be saved", async () => {
 	expect(queue.getSnapshot().failed).toEqual({
 		workspaceId,
 		id: habitId,
-		reason: "local",
+		reason: "refused",
 	});
 });
 
@@ -483,29 +484,90 @@ it("sends nothing when sealing returns readable text", async () => {
 	expect(mutate).not.toHaveBeenCalled();
 });
 
-it("stops when Zero refuses an edit locally, and goes on only after a discard", async () => {
-	const { sent, queue, keys } = await setup();
-	const [missing, listId] = [newPrivateId(), newPrivateId()];
-	const orphan = queue.enqueue(edits.notes(missing, "kept"), keys);
-	const behind = queue.enqueue(edits.list(listId), keys);
-	await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
-	expect(queue.getSnapshot().failed).toEqual({
+const yearly = {
+	name: "privateTask.update" as const,
+	args: {
 		workspaceId,
-		id: missing,
-		reason: "local",
-	});
-	expect(queue.unsaved()[0]?.text).toEqual({ notes: "kept" });
-	// Zero stored nothing, so the same sealed bytes may go again.
-	await expect(queue.drain({ retryFailed: true })).rejects.toThrow();
-	expect(names(sent)).toEqual(["privateTask.update", "privateTask.update"]);
-	expect(sent[1]?.args).toEqual(sent[0]?.args);
-
-	queue.discard("first");
-	expect(await orphan.client).toMatchObject({ error: { type: "zero" } });
-	expect(await orphan.server).toMatchObject({ error: { type: "zero" } });
-	expect(await behind.client).toMatchObject(ok);
+		id: taskId,
+		dueAt: Date.UTC(2027, 1, 10),
+		// February never has a 31st.
+		rrule: "FREQ=MONTHLY;INTERVAL=12;BYMONTHDAY=31",
+	},
+};
+it.each<[string, PrivateEdit, PrivateEdit[]?]>([
+	[
+		"in a workspace of someone else",
+		{
+			name: "privateList.delete",
+			args: { workspaceId: newPrivateId(), id: listId },
+		},
+	],
+	[
+		"of a list that is gone",
+		{ ...everyEdit["privateList.delete"], args: { workspaceId, id: newId } },
+	],
+	["of a task that is gone", edits.notes(newId, "kept")],
+	["that creates a row twice", edits.list(habitsId)],
+	["that would reopen a finished task", yearly, [edits.complete(taskId)]],
+	[
+		"to complete a task without a next date",
+		edits.complete(taskId, { consumed: 0, start: yearly.args.dueAt }),
+		[yearly],
+	],
+	["to complete a habit as a task", edits.complete(habitId, today)],
+	[
+		"to skip a habit as a task",
+		{
+			name: "privateTask.skipOccurrence",
+			args: { workspaceId, id: habitId, occurrence: today },
+		},
+	],
+	[
+		"to log a task as a habit",
+		{
+			name: "privateHabit.log",
+			args: { ...day, habitId: taskId, status: "done" },
+		},
+	],
+	[
+		"to log a habit in the future",
+		{
+			name: "privateHabit.log",
+			args: { ...day, date: "9999-01-01", status: "done" },
+		},
+	],
+])("stops for good at an edit %s, until it is discarded", async (_, edit, before = []) => {
+	const { sent, queue, keys } = await setup();
+	const list = edits.list(habitsId, "Habits");
+	for (const ready of [
+		edits.list(listId),
+		{ ...list, args: { ...list.args, kind: "habits" as const } },
+		edits.task(taskId, listId),
+		edits.task(habitId, habitsId, "Habit"),
+		...before,
+	])
+		queue.enqueue(ready, keys);
 	await queue.drain();
-	expect(names(sent)).toHaveLength(3);
+	const count = sent.length;
+
+	const refused = queue.enqueue(edit, keys);
+	const behind = queue.enqueue(edits.list(newPrivateId()), keys);
+	await expect(queue.drain()).rejects.toEqual(new PrivateEditsUnsavedError(2));
+	expect(queue.getSnapshot().failed).toMatchObject({
+		workspaceId: edit.args.workspaceId,
+		reason: "refused",
+	});
+	expect(queue.unsaved()[0]).toMatchObject(edit);
+	expect(queue.retry(keys)).toBe(false);
+	await expect(queue.drain({ retryFailed: true })).rejects.toThrow();
+	// The one behind may depend on it.
+	expect(sent).toHaveLength(count + 1);
+
+	expect(queue.discard("first")).toBe(1);
+	expect(await refused.client).toMatchObject({ error: { type: "zero" } });
+	expect(await refused.server).toMatchObject({ error: { type: "zero" } });
+	expect(await behind.client).toEqual(ok);
+	expect(sent).toHaveLength(count + 2);
 });
 
 it("discards an edit that never finishes sealing, and never sends it", async () => {
@@ -604,13 +666,17 @@ describe("against Zero's own record", () => {
 		}
 	});
 
-	it("can retry an edit refused just after the connection was given up", async () => {
+	it.each([
+		["a refusal", "refused", false],
+		["an error", "local", true],
+	])("sees %s that comes after the connection was given up", async (_, reason, retries) => {
 		const refuse = Promise.withResolvers<void>();
 		const { fn } = mutators.privateTask.update;
 		const update = vi
 			.spyOn(mutators.privateTask.update, "fn")
 			.mockImplementation(async (options) => {
 				await refuse.promise;
+				if (retries) throw new Error("broken");
 				return fn(options);
 			});
 		try {
@@ -634,11 +700,11 @@ describe("against Zero's own record", () => {
 			expect(answers[0]).toMatchObject({ error: { type: "zero" } });
 			refuse.resolve();
 			await expect(queue.drain()).rejects.toThrow(PrivateEditsUnsavedError);
-			expect(queue.getSnapshot().failed?.reason).toBe("local");
+			expect(queue.getSnapshot().failed?.reason).toBe(reason);
 			expect(zero.hasStoredMutation(sent[0]?.args as object)).toBe(false);
-			expect(queue.retry()).toBe(true);
+			expect(queue.retry()).toBe(retries);
 			await queue.drain().catch(() => {});
-			expect(sent).toHaveLength(2);
+			expect(sent).toHaveLength(retries ? 2 : 1);
 		} finally {
 			update.mockRestore();
 		}
@@ -669,6 +735,8 @@ describe("against Zero's own record", () => {
 			expect(queue.retry()).toBe(true);
 			expect(await create.client).toEqual(ok);
 			expect(sent).toHaveLength(2);
+			// The same sealed bytes.
+			expect(sent[1]?.args).toBe(sent[0]?.args);
 			expect(await zero.pendingMutations()).toBe(2);
 		} finally {
 			write.mockRestore();

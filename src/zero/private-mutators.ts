@@ -1,5 +1,6 @@
 import { defineMutator, type Transaction } from "@rocicorp/zero";
 import type { z } from "zod";
+import { MutatorError } from "../domain/mutator-error.ts";
 import {
 	isCurrentOccurrence,
 	plausibleActionTime,
@@ -9,6 +10,7 @@ import {
 	parsePrivateEdit,
 	privateMutationInputs,
 } from "../domain/private-mutation-input.ts";
+import { markRefused } from "../domain/private-refusal.ts";
 import { initialRRule } from "../domain/recurrence.ts";
 import {
 	applyHabitChange,
@@ -45,18 +47,28 @@ function definePrivateMutator<Name extends PrivateMutationName>(
 ) {
 	return {
 		...defineMutator<PrivateInput<Name>>(async ({ tx, ctx, args }) => {
-			const input = parsePrivateEdit(name, args);
-			if (!input) throw new PrivateWriteError("input");
-			await lockPrivateWrite(tx, ctx.id, input);
-			const now = Date.now();
-			// A browser can replay with a corrected clock. Only the server
-			// substitutes receipt time for a bad device clock.
-			const actedAt = "actedAt" in input ? input.actedAt : now;
-			const actionAt =
-				tx.location === "server" && !plausibleActionTime(actedAt, now)
-					? now
-					: actedAt;
-			await execute(tx, ctx.id, input, { now, actionAt });
+			try {
+				const input = parsePrivateEdit(name, args);
+				if (!input) throw new PrivateWriteError("input");
+				await lockPrivateWrite(tx, ctx.id, input);
+				const now = Date.now();
+				// A browser can replay with a corrected clock. Only the server
+				// substitutes receipt time for a bad device clock.
+				const actedAt = "actedAt" in input ? input.actedAt : now;
+				const actionAt =
+					tx.location === "server" && !plausibleActionTime(actedAt, now)
+						? now
+						: actedAt;
+				await execute(tx, ctx.id, input, { now, actionAt });
+			} catch (error) {
+				// Whatever a private mutator refuses on purpose has one of these types.
+				if (
+					tx.location === "client" &&
+					(error instanceof PrivateWriteError || error instanceof MutatorError)
+				)
+					throw markRefused(error);
+				throw error;
+			}
 		}),
 		inputSchema: privateMutationInputs[name],
 	};

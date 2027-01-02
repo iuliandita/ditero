@@ -15,6 +15,7 @@ import {
 	parsePrivateEdit,
 	privateMutationInputs,
 } from "../../domain/private-mutation-input.ts";
+import { isRefusal } from "../../domain/private-refusal.ts";
 import { isValidQuantity } from "../../domain/quantity.ts";
 import { mutators } from "../../zero/mutators.ts";
 import { mutationSucceeded } from "./pref-mutation.ts";
@@ -77,7 +78,8 @@ export type PrivateEditFailure = {
 	workspaceId: string;
 	// The list or task. For a habit's log it is the habit.
 	id: string;
-	reason: "seal" | "local";
+	// "refused" is final: only a discard goes on. The others can be retried.
+	reason: "seal" | "local" | "refused";
 };
 
 // Safe to log: no text.
@@ -294,7 +296,7 @@ export function createPrivateQueue({
 		if (!mutationSucceeded(result)) {
 			if (!isStored(entry.wire)) {
 				entry.sent = false;
-				return "local";
+				return isRefusal(result) ? "refused" : "local";
 			}
 			result = { type: "success" };
 		}
@@ -330,10 +332,11 @@ export function createPrivateQueue({
 
 	// Sends the failed edit again, then the ones behind it. If its key could not
 	// be derived, `keys` supplies a new one. Returns false when there is nothing
-	// to retry or that key is missing.
+	// to retry, that key is missing, or the edit was refused. The edits behind a
+	// refused one may build on it, so they wait until the user discards it.
 	function retry(keys?: UnlockedKeys): boolean {
 		const entry = entries[0];
-		if (!failed || !entry) return false;
+		if (!failed || failed.reason === "refused" || !entry) return false;
 		if (!entry.wire && !entry.key && hasText(entry.edit)) {
 			const unlocked =
 				keys?.userId === userId
