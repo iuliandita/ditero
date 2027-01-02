@@ -66,7 +66,7 @@
 		"@inlang/plugin-message-format": "^4.4.0",
 		"@modelcontextprotocol/server": "2.6.0",
 		"@rocicorp/logger": "^6.2.0",
-		"@rocicorp/zero": "1.11.6",
+		"@rocicorp/zero": "1.14.0",
 		"@sinclair/typebox": "^0.34.49",
 		"better-auth": "1.7.32",
 		"chrono-node": "^2.10.0",

@@ -2,7 +2,7 @@
 	"name": "zero-runtime",
 	"private": true,
 	"dependencies": {
-		"@rocicorp/zero": "1.11.6"
+		"@rocicorp/zero": "1.14.0"
 	},
 	"packageManager": "pnpm@11.11.0"
 }
