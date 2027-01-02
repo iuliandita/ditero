@@ -6,6 +6,7 @@ import {
 	goToSettings,
 	openDetails,
 	openMoreOptions,
+	routeOnce,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -35,26 +36,22 @@ async function captureResponseBody(page: Page, path: string, method: string) {
 			finish = resolve;
 		},
 	);
-	await page.route(
-		url,
-		async (route) => {
-			try {
-				expect(route.request().method()).toBe(method);
-				const actual =
-					method === "GET"
-						? await fetchPortabilityRead(route)
-						: await route.fetch({ timeout: 15_000, maxRetries: 0 });
-				expect(actual.status()).toBe(200);
-				const body = await actual.text();
-				await route.fulfill({ response: actual });
-				finish({ body });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finish({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, url, async (route) => {
+		try {
+			expect(route.request().method()).toBe(method);
+			const actual =
+				method === "GET"
+					? await fetchPortabilityRead(route)
+					: await route.fetch({ timeout: 15_000, maxRetries: 0 });
+			expect(actual.status()).toBe(200);
+			const body = await actual.text();
+			await route.fulfill({ response: actual });
+			finish({ body });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finish({ error });
+		}
+	});
 	const observed = page
 		.waitForResponse(
 			(response) =>
@@ -262,25 +259,21 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 		},
 	);
 	let sourcesFulfilled = false;
-	await page.route(
-		sourcesURL,
-		async (route) => {
-			try {
-				expect(route.request().method()).toBe("GET");
-				observeSources();
-				const actual = await fetchPortabilityRead(route);
-				expect(actual.status()).toBe(200);
-				await heldSources;
-				await route.fulfill({ response: actual });
-				sourcesFulfilled = true;
-				finishSources({ ok: true });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finishSources({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, sourcesURL, async (route) => {
+		try {
+			expect(route.request().method()).toBe("GET");
+			observeSources();
+			const actual = await fetchPortabilityRead(route);
+			expect(actual.status()).toBe(200);
+			await heldSources;
+			await route.fulfill({ response: actual });
+			sourcesFulfilled = true;
+			finishSources({ ok: true });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finishSources({ error });
+		}
+	});
 	const saved = await captureResponseBody(
 		page,
 		"/api/portability/import/plans",
@@ -504,14 +497,14 @@ test("archive import retires prepared file metadata after real keyring expiry", 
 		}),
 	).toBeEnabled({ timeout: DERIVE_TIMEOUT });
 	let interruptedTarget = "";
-	await page.route(
+	await routeOnce(
+		page,
 		"**/api/attachments/migration_*/upload",
 		async (route) => {
 			interruptedTarget =
 				new URL(route.request().url()).pathname.split("/")[3] ?? "";
 			await route.abort();
 		},
-		{ times: 1 },
 	);
 	await reopened
 		.getByRole("button", { name: m.archive_import_transfer(), exact: true })

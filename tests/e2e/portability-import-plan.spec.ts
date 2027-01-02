@@ -6,6 +6,7 @@ import {
 	leaveSettings,
 	openDetails,
 	revealDetails,
+	routeOnce,
 	sidebarLists,
 	signUp,
 	uniqueEmail,
@@ -65,20 +66,16 @@ test("saves and deduplicates a dry run without changing tasks, then discards it"
 		await chooseOption(page, trigger, exported.data.workspaces[0].name);
 	// Lose the response after persistence, then retry the same source identity.
 	let firstId = "";
-	await page.route(
-		"**/api/portability/import/plans",
-		async (route) => {
-			const response = await route.fetch();
-			expect(response.ok()).toBeTruthy();
-			firstId = (await response.json()).id;
-			await route.fulfill({
-				status: 503,
-				contentType: "application/json",
-				body: JSON.stringify({ code: "unavailable" }),
-			});
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, "**/api/portability/import/plans", async (route) => {
+		const response = await route.fetch();
+		expect(response.ok()).toBeTruthy();
+		firstId = (await response.json()).id;
+		await route.fulfill({
+			status: 503,
+			contentType: "application/json",
+			body: JSON.stringify({ code: "unavailable" }),
+		});
+	});
 	await panel.getByRole("button", { name: "Save dry run" }).click();
 	await expect(panel.getByRole("alert")).toContainText("The request failed");
 	const retry = page.waitForResponse(
@@ -104,15 +101,12 @@ test("saves and deduplicates a dry run without changing tasks, then discards it"
 		(await new AxeBuilder({ page }).include("#import-plan").analyze())
 			.violations,
 	).toEqual([]);
-	await page.route(
-		"**/api/portability/import/plans/*/apply",
-		(route) =>
-			route.fulfill({
-				status: 409,
-				contentType: "application/json",
-				body: JSON.stringify({ code: "activation-readiness-limit" }),
-			}),
-		{ times: 1 },
+	await routeOnce(page, "**/api/portability/import/plans/*/apply", (route) =>
+		route.fulfill({
+			status: 409,
+			contentType: "application/json",
+			body: JSON.stringify({ code: "activation-readiness-limit" }),
+		}),
 	);
 	await panel.getByRole("button", { name: "Apply import" }).click();
 	await page.getByTestId("confirm-accept").click();
@@ -338,7 +332,8 @@ test("imports assignments, recovers a lost response, and supports ordinary unass
 	expect((await (await readPortabilityExport(page)).json()).data.tasks).toEqual(
 		original.data.tasks,
 	);
-	await page.route(
+	await routeOnce(
+		page,
 		"**/api/portability/import/plans/*/apply",
 		async (route) => {
 			const response = await route.fetch();
@@ -350,7 +345,6 @@ test("imports assignments, recovers a lost response, and supports ordinary unass
 				body: JSON.stringify({ code: "unavailable" }),
 			});
 		},
-		{ times: 1 },
 	);
 	await apply.click();
 	await page.getByTestId("confirm-accept").click();

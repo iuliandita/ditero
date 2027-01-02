@@ -356,13 +356,13 @@ test("a stored email channel stays expandable and removable after SMTP disappear
 	await expect(emailRow).toContainText(email);
 	// The disclosure's own `disabled` is false (a stored row is not frozen), so a
 	// real user can open it -- but the row's ancestor <section aria-disabled> makes
-	// Playwright's actionability treat every control inside it as not-enabled. force
-	// bypasses that check to exercise the click a real user makes; the React
-	// handler is live either way.
-	await page.getByTestId("channel-email-disclosure").click({ force: true });
+	// Playwright's actionability treat every control inside it as not-enabled. A
+	// forced click would also skip the wait for a stable position and can miss a
+	// row that is still moving, so press the focused control instead.
+	await page.getByTestId("channel-email-disclosure").press("Enter");
 	await expect(page.getByTestId("channel-email-form")).toBeVisible();
 	await expect(page.getByTestId("channel-email-address")).toHaveValue(email);
-	await page.getByTestId("channel-email-remove").click({ force: true });
+	await page.getByTestId("channel-email-remove").press("Enter");
 	// Removed: the row falls back to unconfigured and its disclosure is now
 	// genuinely disabled (frozen: unavailable with nothing stored).
 	await expect(emailRow).toContainText("Not set up", { timeout: 15_000 });

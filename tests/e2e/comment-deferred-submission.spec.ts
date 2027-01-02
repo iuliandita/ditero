@@ -6,6 +6,7 @@ import { installCommentFocusDiagnostics } from "./comment-focus-diagnostics.ts";
 import {
 	openDetails,
 	openMoreOptions,
+	routeOnce,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -558,22 +559,18 @@ test("comment rotation resume never sends a removed deferred file or its capture
 			finalized = resolve;
 			finalizeFailed = reject;
 		});
-		await page.route(
-			"**/api/attachments/finalize",
-			async (route) => {
-				try {
-					const response = await route.fetch();
-					expect(response.ok()).toBe(true);
-					finalized();
-					await heldFinalize;
-					await route.fulfill({ response });
-				} catch (error) {
-					finalizeFailed(error);
-					throw error;
-				}
-			},
-			{ times: 1 },
-		);
+		await routeOnce(page, "**/api/attachments/finalize", async (route) => {
+			try {
+				const response = await route.fetch();
+				expect(response.ok()).toBe(true);
+				finalized();
+				await heldFinalize;
+				await route.fulfill({ response });
+			} catch (error) {
+				finalizeFailed(error);
+				throw error;
+			}
+		});
 		const nextCommitted = page.waitForResponse("**/api/attachments/finalize");
 		const chosenControl = detail.getByTestId("task-detail-title");
 		try {

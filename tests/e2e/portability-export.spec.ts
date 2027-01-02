@@ -9,6 +9,7 @@ import {
 import type { PortableExportV2 } from "../../src/domain/portability/v2.ts";
 import {
 	goToSettings,
+	routeOnce,
 	sidebarLists,
 	signUp,
 	uniqueEmail,
@@ -31,10 +32,8 @@ test("downloads a versioned account export with explicit limits", async ({
 		contentType: "image/png",
 	});
 	// Another read of this account holds the one admitted slot.
-	await page.route(
-		"**/api/portability/export?version=2",
-		(route) => route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
-		{ times: 1 },
+	await routeOnce(page, "**/api/portability/export?version=2", (route) =>
+		route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
 	);
 	const downloadPromise = page.waitForEvent("download");
 	await panel.getByRole("button", { name: "Download JSON" }).click();
@@ -226,7 +225,8 @@ test("waits for a held real mutation before downloading its saved task", async (
 	const heldResponse = new Promise<void>((resolve) => {
 		releaseResponse = resolve;
 	});
-	await page.route(
+	await routeOnce(
+		page,
 		"**/api/portability/export?version=2",
 		async (route) => {
 			const response = await fetchPortabilityRead(route);
@@ -234,7 +234,6 @@ test("waits for a held real mutation before downloading its saved task", async (
 			await heldResponse;
 			await route.fulfill({ response });
 		},
-		{ times: 1 },
 	);
 	const file = page.waitForEvent("download");
 	pushes.release();

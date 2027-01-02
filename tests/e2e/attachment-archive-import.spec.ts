@@ -14,6 +14,7 @@ import {
 	leaveSettings,
 	openDetails,
 	openMoreOptions,
+	routeOnce,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -108,23 +109,19 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 			finishCapture = resolve;
 		},
 	);
-	await page.route(
-		exportURL,
-		async (route: Route) => {
-			try {
-				expect(route.request().method()).toBe("GET");
-				const actual = await fetchPortabilityRead(route);
-				expect(actual.status()).toBe(200);
-				const body = await actual.text();
-				await route.fulfill({ response: actual });
-				finishCapture({ body });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finishCapture({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, exportURL, async (route: Route) => {
+		try {
+			expect(route.request().method()).toBe("GET");
+			const actual = await fetchPortabilityRead(route);
+			expect(actual.status()).toBe(200);
+			const body = await actual.text();
+			await route.fulfill({ response: actual });
+			finishCapture({ body });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finishCapture({ error });
+		}
+	});
 	const contentResponse = page.waitForResponse(exportURL).then(
 		(actual) => ({ actual }),
 		(error: unknown) => ({ error }),
@@ -247,23 +244,19 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 			finishParentCapture = resolve;
 		},
 	);
-	await page.route(
-		matchesParentsURL,
-		async (route: Route) => {
-			try {
-				expect(route.request().method()).toBe("GET");
-				const actual = await fetchPortabilityRead(route);
-				expect(actual.status()).toBe(200);
-				const body = await actual.text();
-				await route.fulfill({ response: actual });
-				finishParentCapture({ body });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finishParentCapture({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, matchesParentsURL, async (route: Route) => {
+		try {
+			expect(route.request().method()).toBe("GET");
+			const actual = await fetchPortabilityRead(route);
+			expect(actual.status()).toBe(200);
+			const body = await actual.text();
+			await route.fulfill({ response: actual });
+			finishParentCapture({ body });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finishParentCapture({ error });
+		}
+	});
 	const parentsResponse = page
 		.waitForResponse(
 			(response) =>
@@ -353,23 +346,19 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 		)
 			finalizeCalls++;
 	});
-	await page.route(
-		"**/api/attachments/finalize",
-		async (route) => {
-			const actual = await route.fetch();
-			expect(actual.status()).toBe(200);
-			const receipt = await actual.json();
-			expect(receipt.state).toBe("committed");
-			expect(receipt.id).toMatch(/^migration_/);
-			committedId = receipt.id;
-			await route.fulfill({
-				status: 503,
-				contentType: "application/json",
-				body: JSON.stringify({ code: "unavailable" }),
-			});
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, "**/api/attachments/finalize", async (route) => {
+		const actual = await route.fetch();
+		expect(actual.status()).toBe(200);
+		const receipt = await actual.json();
+		expect(receipt.state).toBe("committed");
+		expect(receipt.id).toMatch(/^migration_/);
+		committedId = receipt.id;
+		await route.fulfill({
+			status: 503,
+			contentType: "application/json",
+			body: JSON.stringify({ code: "unavailable" }),
+		});
+	});
 	const reservationURL = new URL(
 		`/api/portability/import/plans/${job.id}/attachment-reservations`,
 		page.url(),
@@ -382,23 +371,19 @@ test("archive import: exact exported v2 pair commits to its applied parent after
 	>((resolve) => {
 		finishReservation = resolve;
 	});
-	await page.route(
-		reservationURL,
-		async (route: Route) => {
-			try {
-				expect(route.request().method()).toBe("POST");
-				const actual = await route.fetch({ timeout: 15_000, maxRetries: 0 });
-				expect(actual.status()).toBe(200);
-				const body: unknown = await actual.json();
-				await route.fulfill({ response: actual });
-				finishReservation({ body });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finishReservation({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, reservationURL, async (route: Route) => {
+		try {
+			expect(route.request().method()).toBe("POST");
+			const actual = await route.fetch({ timeout: 15_000, maxRetries: 0 });
+			expect(actual.status()).toBe(200);
+			const body: unknown = await actual.json();
+			await route.fulfill({ response: actual });
+			finishReservation({ body });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finishReservation({ error });
+		}
+	});
 	const reserved = page
 		.waitForResponse(
 			(response) =>

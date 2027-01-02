@@ -1,6 +1,7 @@
 import { type BrowserContext, expect, type Page, test } from "@playwright/test";
 import {
 	goToSettings,
+	routeOnce,
 	signUp,
 	uniqueEmail,
 	waitWorkspaceReady,
@@ -67,15 +68,11 @@ test("an open enrollment keeps its recovery code when the connection drops", asy
 	await expect(page.getByTestId("e2e-status")).toHaveText(
 		"Encryption is not set up on this account yet.",
 	);
-	await page.route(
-		"**/api/e2e/enroll",
-		async (route) => {
-			const response = await route.fetch();
-			expect(response.ok()).toBe(true);
-			await route.abort();
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, "**/api/e2e/enroll", async (route) => {
+		const response = await route.fetch();
+		expect(response.ok()).toBe(true);
+		await route.abort();
+	});
 	await page.getByTestId("e2e-recovery-confirm").fill(code);
 	await page.getByTestId("e2e-recovery-submit").click();
 	await expect(page.getByTestId("e2e-recovery-error")).toBeVisible();
@@ -147,15 +144,11 @@ test("recovery keeps the replacement code when the save reply is lost", async ({
 	await page.route("**/api/e2e/identity", async (route) =>
 		route.fulfill({ response: await route.fetch() }),
 	);
-	await page.route(
-		"**/api/e2e/rewrap",
-		async (route) => {
-			expect((await route.fetch()).ok()).toBe(true);
-			await releaseReply.promise;
-			await route.abort();
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, "**/api/e2e/rewrap", async (route) => {
+		expect((await route.fetch()).ok()).toBe(true);
+		await releaseReply.promise;
+		await route.abort();
+	});
 	let issued: string;
 	try {
 		await page.getByTestId("e2e-recover-reset-submit").click();
@@ -186,9 +179,7 @@ test("recovery keeps the replacement code when the save reply is lost", async ({
 		.toBe(true);
 
 	// An inaccessible identity cannot establish which code is current yet.
-	await page.route("**/api/e2e/identity", (route) => route.abort(), {
-		times: 1,
-	});
+	await routeOnce(page, "**/api/e2e/identity", (route) => route.abort());
 	await page.getByTestId("e2e-recover-confirm").fill(issued);
 	await Promise.all([
 		page.waitForEvent("requestfailed", {
@@ -217,10 +208,8 @@ test("recovery can close after an unverified save without unlocking", async ({
 	);
 	await page.getByTestId("e2e-recover-reset-submit").click();
 	const issued = await readCode(page);
-	await page.route(
-		"**/api/e2e/identity/recovery",
-		(route) => route.fulfill({ status: 401 }),
-		{ times: 1 },
+	await routeOnce(page, "**/api/e2e/identity/recovery", (route) =>
+		route.fulfill({ status: 401 }),
 	);
 	await page.getByTestId("e2e-recover-confirm").fill(issued);
 	await page.getByTestId("e2e-recover-confirm-submit").click();
@@ -244,14 +233,10 @@ for (const status of [503, 400, 409]) {
 		test.setTimeout(90_000);
 		const previous = await beginRecoveryReset(page);
 		const releaseReply = Promise.withResolvers<void>();
-		await page.route(
-			"**/api/e2e/rewrap",
-			async (route) => {
-				await releaseReply.promise;
-				await route.fulfill({ status });
-			},
-			{ times: 1 },
-		);
+		await routeOnce(page, "**/api/e2e/rewrap", async (route) => {
+			await releaseReply.promise;
+			await route.fulfill({ status });
+		});
 		let issued: string;
 		try {
 			await page.getByTestId("e2e-recover-reset-submit").click();
@@ -276,16 +261,12 @@ test("recovery keeps a saved code when a repeated save returns 409", async ({
 }) => {
 	test.setTimeout(90_000);
 	const previous = await beginRecoveryReset(page);
-	await page.route(
-		"**/api/e2e/rewrap",
-		async (route) => {
-			expect((await route.fetch()).ok()).toBe(true);
-			const repeated = await route.fetch();
-			expect(repeated.status()).toBe(409);
-			await route.fulfill({ response: repeated });
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, "**/api/e2e/rewrap", async (route) => {
+		expect((await route.fetch()).ok()).toBe(true);
+		const repeated = await route.fetch();
+		expect(repeated.status()).toBe(409);
+		await route.fulfill({ response: repeated });
+	});
 	await page.getByTestId("e2e-recover-reset-submit").click();
 	const issued = await readCode(page);
 	expect(issued === previous).toBe(false);
@@ -397,20 +378,16 @@ for (const kind of ["lost response", "conflict"] as const) {
 		await page.route("**/api/e2e/identity", async (route) =>
 			route.fulfill({ response: await route.fetch() }),
 		);
-		await page.route(
-			"**/api/e2e/rewrap",
-			async (route) => {
-				const committed = await route.fetch();
-				expect(committed.status()).toBe(200);
-				if (kind === "lost response") await route.abort();
-				else {
-					const conflict = await route.fetch();
-					expect(conflict.status()).toBe(409);
-					await route.fulfill({ status: conflict.status() });
-				}
-			},
-			{ times: 1 },
-		);
+		await routeOnce(page, "**/api/e2e/rewrap", async (route) => {
+			const committed = await route.fetch();
+			expect(committed.status()).toBe(200);
+			if (kind === "lost response") await route.abort();
+			else {
+				const conflict = await route.fetch();
+				expect(conflict.status()).toBe(409);
+				await route.fulfill({ status: conflict.status() });
+			}
+		});
 		await page.getByTestId("e2e-change-passphrase").click();
 		await page.getByTestId("e2e-current-passphrase").fill(PASSPHRASE);
 		await page.getByTestId("e2e-new-passphrase").fill(NEW_PASSPHRASE);

@@ -19,6 +19,7 @@ import {
 	openMobileLists,
 	openMoreOptions,
 	openWorkspaceSwitcher,
+	routeOnce,
 	signUp,
 	switchWorkspace,
 	uniqueEmail,
@@ -479,23 +480,19 @@ test("archive export: locked desktop keys and two authenticated explicit downloa
 			finishCapture = resolve;
 		},
 	);
-	await page.route(
-		exportURL,
-		async (route: Route) => {
-			try {
-				expect(route.request().method()).toBe("GET");
-				const actual = await fetchPortabilityRead(route);
-				expect(actual.status()).toBe(200);
-				const body = await actual.text();
-				await route.fulfill({ response: actual });
-				finishCapture({ body });
-			} catch (error) {
-				await route.abort().catch(() => {});
-				finishCapture({ error });
-			}
-		},
-		{ times: 1 },
-	);
+	await routeOnce(page, exportURL, async (route: Route) => {
+		try {
+			expect(route.request().method()).toBe("GET");
+			const actual = await fetchPortabilityRead(route);
+			expect(actual.status()).toBe(200);
+			const body = await actual.text();
+			await route.fulfill({ response: actual });
+			finishCapture({ body });
+		} catch (error) {
+			await route.abort().catch(() => {});
+			finishCapture({ error });
+		}
+	});
 	const response = page.waitForResponse(exportURL).then(
 		(actual) => ({ actual }),
 		(error: unknown) => ({ error }),
@@ -560,23 +557,19 @@ test("archive export: coarse mobile dark selection, geometry and authenticated p
 				finishCapture = resolve;
 			},
 		);
-		await page.route(
-			exportURL,
-			async (route: Route) => {
-				try {
-					expect(route.request().method()).toBe("GET");
-					const actual = await fetchPortabilityRead(route);
-					expect(actual.status()).toBe(200);
-					const body = await actual.text();
-					await route.fulfill({ response: actual });
-					finishCapture({ body });
-				} catch (error) {
-					await route.abort().catch(() => {});
-					finishCapture({ error });
-				}
-			},
-			{ times: 1 },
-		);
+		await routeOnce(page, exportURL, async (route: Route) => {
+			try {
+				expect(route.request().method()).toBe("GET");
+				const actual = await fetchPortabilityRead(route);
+				expect(actual.status()).toBe(200);
+				const body = await actual.text();
+				await route.fulfill({ response: actual });
+				finishCapture({ body });
+			} catch (error) {
+				await route.abort().catch(() => {});
+				finishCapture({ error });
+			}
+		});
 		const response = page.waitForResponse(exportURL).then(
 			(actual) => ({ actual }),
 			(error: unknown) => ({ error }),
@@ -767,10 +760,8 @@ test("archive export: accepted writes wait and closing cancels a real content re
 		await page.unroute("**/api/portability/export?version=2");
 	}
 	// Another read of this account holds the one admitted slot.
-	await page.route(
-		"**/api/portability/export?version=2",
-		(route) => route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
-		{ times: 1 },
+	await routeOnce(page, "**/api/portability/export?version=2", (route) =>
+		route.fulfill({ status: 429, headers: { "retry-after": "0" } }),
 	);
 	await page
 		.getByRole("button", { name: "Export data and attachments", exact: true })

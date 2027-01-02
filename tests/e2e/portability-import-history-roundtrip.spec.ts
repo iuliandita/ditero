@@ -9,6 +9,7 @@ import {
 	leaveSettings,
 	openDetails,
 	openMobileLists,
+	routeOnce,
 	sidebarLists,
 	signUp,
 	switchWorkspace,
@@ -297,7 +298,8 @@ test("Settings v2 history roundtrip survives a lost batch response and preserves
 			path: info.outputPath("history-v2-review-desktop.png"),
 		});
 		let committedCursor = 0;
-		await page.route(
+		await routeOnce(
+			page,
 			`**/api/portability/import/plans/${job.id}/apply`,
 			async (route) => {
 				const response = await route.fetch();
@@ -311,7 +313,6 @@ test("Settings v2 history roundtrip survives a lost batch response and preserves
 					body: JSON.stringify({ code: "unavailable" }),
 				});
 			},
-			{ times: 1 },
 		);
 		await panel
 			.getByRole("button", { name: "Apply import", exact: true })
