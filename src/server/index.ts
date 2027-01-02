@@ -24,6 +24,11 @@ import {
 } from "../auth/auth.ts";
 import { ensurePersonalWorkspace } from "../auth/bootstrap.ts";
 import {
+	type Transaction as AuthTransaction,
+	lockAuthUser,
+} from "../auth/credential-write.ts";
+import { confirmationRefusal } from "../auth/factor-confirmation.ts";
+import {
 	acceptInvite,
 	InviteAcceptError,
 	previewInvite,
@@ -60,9 +65,12 @@ import {
 import { workerTiming } from "../config/worker.ts";
 import { db, pool } from "../db/client.ts";
 import { verifyRuntimeDatabaseRole } from "../db/runtime-role.ts";
+import { UserContextError } from "../db/user-context.ts";
 import { verifyZeroShardAccess, zeroShardSchema } from "../db/zero-shard.ts";
+import type { FactorAction } from "../domain/factor-action.ts";
 import { MutatorError } from "../domain/mutator-error.ts";
 import { rejectPrivateMutationId } from "../domain/private-id.ts";
+import { ADMIN_ROLES, type Role } from "../domain/role.ts";
 import { channelKeyRing } from "../security/channel-config.ts";
 import { createFieldKeyRing } from "../security/field-encryption.ts";
 import { mutators } from "../zero/mutators.ts";
@@ -80,7 +88,7 @@ import { lookupUsers, resolveDiscoveryMode } from "./discovery.ts";
 import { startGrantNoticeRetry } from "./e2e/grants.ts";
 import { e2eInviteRoutes } from "./e2e/invite-routes.ts";
 import { e2eRoutes } from "./e2e/routes.ts";
-import { makeGuards } from "./guards.ts";
+import { makeGuards, type Session } from "./guards.ts";
 import {
 	corsPolicy,
 	fixtureConnectionHeaders,
@@ -163,6 +171,17 @@ const { guardedPost, guardedGet, foreignOrigin } = makeGuards(
 	requestOrigins,
 	(headers) => auth.api.getSession({ headers }),
 );
+function routeProof(request: Request, session: Session, action: FactorAction) {
+	const check = async (tx: AuthTransaction) => {
+		if (!(await lockAuthUser(tx, session.user.id)))
+			throw new UserContextError();
+		return requireActionProof(tx, request, session, action);
+	};
+	return {
+		check,
+		spend: async (tx: AuthTransaction) => (await check(tx))(),
+	};
+}
 const portabilityExporter = createPortabilityExporter(pool);
 const importAdmission = createImportAdmission(pool);
 const attachmentConfig = attachmentStorageConfig(process.env);
@@ -413,7 +432,13 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 				return new Response("invalid expiresAt", { status: 400 });
 			const email =
 				(body.email as string | null | undefined)?.toLowerCase() ?? null;
+			const proof = ADMIN_ROLES.has(body.role as Role)
+				? routeProof(request, session, "create-admin-invite")
+				: undefined;
 			try {
+				// Refuse before the budget is spent. createInvite checks again in
+				// the transaction that writes the row, and spends the proof there.
+				if (proof) await db.transaction(proof.check);
 				// Authenticated-caller-first (guardedPost), then rate-gate, then
 				// create: bounds both the invite rows and the real mail the send
 				// below now fires at a caller-supplied address.
@@ -447,6 +472,8 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					},
 					session.user.id,
 					db,
+					process.env,
+					proof?.spend,
 				);
 				// The invite exists either way; a mail problem is reported, never
 				// raised. Rolling the row back over a dead SMTP server would destroy a
@@ -482,6 +509,8 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 				if (error instanceof InviteCreateError) {
 					return new Response(error.message, { status: error.status });
 				}
+				const refusal = confirmationRefusal(error);
+				if (refusal) return Response.json(refusal, { status: 403 });
 				throw error;
 			}
 		}),
@@ -595,6 +624,7 @@ const routes = new Elysia({ serve: { maxRequestBodySize: 128 * 1024 * 1024 } })
 					db,
 					auth,
 					process.env,
+					routeProof(request, session, "create-managed-account").spend,
 				);
 			} catch (error) {
 				if (error instanceof ManagedAccountError) {

@@ -69,7 +69,7 @@ test.each([
 	[403, "Forbidden", false],
 	[409, { code: "key-loss-ack-required" }, false],
 ])("reads a refusal only from a coded 403 %#", async (status, body, read) => {
-	expect(await confirmationRefusal(Response.json(body, { status }))).toEqual(
-		read ? body : undefined,
-	);
+	const response = Response.json(body, { status });
+	expect(await confirmationRefusal(response)).toEqual(read ? body : undefined);
+	expect(await response.json()).toEqual(body);
 });

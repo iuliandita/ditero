@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -22,8 +22,15 @@ import {
 } from "../../../auth/display-name.ts";
 import { m } from "../../../paraglide/messages.js";
 import { copyText } from "../../lib/clipboard.ts";
+import {
+	confirmationMessage,
+	confirmationRefusal,
+	passwordRequired,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
 import { httpErrorMessage } from "../../lib/http-error.ts";
 import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
+import { ConfirmSignInFactor } from "../settings/ConfirmSignInFactor.tsx";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS } from "./role-labels.ts";
 
 // A kid is only ever granted member/viewer in the shared workspace (mirrors the
@@ -46,10 +53,15 @@ export function AddKid({
 	const [error, setError] = useState<string | null>(null);
 	const [handle, setHandle] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
+	const [confirming, setConfirming] = useState(false);
+	const submitButton = useRef<HTMLButtonElement>(null);
+	const attempt = useRef(0);
 	const nameId = useId();
 	const passwordId = useId();
 
 	function reset() {
+		attempt.current++;
+		setConfirming(false);
 		setDisplayName("");
 		setPassword("");
 		setRole("member");
@@ -67,20 +79,37 @@ export function AddKid({
 			setError(m.account_name_invalid());
 			return;
 		}
+		const current = attempt.current;
 		setBusy(true);
 		setError(null);
 		try {
-			const res = await fetch("/api/account/managed", {
-				method: "POST",
-				credentials: "include",
-				headers: { "content-type": "application/json" },
-				body: JSON.stringify({
-					workspaceId,
-					displayName: name,
-					password,
-					role,
-				}),
-			});
+			const { response: res, error: refused } = await withRecentSignIn(
+				"create-managed-account",
+				async () => {
+					const response = await fetch("/api/account/managed", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							workspaceId,
+							displayName: name,
+							password,
+							role,
+						}),
+					});
+					return { response, error: await confirmationRefusal(response) };
+				},
+			);
+			if (passwordRequired(refused)) {
+				// Closing the dialog meanwhile abandons the account.
+				if (current === attempt.current) setConfirming(true);
+				return;
+			}
+			const refusal = confirmationMessage(refused);
+			if (refusal) {
+				setError(refusal);
+				return;
+			}
 			if (!res.ok) {
 				setError(
 					await httpErrorMessage(
@@ -217,6 +246,7 @@ export function AddKid({
 
 						<Button
 							type="button"
+							ref={submitButton}
 							data-testid="add-kid-submit"
 							disabled={busy || !displayName.trim() || !password}
 							className="self-end"
@@ -227,6 +257,17 @@ export function AddKid({
 					</div>
 				)}
 			</DialogContent>
+			{confirming && (
+				<ConfirmSignInFactor
+					action="create-managed-account"
+					returnFocus={submitButton}
+					onClose={() => setConfirming(false)}
+					onConfirmed={() => {
+						setConfirming(false);
+						void submit();
+					}}
+				/>
+			)}
 		</Dialog>
 	);
 }

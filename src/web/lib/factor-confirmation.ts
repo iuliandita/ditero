@@ -45,7 +45,11 @@ export function confirmationMessage(error: unknown): string | null {
 /** The body of a 403 from an app route, which carries the refusal code. */
 export async function confirmationRefusal(response: Response) {
 	if (response.status !== 403) return undefined;
-	const body: unknown = await response.json().catch(() => undefined);
+	// The caller still reads the text of any other 403.
+	const body: unknown = await response
+		.clone()
+		.json()
+		.catch(() => undefined);
 	return errorCode(body) ? body : undefined;
 }
 

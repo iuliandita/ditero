@@ -4,7 +4,7 @@ import { APIError, getOAuthState } from "better-auth/api";
 import { sql } from "drizzle-orm";
 import type { db } from "../db/client.ts";
 
-type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type AuthSession = { id: string; userId: string };
 
 export const credentialWritePaths = new Map([

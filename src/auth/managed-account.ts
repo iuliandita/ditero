@@ -7,6 +7,7 @@ import { db as defaultDb } from "../db/client.ts";
 import { managedAccount, membership, user, workspace } from "../db/schema.ts";
 import { ADMIN_ROLES, type Role, WRITE_ROLES } from "../domain/role.ts";
 import { auth as defaultAuth } from "./auth.ts";
+import type { Transaction } from "./credential-write.ts";
 import { normalizeDisplayName } from "./display-name.ts";
 import {
 	type AppEnv,
@@ -65,6 +66,8 @@ export async function createManagedAccount(
 	database: typeof defaultDb = defaultDb,
 	authInstance: AuthLike = defaultAuth,
 	env: AppEnv = process.env,
+	// The HTTP route always passes this; it spends the proof.
+	authorize?: (tx: Transaction) => Promise<void>,
 ): Promise<{ userId: string; email: string }> {
 	const role: Role = input.role ?? "member";
 	if (!MANAGED_ROLES.has(role)) {
@@ -129,6 +132,8 @@ export async function createManagedAccount(
 		}
 	}
 	await requireGuardian(database);
+	// Sign-up writes on its own connection, so the proof is spent before it.
+	if (authorize) await database.transaction(authorize);
 
 	// RFC 6761 `.invalid` TLD: guaranteed non-resolvable, never deliverable.
 	const email = `kid.${crypto.randomUUID()}@managed.invalid`;

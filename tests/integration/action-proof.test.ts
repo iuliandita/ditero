@@ -24,6 +24,8 @@ import { resetAuthFixture } from "./reset-auth-fixture.ts";
 
 const ISSUER = "https://idp.example.test";
 const PASSWORD = "pw-123456";
+const INVITE_PATH = "/api/invite/create";
+const MANAGED_PATH = "/api/account/managed";
 const PROOFS = "identifier like 'ditero-factor-confirmation:%'";
 
 const admin = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -76,7 +78,7 @@ beforeAll(async () => {
 		app.auth.api.getSession({ headers }),
 	);
 	const unlimited = async () => true;
-	routes = new Elysia()
+	const mounted = new Elysia()
 		.use(accountDeletionRoutes(pool, guards, app.requireActionProof))
 		.use(
 			personalAccessTokenRoutes(
@@ -103,6 +105,13 @@ beforeAll(async () => {
 				},
 			}),
 		);
+	const { app: server } = await import("../../src/server/index.ts");
+	routes = {
+		handle: (request) =>
+			[INVITE_PATH, MANAGED_PATH].includes(new URL(request.url).pathname)
+				? server.handle(request)
+				: mounted.handle(request),
+	};
 });
 
 beforeEach(async () => {
@@ -194,6 +203,19 @@ async function createGrant(verifier = randomBytes(32).toString("base64url")) {
 const approve = (cookie: string, grantId: string) =>
 	routes.handle(post("/api/native/grants/approve", cookie, { grantId }));
 
+async function sharedWorkspace(userId: string) {
+	const id = randomUUID();
+	await admin.query(
+		"insert into workspace (id, name, kind, owner_id) values ($1, 'Shared', 'shared', $2)",
+		[id, userId],
+	);
+	await admin.query(
+		"insert into membership (id, workspace_id, user_id, role) values ($1, $2, $3, 'owner')",
+		[randomUUID(), id, userId],
+	);
+	return id;
+}
+
 // `done` counts what the action leaves behind for the user.
 type Prepared = { path: string; body: object; grantId?: string };
 type Case = {
@@ -254,6 +276,31 @@ const cases: Case[] = [
 			};
 		},
 		done: "select id from native_auth_grant where approved_user_id=$1",
+	},
+	{
+		action: "create-admin-invite",
+		refusal: "PASSWORD_CONFIRMATION_REQUIRED",
+		ok: 200,
+		prepare: async (userId) => ({
+			path: INVITE_PATH,
+			body: { workspaceId: await sharedWorkspace(userId), role: "admin" },
+		}),
+		done: "select id from invite where created_by=$1",
+	},
+	{
+		action: "create-managed-account",
+		refusal: "PASSWORD_CONFIRMATION_REQUIRED",
+		ok: 200,
+		prepare: async (userId) => ({
+			path: MANAGED_PATH,
+			body: {
+				workspaceId: await sharedWorkspace(userId),
+				displayName: "Maya",
+				password: "managed-123456",
+			},
+		}),
+		// The account row itself, which sign-up writes before the guardian link.
+		done: `select id from "user" where email like '%@managed.invalid' and id<>$1`,
 	},
 ];
 const blockingCases = cases.filter(({ action }) => action !== "approve-device");
@@ -324,7 +371,7 @@ test.each(cases)("$action refuses a proof for another action", async (item) => {
 });
 
 test.each(
-	cases.filter(({ ok }) => ok === 201),
+	cases.filter(({ action }) => action.startsWith("create-")),
 )("$action spends its proof", async (item) => {
 	const { userId, cookie } = await passwordAccount();
 	const prepared = await item.prepare(userId);
@@ -332,7 +379,7 @@ test.each(
 	const act = () =>
 		routes.handle(post(prepared.path, ready.cookie, prepared.body));
 	const results = await Promise.all([act(), act()]);
-	expect(results.map(({ status }) => status).sort()).toEqual([201, 403]);
+	expect(results.map(({ status }) => status).sort()).toEqual([item.ok, 403]);
 	await expectError(await act(), 403, item.refusal);
 	expect(await doneCount(item, userId)).toBe(1);
 });
@@ -434,8 +481,9 @@ test.each(
 	}
 });
 
+// Sign-up checks the registration policy on a second connection of its own.
 test.each(
-	cases,
+	cases.filter(({ action }) => action !== "create-managed-account"),
 )("$action completes with one database connection", async (item) => {
 	const { userId, cookie } = await passwordAccount();
 	const prepared = await item.prepare(userId);
@@ -463,15 +511,7 @@ test("a refused deletion keeps the proof for the next attempt", async () => {
 	const [item] = cases;
 	const prepared = await item.prepare(userId);
 	const ready = await confirmed(cookie, item, prepared);
-	const workspaceId = randomUUID();
-	await admin.query(
-		"insert into workspace (id, name, kind, owner_id) values ($1, 'Shared', 'shared', $2)",
-		[workspaceId, userId],
-	);
-	await admin.query(
-		"insert into membership (id, workspace_id, user_id, role) values ($1, $2, $3, 'owner')",
-		[randomUUID(), workspaceId, userId],
-	);
+	const workspaceId = await sharedWorkspace(userId);
 	const act = () =>
 		routes.handle(post(prepared.path, ready.cookie, prepared.body));
 	await expectError(await act(), 409, "ownership-transfer-required");
@@ -480,6 +520,85 @@ test("a refused deletion keeps the proof for the next attempt", async () => {
 	]);
 	await admin.query("delete from workspace where id=$1", [workspaceId]);
 	expect((await act()).status).toBe(200);
+});
+
+const invites = async (userId: string) =>
+	(
+		await admin.query(
+			"select role, attach_task_id from invite where created_by=$1",
+			[userId],
+		)
+	).rows;
+
+test.each([
+	"owner",
+	"admin",
+])("an unconfirmed %s invite leaves the invite budget alone", async (role) => {
+	const { userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	await expectError(
+		await routes.handle(post(INVITE_PATH, cookie, { workspaceId, role })),
+		403,
+		"PASSWORD_CONFIRMATION_REQUIRED",
+	);
+	expect(await invites(userId)).toEqual([]);
+	const budget = await admin.query("select 1 from rate_bucket where key=$1", [
+		`invite-create:${userId}`,
+	]);
+	expect(budget.rowCount).toBe(0);
+});
+
+test.each([
+	"member",
+	"viewer",
+])("a %s invite needs no confirmation", async (role) => {
+	const { userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	const response = await routes.handle(
+		post(INVITE_PATH, cookie, { workspaceId, role }),
+	);
+	expect(response.status, await response.clone().text()).toBe(200);
+	expect(await invites(userId)).toEqual([{ role, attach_task_id: null }]);
+});
+
+test("an admin invite for a task spends its proof only when it is created", async () => {
+	const { userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	const listId = randomUUID();
+	const taskId = randomUUID();
+	await admin.query(
+		"insert into list (id, title, owner_id, workspace_id, sort_key) values ($1, 'List', $2, $3, 'a0')",
+		[listId, userId, workspaceId],
+	);
+	await admin.query(
+		"insert into task (id, list_id, title, sort_key) values ($1, $2, 'Task', 'a0')",
+		[taskId, listId],
+	);
+	const response = await confirm(cookie, {
+		action: "create-admin-invite",
+		password: PASSWORD,
+	});
+	const jar = `${cookie}; ${cookies(response)}`;
+	const create = (email: string, attachKind = "assign") =>
+		routes.handle(
+			post(INVITE_PATH, jar, {
+				workspaceId,
+				role: "admin",
+				email,
+				attachTaskId: taskId,
+				attachKind,
+			}),
+		);
+	expect((await create("not an address")).status).toBe(400);
+	expect((await create("guest@example.test")).status).toBe(200);
+	await expectError(
+		await create("guest@example.test", "mention"),
+		403,
+		"PASSWORD_CONFIRMATION_REQUIRED",
+	);
+	expect(await invites(userId)).toEqual([
+		{ role: "admin", attach_task_id: taskId },
+	]);
 });
 
 test("a sign-in completed for a device request approves it without the password", async () => {
