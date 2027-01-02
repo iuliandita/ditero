@@ -52,6 +52,9 @@ and language reloads preserve queued changes. It also keeps databases with unsen
 including corrupt ones, which Zero would delete. `Zero.hasStoredMutation()` tells
 whether an edit was committed locally even though its mutation reported an error, and
 `Zero.persistNow()` stores committed edits at once instead of when the browser is idle.
+`Zero.storeState` tells whether the local database has opened, and `Zero.abandon()`
+closes a client without waiting for it: a database that opens later gets and sends
+nothing. Use it only when nothing can be lost or the user chose to lose it.
 Frozen installs apply the patch in both application Docker stages. Prepare changes with `bun patch` before editing installed
 runtime files, which may share hardlinks with the install cache. When upgrading
 Zero, keep the close/reopen and storage failure regression checks passing before

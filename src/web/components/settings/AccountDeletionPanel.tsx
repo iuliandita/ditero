@@ -15,9 +15,9 @@ import {
 	removeLocalReplicas,
 } from "../../lib/sign-out.ts";
 import {
+	discardZeroClients,
 	openPrivateQueues,
 	retirementErrorMessage,
-	retireZeroClients,
 	saveAcceptedEdits,
 } from "../../lib/zero-lifecycle.ts";
 import {
@@ -97,9 +97,9 @@ export function AccountDeletionPanel() {
 		if (preview.lastHolderWorkspaces.length > 0 && !acknowledged) return;
 		setDeleting(true);
 		setError(null);
-		const unsaved = () =>
-			openPrivateQueues(userId).filter((queue) => queue.getSnapshot().pending);
-		if (unsaved().length > 0) {
+		if (
+			openPrivateQueues(userId).some((queue) => queue.getSnapshot().pending > 0)
+		) {
 			try {
 				await saveAcceptedEdits();
 			} catch (failure) {
@@ -149,10 +149,7 @@ export function AccountDeletionPanel() {
 			await signOut({ accountDeleted: true }).catch((failure: unknown) =>
 				console.error("Sign-out after account deletion failed", failure),
 			);
-			for (const queue of unsaved()) queue.discard("all");
-			await retireZeroClients().catch((failure: unknown) =>
-				console.error("Closing the deleted account's data failed", failure),
-			);
+			await discardZeroClients(userId);
 			const { dataKept } = await removeLocalReplicas(userId, true);
 			if (dataKept) carryDataKeptNotice();
 			leaveWithoutAsking();

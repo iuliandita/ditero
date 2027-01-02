@@ -11,7 +11,12 @@ type ManagedZero = {
 	idbName?: string;
 	clientID?: string;
 	mutate: unknown;
+	// Anything but "open" means that the local store holds none of this client's
+	// edits. Absent for a client that cannot tell.
+	storeState?: "opening" | "open" | "failed";
 	close: () => Promise<void>;
+	// Closes at once, without saving or sending.
+	abandon?: () => void;
 };
 type RetirementStorage = {
 	storageFailed: () => boolean;
@@ -34,8 +39,8 @@ type Entry = {
 	completion?: Promise<void>;
 	// Retirement gave up on private edits that are still here.
 	privateKept: boolean;
-	// Edits the local store never took, once it is known not to answer.
-	stuck: number;
+	// An exit gave up on the local store while edits waited for it.
+	stuck: boolean;
 };
 
 const clients = new Set<Entry>();
@@ -56,8 +61,8 @@ export class ZeroRetirementBlockedError extends ZeroRetirementError {
 	}
 }
 
-// The local store never opened, so edits handed to it can neither be saved nor
-// counted. Only leaving the page drops them.
+// The local store does not answer, so edits handed to it can neither be saved nor
+// counted. Only the user can choose to lose them.
 export class ZeroStoreStuckError extends ZeroRetirementError {
 	constructor(readonly count: number) {
 		super(undefined);
@@ -88,18 +93,65 @@ function isGone(error: unknown): boolean {
 	);
 }
 
-const STORE_DEADLINE_MS = 10_000;
-const STORE_PROBE_MS = 1_000;
+// Most edits settle at once, so the store is asked only after a moment.
+const STORE_ASK_MS = 1_000;
+const STORE_SILENCE_MS = 10_000;
+const COUNT_MS = 1_000;
+const DISCARD_MS = 5_000;
 
+const neverOpened = ({ zero }: Entry) =>
+	zero.storeState === "opening" || zero.storeState === "failed";
+
+// What leaving now would lose: edits Zero has not committed, and private ones it
+// has not been given.
+const unsavedEdits = ({ commits, privateQueue }: Entry) =>
+	commits.size + (privateQueue?.getSnapshot().unsent ?? 0);
+
+// Never settles once `signal` is aborted.
 const after = (ms: number, signal: AbortSignal) =>
 	new Promise<void>((resolve) => {
+		if (signal.aborted) return;
 		const timer = setTimeout(resolve, ms);
 		signal.addEventListener("abort", () => clearTimeout(timer));
 	});
 
+// Settles once waiting for the local store is pointless: it failed to open, or
+// said nothing for ten seconds. An answer, even an error, shows that it works on.
+async function storeGivesUp({ zero, storage }: Entry, signal: AbortSignal) {
+	for (;;) {
+		await after(STORE_ASK_MS, signal);
+		if (zero.storeState === "failed") return;
+		const answer = storage?.pendingMutations().then(
+			() => true,
+			() => true,
+		);
+		const silence = after(STORE_SILENCE_MS, signal).then(() => false);
+		if (!(await Promise.race([answer ?? silence, silence]))) return;
+	}
+}
+
+// Runs `work` against `storeGivesUp`, whichever comes first.
+async function unlessStoreGivesUp<T>(
+	entry: Entry,
+	work: Promise<T>,
+	givenUp: (signal: AbortSignal) => T | Promise<T>,
+): Promise<T> {
+	const done = new AbortController();
+	try {
+		return await Promise.race([
+			work,
+			storeGivesUp(entry, done.signal).then(() => givenUp(done.signal)),
+		]);
+	} finally {
+		done.abort();
+		// It may still fail after this attempt gave up.
+		work.catch(() => {});
+	}
+}
+
 // Waits until Zero holds every accepted edit. One it took commits only once its
 // local store opens, and a store that never does would wait forever.
-async function saveEdits(entry: Entry, retryFailed: boolean) {
+function saveEdits(entry: Entry, retryFailed: boolean): Promise<void> {
 	const { commits, privateQueue, storage } = entry;
 	const saving = (async () => {
 		// Private edits may still be sealing. They pass the latch, and must all be
@@ -108,29 +160,23 @@ async function saveEdits(entry: Entry, retryFailed: boolean) {
 		await Promise.all(commits);
 	})();
 	if (!storage) return saving;
-	const done = new AbortController();
-	const unopened = (async () => {
-		while (!done.signal.aborted) {
-			await after(STORE_DEADLINE_MS, done.signal);
-			if (commits.size === 0) continue;
-			const answer = storage.pendingMutations().then(
-				() => true,
-				() => true,
-			);
-			const silence = after(STORE_PROBE_MS, done.signal).then(() => false);
-			if (await Promise.race([answer, silence])) continue;
-			if (commits.size === 0) continue;
-			entry.stuck = commits.size + (privateQueue?.getSnapshot().unsent ?? 0);
-			throw new ZeroStoreStuckError(entry.stuck);
-		}
-	})();
-	try {
-		await Promise.race([saving, unopened]);
-	} finally {
-		done.abort();
-		// It may still fail after this attempt gave up.
-		saving.catch(() => {});
-	}
+	return unlessStoreGivesUp(entry, saving, async (signal) => {
+		// A private edit that is still sealing has its own deadline, and waits for
+		// the store only once it is sealed.
+		while (commits.size === 0) await after(STORE_ASK_MS, signal);
+		entry.stuck = true;
+		throw new ZeroStoreStuckError(unsavedEdits(entry));
+	});
+}
+
+// Closing waits for the local store too. One that never opened holds nothing of
+// this client, and every edit is settled by now, so there is nothing to lose.
+function closeZero(entry: Entry): Promise<void> {
+	const closing = entry.zero.close();
+	return unlessStoreGivesUp(entry, closing, () => {
+		if (!neverOpened(entry)) return closing;
+		entry.zero.abandon?.();
+	});
 }
 
 function retire(entry: Entry, retry = false): Promise<void> {
@@ -144,7 +190,7 @@ function retire(entry: Entry, retry = false): Promise<void> {
 		reject = rej;
 	});
 	entry.completion = completion;
-	entry.stuck = 0;
+	entry.stuck = false;
 	entry.privateKept = false;
 	// Tells its subscribers, which may ask for retirement too.
 	entry.privateHold ??= entry.privateQueue?.freeze();
@@ -153,17 +199,20 @@ function retire(entry: Entry, retry = false): Promise<void> {
 		// Freeze dispatch before waiting, including edits accepted just before
 		// storage failed. Reconnecting alone does not prove those edits reached the server.
 		await saveEdits(entry, retry);
-		if (entry.storage?.storageFailed()) {
-			const pending = await entry.storage
+		if (entry.storage?.storageFailed() && !neverOpened(entry)) {
+			const counted = entry.storage
 				.pendingMutations()
 				.catch((error: unknown) => {
 					if (isGone(error)) return 0;
 					throw error;
 				});
+			const pending = await unlessStoreGivesUp(entry, counted, () => {
+				throw new Error("The local store does not answer");
+			});
 			if (pending > 0) throw new ZeroRetirementBlockedError(pending);
 		}
 		closeStarted = true;
-		await entry.zero.close();
+		await closeZero(entry);
 		// Close may discover a storage failure during its own persistence barrier.
 		// Keep auth refresh and sync observers alive until that barrier succeeds.
 		if (!entry.stopped) {
@@ -214,7 +263,7 @@ export type HeldEdits = {
 	queue?: PrivateQueue;
 	failed: PrivateEditFailure | null;
 	pending: number;
-	// Edits lost by leaving, once the local store is known not to answer.
+	// Edits lost by leaving, once an exit gave up on the local store.
 	stuck: number;
 };
 
@@ -227,22 +276,29 @@ function updateHeldEdits() {
 	const next = [...clients].flatMap((entry): HeldEdits[] => {
 		const { zero, privateQueue: queue } = entry;
 		const { pending = 0, failed = null } = queue?.getSnapshot() ?? {};
+		const unsaved = unsavedEdits(entry);
 		if (pending === 0) entry.privateKept = false;
-		if (pending + entry.commits.size === 0) entry.stuck = 0;
+		if (unsaved === 0) entry.stuck = false;
 		if (!failed && !entry.privateKept && !entry.stuck) return [];
 		const id = ids.get(entry) ?? ++nextID;
 		ids.set(entry, id);
 		const userID = zero.userID ?? "";
-		return [{ id, userID, queue, failed, pending, stuck: entry.stuck }];
-	});
-	const same =
-		next.length === held.length &&
-		next.every((edits, index) =>
+		const stuck = entry.stuck ? unsaved : 0;
+		const edits = { id, userID, queue, failed, pending, stuck };
+		// The same object for as long as it says the same.
+		const shown = held.find((other) => other.id === id);
+		const same =
+			shown &&
 			Object.entries(edits).every(
-				([key, value]) => held[index]?.[key as keyof HeldEdits] === value,
-			),
-		);
-	if (same) return;
+				([key, value]) => shown[key as keyof HeldEdits] === value,
+			);
+		return [same ? shown : edits];
+	});
+	if (
+		next.length === held.length &&
+		next.every((edits, index) => held[index] === edits)
+	)
+		return;
 	held = next;
 	for (const listener of [...heldListeners]) listener();
 }
@@ -258,15 +314,48 @@ export function subscribeToHeldEdits(listener: () => void): () => void {
 	};
 }
 
-// Only on the user's explicit choice, and only before this page is left: the
-// client may still hold its database.
-export function abandonStuckClients(): void {
-	for (const entry of [...clients]) {
-		if (entry.stuck === 0) continue;
-		if (!entry.stopped) entry.onRetire();
-		entry.stopped = true;
-		release(entry);
-	}
+// Lets go of a client without saving, only for edits the user chose to lose. A
+// store that opens later gets and sends nothing of it.
+function abandon(entry: Entry) {
+	entry.retiring = true;
+	entry.failed = false;
+	entry.completion = Promise.resolve();
+	entry.privateQueue?.discard("all");
+	entry.zero.abandon?.();
+	if (!entry.stopped) entry.onRetire();
+	entry.stopped = true;
+	release(entry);
+}
+
+// Drops the edits of the client shown as `shown`, if it still says the same.
+// Returns whether it did.
+export function discardStuckEdits(shown: HeldEdits): boolean {
+	const entry = [...clients].find((client) => ids.get(client) === shown.id);
+	if (!entry?.stuck || !held.includes(shown)) return false;
+	abandon(entry);
+	return true;
+}
+
+// Closes this account's clients once the user has chosen to delete what they
+// hold, or the account is gone. Never refuses: what cannot be saved is dropped.
+export async function discardZeroClients(userID: string): Promise<void> {
+	const own = [...clients].filter(({ zero }) => zero.userID === userID);
+	await Promise.all(
+		own.map(async (entry) => {
+			entry.privateQueue?.discard("all");
+			if (!neverOpened(entry)) {
+				const limit = new AbortController();
+				await Promise.race([
+					retire(entry, true).catch((error: unknown) =>
+						console.error("Closing discarded data failed", error),
+					),
+					after(DISCARD_MS, limit.signal),
+				]);
+				limit.abort();
+			}
+			if (clients.has(entry)) abandon(entry);
+		}),
+	);
 }
 
 export const replicaLockName = (userID: string) => `ditero:replica:${userID}`;
@@ -341,7 +430,7 @@ export function registerZeroClient(
 		stopped: false,
 		failed: false,
 		privateKept: false,
-		stuck: 0,
+		stuck: false,
 	};
 	clients.add(entry);
 	if (zero.idbName) opened.set(accountId, zero.idbName);
@@ -375,8 +464,9 @@ export function registerZeroClient(
 		entry.commits.add(commit);
 		void commit.then(() => {
 			entry.commits.delete(commit);
-			if (entry.stuck > 0) updateHeldEdits();
+			if (entry.stuck) updateHeldEdits();
 		});
+		if (entry.stuck) updateHeldEdits();
 		return result;
 	};
 	Object.assign(tracked, mutate);
@@ -479,8 +569,8 @@ export async function runAfterZeroRetirement<T>(
 
 // Whether the running clients still hold edits the server has not confirmed,
 // after giving ones just made a moment to sync. Clients whose storage failed are
-// left to retirement, which refuses to close them. Edits that cannot be counted
-// may be unsynced.
+// left to retirement, which refuses to close them. Edits that cannot be counted,
+// or not in time, may be unsynced.
 export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 	const deadline = Date.now() + graceMs;
 	for (;;) {
@@ -491,13 +581,19 @@ export async function hasUnsyncedEdits(graceMs = 2_000): Promise<boolean> {
 				? [{ privateQueue, before: privateQueue.getSnapshot() }]
 				: [],
 		);
+		const limit = new AbortController();
+		const late = after(
+			Math.max(deadline - Date.now(), COUNT_MS),
+			limit.signal,
+		).then(() => 1);
 		const counts = await Promise.all(
 			[...clients].map(({ storage }) =>
 				storage && !storage.storageFailed()
-					? storage.pendingMutations().catch(() => 1)
+					? Promise.race([storage.pendingMutations().catch(() => 1), late])
 					: 0,
 			),
 		);
+		limit.abort();
 		if (
 			counts.every((count) => count === 0) &&
 			queues.every(

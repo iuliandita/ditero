@@ -1,16 +1,21 @@
 import { TriangleAlert } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import {
+	type RefObject,
+	useId,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { m } from "../../../paraglide/messages.js";
 import { copyText } from "../../lib/clipboard.ts";
-import { leaveWithoutAsking } from "../../lib/local-saves.ts";
 import type { PrivateEdit } from "../../lib/private-edit-queue.ts";
 import {
 	subscribeToUnlockedKeys,
 	unlockedKeys,
 } from "../../lib/unlocked-keys.ts";
 import {
-	abandonStuckClients,
+	discardStuckEdits,
 	type HeldEdits,
 	heldEdits,
 	subscribeToHeldEdits,
@@ -22,11 +27,15 @@ import { EditTextField, editTextLabel } from "./EditTextField.tsx";
 // so this stays above all routes, the sign-in page included.
 export function HeldEditsNotice() {
 	const held = useSyncExternalStore(subscribeToHeldEdits, heldEdits, heldEdits);
+	const list = useRef<HTMLDivElement>(null);
 	if (held.length === 0) return null;
 	return (
-		<div className="fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[calc(100dvh-1rem)] max-w-lg flex-col gap-2 overflow-y-auto">
+		<div
+			ref={list}
+			className="fixed inset-x-2 top-2 z-50 mx-auto flex max-h-[calc(100dvh-1rem)] max-w-lg flex-col gap-2 overflow-y-auto"
+		>
 			{held.map((edits) => (
-				<HeldEditsAlert key={edits.id} held={edits} />
+				<HeldEditsAlert key={edits.id} held={edits} list={list} />
 			))}
 		</div>
 	);
@@ -39,12 +48,30 @@ const labelOf = (name: PrivateEdit["name"]) =>
 		m.sync_earlier_recovery_unsupported,
 	);
 
-function HeldEditsAlert({ held }: { held: HeldEdits }) {
+// A discarded edit takes its button with it, and the keyboard user's place.
+function restoreFocus(opener: Element | null, list: HTMLElement | null) {
+	if (opener?.isConnected) return (opener as HTMLElement).focus();
+	const title = list?.querySelector("h2");
+	const next = title ?? document.querySelector("main");
+	if (!next) return;
+	next.tabIndex = -1;
+	next.focus({ preventScroll: true });
+}
+
+function HeldEditsAlert({
+	held,
+	list,
+}: {
+	held: HeldEdits;
+	list: RefObject<HTMLDivElement | null>;
+}) {
+	const titleId = useId();
 	const { queue, failed, pending, stuck } = held;
 	const confirm = useConfirm();
 	const refused = failed?.reason === "refused";
 
 	async function discard(count: number, run: () => void) {
+		const opener = document.activeElement;
 		const confirmed = await confirm({
 			body: m.private_edits_discard_confirm({ count }),
 			confirmLabel: m.private_edits_discard_confirm_action(),
@@ -52,11 +79,13 @@ function HeldEditsAlert({ held }: { held: HeldEdits }) {
 		});
 		// The answer is only about the edits that were on screen.
 		if (confirmed && heldEdits().includes(held)) run();
+		// Once the dialog and the discarded edit have left the page.
+		setTimeout(() => restoreFocus(opener, list.current));
 	}
 
 	return (
-		<div
-			role="alert"
+		<section
+			aria-labelledby={titleId}
 			data-testid="held-edits-notice"
 			data-reason={stuck > 0 ? "stuck" : (failed?.reason ?? "waiting")}
 			className="flex gap-3 rounded-md border border-warning bg-background p-3 text-sm shadow-lg"
@@ -66,8 +95,10 @@ function HeldEditsAlert({ held }: { held: HeldEdits }) {
 				className="mt-0.5 size-4 shrink-0 text-warning"
 			/>
 			<div className="flex min-w-0 flex-1 flex-col gap-2">
-				<p className="font-medium">{m.private_edits_title()}</p>
-				<p className="text-muted-foreground">
+				<h2 id={titleId} className="font-medium outline-none">
+					{m.private_edits_title()}
+				</h2>
+				<p role="alert" className="text-muted-foreground">
 					{stuck > 0
 						? m.sync_store_stuck({ count: stuck })
 						: refused
@@ -117,9 +148,7 @@ function HeldEditsAlert({ held }: { held: HeldEdits }) {
 							className="min-h-11 md:min-h-8"
 							onClick={() =>
 								void discard(stuck, () => {
-									abandonStuckClients();
-									leaveWithoutAsking();
-									window.location.reload();
+									if (discardStuckEdits(held)) window.location.reload();
 								})
 							}
 						>
@@ -128,7 +157,7 @@ function HeldEditsAlert({ held }: { held: HeldEdits }) {
 					)}
 				</div>
 			</div>
-		</div>
+		</section>
 	);
 }
 
