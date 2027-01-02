@@ -5,6 +5,7 @@ import {
 	Fragment,
 	type MouseEvent,
 	type PointerEvent,
+	type Ref,
 	type TouchEvent,
 	useEffect,
 	useId,
@@ -113,12 +114,14 @@ export function RowActions({
 	actions,
 	label,
 	className,
+	buttonRef,
 	hideOnTouch = false,
 }: {
 	actions: RowAction[];
 	/** Names the row, e.g. "Actions for Groceries". */
 	label?: string;
 	className?: string;
+	buttonRef?: Ref<HTMLButtonElement>;
 	/**
 	 * On a coarse pointer the row's long-press opens this same menu, so the
 	 * kebab leaves the layout and stays only as a keyboard tab stop.
@@ -139,6 +142,7 @@ export function RowActions({
 		<DropdownMenu modal={false}>
 			<DropdownMenuTrigger asChild>
 				<Button
+					ref={buttonRef}
 					variant="ghost"
 					size="icon-sm"
 					data-kbd-action="menu"

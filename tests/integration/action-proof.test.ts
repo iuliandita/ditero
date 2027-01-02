@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { Elysia } from "elysia";
 import { Pool } from "pg";
 import { afterAll, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { PRIVATE_ID_PREFIX } from "../../src/domain/private-id.ts";
 import { accountDeletionRoutes } from "../../src/server/account-deletion.ts";
 import { makeGuards } from "../../src/server/guards.ts";
 import { s256Challenge } from "../../src/server/native-auth/contracts.ts";
@@ -26,6 +27,7 @@ const ISSUER = "https://idp.example.test";
 const PASSWORD = "pw-123456";
 const INVITE_PATH = "/api/invite/create";
 const MANAGED_PATH = "/api/account/managed";
+const ROLE_PATH = "/api/membership/role";
 const PROOFS = "identifier like 'ditero-factor-confirmation:%'";
 
 const admin = new Pool({ connectionString: process.env.DATABASE_URL });
@@ -108,7 +110,9 @@ beforeAll(async () => {
 	const { app: server } = await import("../../src/server/index.ts");
 	routes = {
 		handle: (request) =>
-			[INVITE_PATH, MANAGED_PATH].includes(new URL(request.url).pathname)
+			[INVITE_PATH, MANAGED_PATH, ROLE_PATH].includes(
+				new URL(request.url).pathname,
+			)
 				? server.handle(request)
 				: mounted.handle(request),
 	};
@@ -216,6 +220,19 @@ async function sharedWorkspace(userId: string) {
 	return id;
 }
 
+async function addMember(workspaceId: string, role: string, userId?: string) {
+	const id = randomUUID();
+	await admin.query(
+		"insert into membership (id, workspace_id, user_id, role) values ($1, $2, $3, $4)",
+		[id, workspaceId, userId ?? (await passwordAccount()).userId, role],
+	);
+	return id;
+}
+
+const roleOf = async (id: string) =>
+	(await admin.query("select role from membership where id=$1", [id])).rows[0]
+		?.role;
+
 // `done` counts what the action leaves behind for the user.
 type Prepared = { path: string; body: object; grantId?: string };
 type Case = {
@@ -302,6 +319,20 @@ const cases: Case[] = [
 		// The account row itself, which sign-up writes before the guardian link.
 		done: `select id from "user" where email like '%@managed.invalid' and id<>$1`,
 	},
+	{
+		action: "raise-member-role",
+		refusal: "PASSWORD_CONFIRMATION_REQUIRED",
+		ok: 200,
+		prepare: async (userId) => ({
+			path: ROLE_PATH,
+			body: {
+				id: await addMember(await sharedWorkspace(userId), "member"),
+				role: "admin",
+			},
+		}),
+		done: `select m.id from membership m join workspace w on w.id=m.workspace_id
+			where w.owner_id=$1 and w.kind='shared' and m.role='admin'`,
+	},
 ];
 const blockingCases = cases.filter(({ action }) => action !== "approve-device");
 
@@ -371,7 +402,7 @@ test.each(cases)("$action refuses a proof for another action", async (item) => {
 });
 
 test.each(
-	cases.filter(({ action }) => action.startsWith("create-")),
+	cases.filter(({ action }) => /^(create|raise)-/.test(action)),
 )("$action spends its proof", async (item) => {
 	const { userId, cookie } = await passwordAccount();
 	const prepared = await item.prepare(userId);
@@ -599,6 +630,138 @@ test("an admin invite for a task spends its proof only when it is created", asyn
 	expect(await invites(userId)).toEqual([
 		{ role: "admin", attach_task_id: taskId },
 	]);
+});
+
+const raiseProof = async (cookie: string) => {
+	const response = await confirm(cookie, {
+		action: "raise-member-role",
+		password: PASSWORD,
+	});
+	return `${cookie}; ${cookies(response)}`;
+};
+
+test.each([
+	{ caller: "member", target: "viewer", role: "admin", status: 403 },
+	{ caller: "viewer", target: "member", role: "admin", status: 403 },
+	{ caller: "outsider", target: "member", role: "admin", status: 403 },
+	{ caller: "admin", target: "member", role: "owner", status: 403 },
+	{ caller: "admin", target: "owner", role: "admin", status: 403 },
+	{ caller: "admin", target: "self", role: "owner", status: 403 },
+	{ caller: "admin", target: "self", role: "admin", status: 403 },
+	{ caller: "admin", target: "viewer", role: "member", status: 400 },
+	{ caller: "admin", target: "viewer", role: "admin", status: 200 },
+	{ caller: "owner", target: "viewer", role: "owner", status: 200 },
+	{ caller: "owner", target: "admin", role: "owner", status: 200 },
+])("a confirmed $caller making the $target $role gets $status", async (item) => {
+	const workspaceId = await sharedWorkspace((await passwordAccount()).userId);
+	const { userId, cookie } = await passwordAccount();
+	const self =
+		item.caller === "outsider"
+			? ""
+			: await addMember(workspaceId, item.caller, userId);
+	const id =
+		item.target === "self" ? self : await addMember(workspaceId, item.target);
+	const before = await roleOf(id);
+	const jar = await raiseProof(cookie);
+	const act = () =>
+		routes.handle(post(ROLE_PATH, jar, { id, role: item.role }));
+	expect((await act()).status).toBe(item.status);
+	expect(await roleOf(id)).toBe(item.status === 200 ? item.role : before);
+	const proofs = await admin.query(
+		`select 1 from verification where starts_with(value, $1 || ':')
+			and identifier like '%:raise-member-role:%'`,
+		[userId],
+	);
+	expect(proofs.rowCount).toBe(item.status === 200 ? 0 : 1);
+});
+
+test.each([
+	["its own confirmation", 2, [200, 200]],
+	["one confirmation for both", 1, [200, 403]],
+] as const)("two owners made at the same time with %s", async (_, proofs, expected) => {
+	const { email, userId, cookie } = await passwordAccount();
+	const workspaceId = await sharedWorkspace(userId);
+	// Sorted before the caller, a new owner changes which owner the other request
+	// has to lock.
+	const seats = [];
+	for (const n of [1, 2]) {
+		const early = `!${n}-${randomUUID()}`;
+		await admin.query(
+			'insert into "user" (id, name, email, email_verified) values ($1, $1, $2, true)',
+			[early, `${n}-${randomUUID()}@proof.test`],
+		);
+		seats.push(await addMember(workspaceId, "member", early));
+	}
+	const jars = [await raiseProof(cookie)];
+	// A session holds one confirmation for an action.
+	jars.push(proofs === 2 ? await raiseProof(await signIn(email)) : jars[0]);
+	const blocker = await admin.connect();
+	let pending: Promise<Response>[] = [];
+	try {
+		await blocker.query("begin");
+		await blocker.query('select id from "user" where id=$1 for update', [
+			userId,
+		]);
+		pending = seats.map((id, i) =>
+			routes.handle(post(ROLE_PATH, jars[i], { id, role: "owner" })),
+		);
+		// Both have looked up the owners and wait for the caller's row.
+		await expect
+			.poll(
+				async () =>
+					(
+						await admin.query(
+							`select 1 from pg_stat_activity where datname=current_database()
+								and wait_event_type='Lock' and query like '%from "user" where id=$1 for update%'`,
+						)
+					).rowCount,
+				{ timeout: 5000 },
+			)
+			.toBe(2);
+		await blocker.query("commit");
+		const responses = await Promise.all(pending);
+		expect(responses.map(({ status }) => status).sort()).toEqual(expected);
+		const roles = await Promise.all(seats.map(roleOf));
+		expect(roles.filter((role) => role === "owner")).toHaveLength(proofs);
+	} finally {
+		await blocker.query("rollback");
+		blocker.release();
+		await Promise.allSettled(pending);
+	}
+});
+
+test("a confirmed raise keeps the last owner, personal and reserved workspaces as they are", async () => {
+	const { userId, cookie } = await passwordAccount();
+	await sharedWorkspace(userId);
+	const { rows } = await admin.query(
+		`select m.id, w.kind from membership m join workspace w on w.id=m.workspace_id
+			where m.user_id=$1`,
+		[userId],
+	);
+	const seat = (kind: string) => rows.find((row) => row.kind === kind).id;
+	const personal = (
+		await admin.query(
+			"select id from workspace where owner_id=$1 and kind='personal'",
+			[userId],
+		)
+	).rows[0].id;
+	const jar = await raiseProof(cookie);
+	const act = async (id: string) => {
+		const response = await routes.handle(
+			post(ROLE_PATH, jar, { id, role: "admin" }),
+		);
+		return [response.status, await response.text()];
+	};
+	expect(await act(seat("shared"))).toEqual([
+		409,
+		"cannot demote the last owner",
+	]);
+	const fixed = [409, "personal workspace membership is fixed"];
+	expect(await act(seat("personal"))).toEqual(fixed);
+	expect(await act(await addMember(personal, "member"))).toEqual(fixed);
+	expect((await act(`${PRIVATE_ID_PREFIX}member`))[0]).toBe(403);
+	expect((await act("missing"))[0]).toBe(404);
+	expect(await roleOf(seat("shared"))).toBe("owner");
 });
 
 test("a managed account password over the limit keeps the proof", async () => {

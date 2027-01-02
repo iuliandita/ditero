@@ -1,6 +1,6 @@
 import { useQuery, useZero } from "@rocicorp/zero/react";
 import { Baby, Copy, UserPlus } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -12,13 +12,25 @@ import {
 	SheetTitle,
 } from "@/components/ui/sheet";
 import { useIsDesktop } from "@/lib/use-media-query";
-import type { Role } from "../../../domain/role.ts";
+import { type Role, raisesToAdmin } from "../../../domain/role.ts";
 import { m } from "../../../paraglide/messages.js";
 import { mutators } from "../../../zero/mutators.ts";
 import { queries } from "../../../zero/queries.ts";
 import type { schema } from "../../../zero/schema.gen.ts";
 import { copyText } from "../../lib/clipboard.ts";
+import {
+	confirmationMessage,
+	confirmationRefusal,
+	passwordRequired,
+	withRecentSignIn,
+} from "../../lib/factor-confirmation.ts";
+import { waitUntilSent } from "../../lib/local-saves.ts";
+import { mutationErrorMessage } from "../../lib/mutator-messages.ts";
+import { useNativeAccount } from "../../lib/native-account.tsx";
 import { runMutation } from "../../lib/run-mutation.ts";
+import { ConfirmSignInFactor } from "../settings/ConfirmSignInFactor.tsx";
+import { NativeBrowserSettings } from "../settings/NativeBrowserSettings.tsx";
+import { SaveStatus } from "../settings/SaveStatus.tsx";
 import { useConfirm } from "../ui/confirm.tsx";
 import { RowActions } from "../ui/row-actions.tsx";
 import { AddKid } from "./AddKid.tsx";
@@ -33,6 +45,8 @@ const ROLE_BADGE: Record<Role, "default" | "secondary" | "outline"> = {
 	member: "outline",
 	viewer: "outline",
 };
+
+type RoleChange = { id: string; role: Role };
 
 export function MembersPanel({
 	workspaceId,
@@ -59,6 +73,30 @@ export function MembersPanel({
 	// the freshly created link survives long enough for the row to be copyable.
 	const [createdLinks, setCreatedLinks] = useState<Record<string, string>>({});
 	const [copiedId, setCopiedId] = useState<string | null>(null);
+	const native = useNativeAccount();
+	const [savingRole, setSavingRole] = useState(false);
+	const [confirming, setConfirming] = useState<{
+		change: RoleChange;
+		signal: AbortSignal;
+	} | null>(null);
+	const [browserNote, setBrowserNote] = useState(false);
+	const attempt = useRef<AbortController | null>(null);
+	// The refusal can arrive while the menu still closes, so the prompt cannot
+	// tell on its own which button opened it.
+	const rowButtons = useRef(new Map<string, HTMLButtonElement>());
+	const promptedFrom = useRef<HTMLButtonElement | null>(null);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: closing the panel or showing another workspace ends the attempt.
+	useEffect(
+		() => () => {
+			attempt.current?.abort();
+			setSavingRole(false);
+			setConfirming(null);
+			setBrowserNote(false);
+			setError(null);
+		},
+		[open, workspaceId],
+	);
 
 	const members = useMemo(
 		() => memberships.filter((mem) => mem.workspaceId === workspaceId),
@@ -89,11 +127,76 @@ export function MembersPanel({
 	async function revoke(id: string) {
 		await runMutation(zero.mutate(mutators.invite.revoke({ id })), setError);
 	}
-	async function setRole(id: string, role: Role) {
-		await runMutation(
-			zero.mutate(mutators.membership.setRole({ id, role })),
-			setError,
-		);
+	async function setRole(change: RoleChange, from: Role) {
+		setError(null);
+		setBrowserNote(false);
+		if (!raisesToAdmin(from, change.role)) {
+			await runMutation(
+				zero.mutate(mutators.membership.setRole(change)),
+				setError,
+			);
+			return;
+		}
+		// The apps have no operation for this route.
+		if (native) setBrowserNote(true);
+		else await raiseRole(change);
+	}
+	// The row itself changes when the new role arrives through sync.
+	async function raiseRole(change: RoleChange) {
+		const controller = new AbortController();
+		attempt.current = controller;
+		const { signal } = controller;
+		setError(null);
+		setSavingRole(true);
+		try {
+			// An older change still in the queue would undo this one.
+			if (!(await waitUntilSent(zero, signal))) {
+				if (!signal.aborted)
+					setError(
+						navigator.onLine &&
+							zero.connection.state.current.name === "connected"
+							? m.pat_error_retry()
+							: m.mutation_offline_not_saved(),
+					);
+				return;
+			}
+			const { response, error: refused } = await withRecentSignIn(
+				"raise-member-role",
+				async () => {
+					const response = await fetch("/api/membership/role", {
+						method: "POST",
+						credentials: "include",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify(change),
+					});
+					return { response, error: await confirmationRefusal(response) };
+				},
+				undefined,
+				signal,
+			);
+			if (signal.aborted) return;
+			if (passwordRequired(refused)) {
+				promptedFrom.current = rowButtons.current.get(change.id) ?? null;
+				setConfirming({ change, signal });
+				return;
+			}
+			if (refused) {
+				setError(confirmationMessage(refused) ?? m.mutation_failed());
+				return;
+			}
+			if (!response.ok) {
+				const message = mutationErrorMessage(
+					await response.text(),
+					m.mutation_failed,
+				);
+				if (!signal.aborted) setError(message);
+			}
+		} catch (e) {
+			console.error("Raising a role failed", e);
+			if (!signal.aborted) setError(m.mutation_offline_not_saved());
+		} finally {
+			if (!signal.aborted) setSavingRole(false);
+		}
 	}
 	async function removeMember(id: string, name: string) {
 		const ok = await confirm({
@@ -173,6 +276,10 @@ export function MembersPanel({
 												{ROLE_LABELS[role]()}
 											</Badge>
 											<RowActions
+												buttonRef={(button) => {
+													if (button) rowButtons.current.set(mem.id, button);
+													else rowButtons.current.delete(mem.id);
+												}}
 												label={m.row_actions_for({ name })}
 												actions={memberActions({
 													membershipId: mem.id,
@@ -184,8 +291,10 @@ export function MembersPanel({
 													workspaceKind: workspace?.kind,
 													callerOwnsWorkspace:
 														workspace?.ownerId === zero.userID,
+													savingRole,
 													handlers: {
-														setRole: (id, r) => void setRole(id, r),
+														setRole: (id, r) =>
+															void setRole({ id, role: r }, role),
 														leave: (id) => void leaveWorkspace(id),
 														remove: (id, n) => void removeMember(id, n),
 													},
@@ -247,6 +356,15 @@ export function MembersPanel({
 							</section>
 						)}
 
+						{savingRole && <SaveStatus state="saving" />}
+						{browserNote && (
+							<div role="alert">
+								<NativeBrowserSettings
+									section="security"
+									note={m.member_role_browser_note()}
+								/>
+							</div>
+						)}
 						{error && (
 							<p role="alert" className="text-sm text-destructive">
 								{error}
@@ -276,6 +394,19 @@ export function MembersPanel({
 						</SheetFooter>
 					)}
 				</SheetContent>
+				{confirming && (
+					<ConfirmSignInFactor
+						action="raise-member-role"
+						returnFocus={promptedFrom}
+						onClose={() => setConfirming(null)}
+						onConfirmed={() => {
+							// The password can be accepted after the panel was closed.
+							if (confirming.signal.aborted) return;
+							setConfirming(null);
+							void raiseRole(confirming.change);
+						}}
+					/>
+				)}
 			</Sheet>
 
 			{canInvite && callerRole && (

@@ -10,6 +10,7 @@ import {
 	finalizeFastInvite,
 } from "../../src/auth/invite-fast-path.ts";
 import * as tables from "../../src/db/schema.ts";
+import { raiseMemberRole } from "../../src/server/member-role.ts";
 import { mutators } from "../../src/zero/mutators.ts";
 import { schema } from "../../src/zero/schema.gen.ts";
 import { withZeroUserContext } from "../../src/zero/task-activation.ts";
@@ -87,9 +88,7 @@ async function make(
 		{},
 	);
 }
-async function change(
-	next: "owner" | "member" | "viewer" | "remove" | "leave",
-) {
+async function change(next: "member" | "viewer" | "remove" | "leave") {
 	if (next === "leave")
 		return zero.transaction((tx) =>
 			withZeroUserContext(tx, "creator", () =>
@@ -267,7 +266,13 @@ test.each([
 test("promotion from admin to owner preserves pending invitations", async () => {
 	const high = await make();
 	const low = await make("member");
-	await change("owner");
+	const raised = await raiseMemberRole(
+		zero,
+		{ id: "mc", role: "owner" },
+		"owner",
+		async () => {},
+	);
+	expect(raised.status).toBe(200);
 	expect(
 		(await admin.query("select status from invite order by id")).rows,
 	).toEqual([{ status: "pending" }, { status: "pending" }]);

@@ -31,6 +31,7 @@ const REASONS: Record<Exclude<RefusalReason, "content_limit">, () => string> = {
 	not_found: m.refused_reason_not_found,
 	label_name_taken: m.mutator_error_label_name_taken,
 	unsupported: m.refused_reason_unsupported,
+	role_confirmation_required: m.member_role_unconfirmed,
 	other: m.refused_reason_other,
 };
 
@@ -177,7 +178,10 @@ function RefusedEditRow({
 	const [copied, setCopied] = useState<string | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
-	const name = privateEditLabel(edit.mutator, m.refused_edit_unknown);
+	const name =
+		edit.mutator === "membership.setRole"
+			? m.member_action_change_role()
+			: privateEditLabel(edit.mutator, m.refused_edit_unknown);
 
 	async function copy(field: string, text: string) {
 		setError(null);

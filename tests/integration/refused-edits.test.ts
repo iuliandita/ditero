@@ -393,6 +393,65 @@ test("keeps the names and template outline of newly supported refusals in the ex
 	);
 });
 
+test("a raise that was queued for sync is refused and listed, and works once confirmed", async () => {
+	const owner = await person();
+	const member = await person();
+	const id = `member-${randomUUID()}`;
+	await admin.query(
+		"insert into membership (id, user_id, workspace_id, role) values ($1, $2, $3, 'member')",
+		[id, member.userId, owner.workspaceId],
+	);
+	const role = async () =>
+		(await admin.query("select role from membership where id = $1", [id]))
+			.rows[0].role;
+	const edit = (role: string) => ({
+		name: "membership.setRole",
+		args: { id, role },
+	});
+	expect(await push(owner, pushBody([edit("admin"), edit("viewer")]))).toEqual([
+		"app",
+		"ok",
+	]);
+	expect(await role()).toBe("viewer");
+	expect((await list(owner)).edits).toMatchObject([
+		{
+			mutator: "membership.setRole",
+			reason: "role_confirmation_required",
+			fields: [],
+		},
+	]);
+
+	const secret = "pw-123456";
+	const context = await auth.$context;
+	await admin.query(
+		`insert into account (id, account_id, provider_id, user_id, password, created_at, updated_at)
+		 values ($1, $2, 'credential', $2, $3, now(), now())`,
+		[randomUUID(), owner.userId, await context.password.hash(secret)],
+	);
+	const raise = (cookie = owner.cookie) =>
+		call(owner, "/api/membership/role", {
+			headers: { cookie },
+			body: { id, role: "admin" },
+		});
+	const refused = await raise();
+	expect(refused.status).toBe(403);
+	expect(await refused.json()).toMatchObject({
+		code: "PASSWORD_CONFIRMATION_REQUIRED",
+	});
+	expect(await role()).toBe("viewer");
+	const confirmed = await call(owner, "/api/auth/confirm-sign-in-factor", {
+		body: { action: "raise-member-role", password: secret },
+	});
+	expect(confirmed.status, await confirmed.clone().text()).toBe(200);
+	const proof = confirmed.headers
+		.getSetCookie()
+		.map((line) => line.split(";", 1)[0])
+		.join("; ");
+	const raised = await raise(`${owner.cookie}; ${proof}`);
+	expect(raised.status, await raised.clone().text()).toBe(200);
+	expect(await role()).toBe("admin");
+});
+
 test("another user can neither read nor dismiss a row, in the routes or in SQL", async () => {
 	const [author, other] = [await person(), await person()];
 	await push(
@@ -517,6 +576,51 @@ test("keeps a row without text above each limit and nothing above the last", asy
 		[author.userId],
 	);
 	expect(await refuse("After the sweep was late")).toBe(true);
+});
+
+test("refused raises take no room from text, and only so many are kept", async () => {
+	const [author, other] = [await person(), await person()];
+	const fill = (from: number, to: number, mutator: string, args: unknown) =>
+		admin.query(
+			`insert into refused_edit (id, user_id, client_id, mutation_id, mutator, args, args_bytes, reason)
+			 select gen_random_uuid()::text, $1, 'fill', n, $4, $5::json, 0, 'other' from generate_series($2::int, $3::int) n`,
+			[author.userId, from, to, mutator, args],
+		);
+	const id = randomUUID();
+	await admin.query(
+		"insert into membership (id, user_id, workspace_id, role) values ($1, $2, $3, 'member')",
+		[id, other.userId, author.workspaceId],
+	);
+	const raise = { name: "membership.setRole", args: { id, role: "admin" } };
+	const title = (text: string) => ({
+		args: { id: other.taskId, title: text },
+	});
+	const raises = async () =>
+		(await list(author)).edits.filter(({ mutator }) => mutator === raise.name);
+
+	await fill(2, REFUSED_EDIT_LIMITS.rows, "task.update", "{}");
+	await push(author, pushBody([raise, title("100th")]));
+	expect(
+		(await list(author)).edits.find(({ mutator }) => mutator === "task.update")
+			?.fields,
+	).toEqual([{ field: "title", text: "100th" }]);
+	expect(await raises()).toMatchObject([{ fields: [] }]);
+	expect(
+		(await stored(author)).find(({ mutator }) => mutator === raise.name),
+	).toMatchObject({ args: null, args_bytes: 0 });
+
+	const { roleRows, totalRows } = REFUSED_EDIT_LIMITS;
+	await push(author, pushBody(Array(roleRows + 1).fill(raise)));
+	expect(await raises()).toHaveLength(roleRows);
+
+	// A full list of other edits does not hide a raise, nor the other way round.
+	await admin.query("delete from refused_edit where user_id = $1", [
+		author.userId,
+	]);
+	await fill(1, totalRows - 1, "task.update", null);
+	await push(author, pushBody([raise, title("Last")]));
+	expect(await raises()).toHaveLength(1);
+	expect(await stored(author)).toHaveLength(totalRows + 1);
 });
 
 test("counts a refusal that another push is still recording", async () => {

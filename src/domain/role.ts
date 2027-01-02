@@ -15,3 +15,7 @@ export const WRITE_ROLES: ReadonlySet<Role> = new Set<Role>([
 
 /** May administer the workspace and act on other members' rows. */
 export const ADMIN_ROLES: ReadonlySet<Role> = new Set<Role>(["owner", "admin"]);
+
+/** Needs a one-use confirmation, which sync cannot carry, so it goes over HTTP. */
+export const raisesToAdmin = (from: Role, to: Role): boolean =>
+	ADMIN_ROLES.has(to) && ROLES.indexOf(to) < ROLES.indexOf(from);

@@ -10,6 +10,7 @@ export const factorActions = [
 	"approve-device",
 	"create-admin-invite",
 	"create-managed-account",
+	"raise-member-role",
 ] as const;
 
 export type FactorAction = (typeof factorActions)[number];

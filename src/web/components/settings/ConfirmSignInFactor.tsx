@@ -1,4 +1,11 @@
-import { type FormEvent, type RefObject, useId, useState } from "react";
+import {
+	type FormEvent,
+	type RefObject,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -39,6 +46,13 @@ export function ConfirmSignInFactor({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [limited, setLimited] = useState(false);
+	const shown = useRef(false);
+	useEffect(() => {
+		shown.current = true;
+		return () => {
+			shown.current = false;
+		};
+	}, []);
 
 	async function confirm(event: FormEvent<HTMLFormElement>) {
 		event.preventDefault();
@@ -52,6 +66,8 @@ export function ConfirmSignInFactor({
 				password,
 				grantId,
 			);
+			// Leaving the page while the password is checked ends the action.
+			if (!shown.current) return;
 			if (data?.status === true && !error) {
 				onConfirmed();
 				return;

@@ -1,5 +1,5 @@
 import { Copy } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -53,7 +53,8 @@ export function AddKid({
 	const [error, setError] = useState<string | null>(null);
 	const [handle, setHandle] = useState<string | null>(null);
 	const [copied, setCopied] = useState(false);
-	const [confirming, setConfirming] = useState(false);
+	// The attempt that asked for the password.
+	const [confirming, setConfirming] = useState<AbortSignal | null>(null);
 	const submitButton = useRef<HTMLButtonElement>(null);
 	const attempt = useRef<AbortController | null>(null);
 	const nameId = useId();
@@ -62,7 +63,7 @@ export function AddKid({
 	function reset() {
 		attempt.current?.abort();
 		setBusy(false);
-		setConfirming(false);
+		setConfirming(null);
 		setDisplayName("");
 		setPassword("");
 		setRole("member");
@@ -70,6 +71,9 @@ export function AddKid({
 		setHandle(null);
 		setCopied(false);
 	}
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: closing the dialog in any way or showing another workspace ends the attempt.
+	useEffect(() => reset, [open, workspaceId]);
 
 	async function submit() {
 		if (busy) return;
@@ -107,7 +111,7 @@ export function AddKid({
 			);
 			if (signal.aborted) return;
 			if (passwordRequired(refused)) {
-				setConfirming(true);
+				setConfirming(signal);
 				return;
 			}
 			const refusal = confirmationMessage(refused);
@@ -266,9 +270,11 @@ export function AddKid({
 				<ConfirmSignInFactor
 					action="create-managed-account"
 					returnFocus={submitButton}
-					onClose={() => setConfirming(false)}
+					onClose={() => setConfirming(null)}
 					onConfirmed={() => {
-						setConfirming(false);
+						// The password can be accepted after the dialog was closed.
+						if (confirming.aborted) return;
+						setConfirming(null);
 						void submit();
 					}}
 				/>

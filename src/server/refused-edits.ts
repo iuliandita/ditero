@@ -47,13 +47,19 @@ type Sql = { query(text: string, values?: unknown[]): Promise<unknown> };
 type Edit = { name: string; args: unknown };
 
 export const REFUSED_EDIT_SWEEP_LOCK_KEY = 918_278;
+const ROLE_MUTATOR = "membership.setRole";
 const SWEEP_INTERVAL_SECONDS = 60 * 60;
 // Fewer than retryMutations allows, so a fault here never fails the push.
 const TRANSIENT_ATTEMPTS = 2;
 
 export function refusalReason(message: string): RefusalReason {
 	const code = mutatorErrorCode(message);
-	if (code === "content_limit" || code === "label_name_taken") return code;
+	if (
+		code === "content_limit" ||
+		code === "label_name_taken" ||
+		code === "role_confirmation_required"
+	)
+		return code;
 	if (code === "denied" || message.startsWith("access denied")) return "denied";
 	if (message.startsWith("Mutator not found:")) return "unsupported";
 	if (
@@ -79,8 +85,8 @@ async function insertRefusal(
 		[userId],
 	);
 	if (Array.from(live as Iterable<unknown>).length !== 1) return;
-	const args = JSON.stringify(edit.args);
-	const bytes = Buffer.byteLength(args);
+	const args = edit.args === null ? null : JSON.stringify(edit.args);
+	const bytes = args === null ? 0 : Buffer.byteLength(args);
 	const limit: { unit: ContentLimitUnit; limit: number } | null =
 		mutatorContentLimit(message);
 	await sql.query(
@@ -94,6 +100,7 @@ async function insertRefusal(
 		     $6::text is not null and count(args) < $11
 		       and coalesce(sum(args_bytes), 0) + $7::int <= $12 as fits
 		   from refused_edit where user_id = $2
+		     and (mutator = $14::text) = ($5::text = $14::text)
 		     and created_at > now() - interval '${REFUSED_EDIT_LIMITS.days} days'
 		 ) kept
 		 where total < $13
@@ -111,7 +118,10 @@ async function insertRefusal(
 			limit?.limit ?? null,
 			REFUSED_EDIT_LIMITS.rows,
 			REFUSED_EDIT_LIMITS.userBytes,
-			REFUSED_EDIT_LIMITS.totalRows,
+			edit.name === ROLE_MUTATOR
+				? REFUSED_EDIT_LIMITS.roleRows
+				: REFUSED_EDIT_LIMITS.totalRows,
+			ROLE_MUTATOR,
 		],
 	);
 }
@@ -144,7 +154,12 @@ export function refusalRecorder(
 		message: string,
 	) {
 		const edit = edits.get(key(id));
-		if (!edit) return;
+		if (
+			!edit ||
+			(edit.name === ROLE_MUTATOR &&
+				refusalReason(message) !== "role_confirmation_required")
+		)
+			return;
 		await sql.query("savepoint refused_edit");
 		try {
 			await insertRefusal(sql, userId, id, edit, message);
@@ -176,6 +191,12 @@ export function refusalRecorder(
 					return;
 				const kept = privateRefusal(name, args[0]);
 				if (kept) edits.set(key({ clientID, id }), { name, args: kept });
+				return;
+			}
+			// It has no text, but a raise queued offline before the upgrade is refused
+			// after its page is gone. Only this list can still tell its author.
+			if (name === ROLE_MUTATOR && !hasPrivateMutationId(args)) {
+				edits.set(key({ clientID, id }), { name, args: null });
 				return;
 			}
 			const known = isMutator(name);
@@ -275,7 +296,9 @@ export async function listRefusedEdits(
 					...refusalDetails(row),
 					mutator: row.mutator,
 					fields:
-						row.args === null ? null : authoredText(row.mutator, row.args),
+						row.args === null && row.mutator !== ROLE_MUTATOR
+							? null
+							: authoredText(row.mutator, row.args),
 				})),
 			},
 		};

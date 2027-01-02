@@ -104,11 +104,22 @@ the same confirmation. Without it the server returns 403, creates nothing, sends
 mail and leaves the invitation limit untouched. An invitation that is refused for
 another reason keeps the confirmation until it expires. A managed account spends it
 just before the account is created, so a later failure asks again. Member and
-Viewer invitations, revoking an invitation, changing the role of an existing member
-and notification channels need no confirmation. Closing either dialog stops a request
-that was not sent yet. One the server already accepted stays: the invitation is
-listed as pending, the account as a member. Reload tabs that were open during the
-upgrade.
+Viewer invitations, revoking an invitation and notification channels need no
+confirmation. Closing either dialog stops a request that was not sent yet. One the
+server already accepted stays: the invitation is listed as pending, the account as a
+member. Reload tabs that were open during the upgrade.
+
+Raising an existing member to Admin or Owner, including Admin to Owner, needs the same
+confirmation. It goes through `POST /api/membership/role`, which applies the rules of
+every other role change and spends the confirmation in the transaction that changes
+the role. Sync cannot carry a confirmation, so the server refuses a raise that arrives
+there, whichever client sent it, and the member keeps the earlier role. A raise that an
+older client queued while offline is refused the same way and appears under refused
+edits. Lowering a role and changing between Member and Viewer need no confirmation and
+still work offline. A raise needs a connection. The browser first waits until the server
+has answered the edits queued in that browser, so that an older role change cannot undo
+the raise, and sends nothing if that takes more than ten seconds. The Android and desktop apps cannot
+confirm it and offer to open the browser instead.
 
 Passkey enrollment checks the confirmation before issuing and before accepting
 the WebAuthn challenge. Browser cookies carry the confirmation only to the
@@ -475,8 +486,9 @@ dashboard, template or workspace, it keeps the text fields of that edit in the
 written in the transaction that records the refusal. It holds the account, the Zero
 client and mutation IDs, the name of the action, a reason code and the time.
 The server's error message is never stored, and
-neither it nor the text is written to the log by this feature. Other refused actions leave
-no row.
+neither it nor the text is written to the log by this feature. Raising a member to Admin or
+Owner without a confirmation leaves a row with the same details and no text. It names
+neither the member nor the role. Other refused actions leave no row.
 
 Row level security and the `/api/refused-edits` routes limit reading and dismissing to the
 author. Other members, including workspace owners, have no access. The text is readable to
@@ -486,6 +498,7 @@ publication. A list that a browser has loaded stays in memory only.
 Rows are removed when the author dismisses them, after 30 days by an hourly job, or with the
 account. An edit above 256 KiB, or one that would take the account past 100 kept texts or
 4 MiB, is listed without its text. Past 1,000 rows per account nothing more is recorded.
+Refused role changes are counted apart, up to 20 per account, so they never displace text.
 Data exports do not include these rows; see
 [Data export](runbooks/data-portability.md#other-export-exclusions).
 

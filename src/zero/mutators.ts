@@ -55,7 +55,13 @@ import {
 } from "../domain/private-id.ts";
 import { randomId } from "../domain/random-id.ts";
 import { initialRRule, parseRule } from "../domain/recurrence.ts";
-import { ADMIN_ROLES, ROLES, type Role, WRITE_ROLES } from "../domain/role.ts";
+import {
+	ADMIN_ROLES,
+	ROLES,
+	type Role,
+	raisesToAdmin,
+	WRITE_ROLES,
+} from "../domain/role.ts";
 import { keyBetween } from "../domain/sort-key.ts";
 import {
 	type InstantiatedList,
@@ -87,8 +93,9 @@ import {
 import { ConcurrentChangeError } from "./concurrent-change.ts";
 import { collectEvent } from "./event-sink.ts";
 import {
-	lockMembershipRoleChange,
+	changeMembershipRole,
 	removeMembershipWithActivation,
+	roleConfirmationRequired,
 } from "./membership-activation.ts";
 import { privateHabit, privateList, privateTask } from "./private-mutators.ts";
 import {
@@ -2080,19 +2087,20 @@ export const mutatorDefinitions = {
 		setRole: defineCheckedMutator(
 			z.object({ id: idArg, role: z.enum(ROLES) }),
 			async ({ tx, ctx, args }) => {
-				const callerRole =
-					tx.location === "server"
-						? await lockMembershipRoleChange(tx, ctx.id, args.id, args.role)
-						: (
-								await requireMembershipAdmin(
-									tx,
-									ctx.id,
-									args.id,
-									"cannot demote the last owner",
-								)
-							).callerRole;
+				if (tx.location === "server") {
+					await changeMembershipRole(tx, ctx.id, args);
+					return;
+				}
+				const { target, callerRole } = await requireMembershipAdmin(
+					tx,
+					ctx.id,
+					args.id,
+					"cannot demote the last owner",
+				);
 				if (args.role === "owner" && callerRole !== "owner")
 					throw new Error("access denied: only an owner may grant owner");
+				if (raisesToAdmin(target.role ?? "member", args.role))
+					throw roleConfirmationRequired();
 				await tx.mutate.membership.update({ id: args.id, role: args.role });
 			},
 		),

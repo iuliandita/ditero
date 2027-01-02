@@ -1413,6 +1413,8 @@
 	"member_remove_confirm_body": "{name} perderá el acceso a todas las listas de {workspace} y se le quitará la asignación de sus tareas. Las listas, vistas y comentarios que haya creado se conservan.",
 	"member_remove_confirm_action": "Quitar",
 	"member_last_owner_reason": "El último propietario no se puede cambiar ni quitar.",
+	"member_role_unconfirmed": "El rol de propietario o administrador necesita confirmación. Vuelve a elegir el rol en Miembros.",
+	"member_role_browser_note": "Solo puedes dar el rol de propietario o administrador en el navegador. Abre allí tu servidor y cambia el rol en Miembros. Puede que tengas que iniciar sesión.",
 	"person_you_suffix": "(tú)",
 	"copied_to_clipboard": "Copiado al portapapeles.",
 	"email_placeholder": "name@example.com",

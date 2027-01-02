@@ -129,6 +129,7 @@ POST /api/invite/finalize
 POST /api/invite/grant
 POST /api/invite/preview
 POST /api/invite/verify-email
+POST /api/membership/role
 POST /api/native/attachments/:id/thumbnail
 POST /api/native/attachments/:id/upload
 POST /api/native/attachments/abort
