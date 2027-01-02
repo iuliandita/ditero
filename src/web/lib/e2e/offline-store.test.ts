@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { encodeBytes } from "../../../domain/e2e/wire.ts";
+import { encodeBytes, encodeWrapped } from "../../../domain/e2e/wire.ts";
 import { newPrivateId } from "../../../domain/private-workspace.ts";
 import {
 	createOfflineKeyStore,
@@ -119,4 +119,52 @@ it("forgets the private keys with the device, whichever version forgot it", () =
 	entries.set(store.key, "null");
 	expect(store.readPrivate(publicKey)).toBeNull();
 	expect(entries.has(store.privateKey)).toBe(false);
+});
+
+it("lets only the current identity save private keys", () => {
+	const entries = browserStorage();
+	const store = createOfflineKeyStore("owner");
+	const [oldKey, newKey] = [3, 4].map((fill) =>
+		encodeBytes(new Uint8Array(32).fill(fill)),
+	) as [string, string];
+	const rowFor = (recipientPublicKey: string) => ({
+		...row(newPrivateId()),
+		recipientPublicKey,
+	});
+	const saved = () => store.readPrivate(newKey);
+	const identityOf = (key: string) => ({
+		...identity,
+		publicKey: key,
+		passphraseWrapped: encodeWrapped({
+			version: 1,
+			nonce: new Uint8Array(12),
+			ciphertext: new Uint8Array(48),
+		}),
+		passphraseSalt: encodeBytes(new Uint8Array(16)),
+	});
+	const [mine, next] = [rowFor(newKey), rowFor(newKey)];
+	store.write(identityOf(oldKey), null);
+	store.writePrivate(oldKey, [rowFor(oldKey)]);
+
+	// Another tab changes the identity. This one still writes for the old one,
+	// before and after the new list is there.
+	store.dropOtherPrivate(newKey);
+	store.write(identityOf(newKey), null);
+	store.writePrivate(oldKey, [rowFor(oldKey)]);
+	expect(entries.has(store.privateKey)).toBe(false);
+	store.writePrivate(newKey, [mine]);
+	store.writePrivate(oldKey, [rowFor(oldKey)]);
+	expect(saved()).toEqual([mine]);
+
+	// Without an ordinary copy the saved list itself says whose it is.
+	entries.delete(store.key);
+	store.writePrivate(oldKey, [rowFor(oldKey)]);
+	expect(saved()).toEqual([mine]);
+
+	// An entry left behind by the old identity does not block the new one.
+	entries.delete(store.privateKey);
+	store.writePrivate(oldKey, [rowFor(oldKey)]);
+	store.write(identityOf(newKey), null);
+	store.writePrivate(newKey, [next]);
+	expect(saved()).toEqual([next]);
 });

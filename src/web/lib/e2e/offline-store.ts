@@ -211,9 +211,24 @@ export function createOfflineKeyStore(userId: string) {
 				return null;
 			}
 		},
+		/** Changes whenever any tab saves or removes the private wraps. */
+		privateRevision(): string | null {
+			try {
+				return localStorage.getItem(privateKey);
+			} catch {
+				return null;
+			}
+		},
 		writePrivate(publicKey: string, keys: readonly OwnWorkspaceKey[]): boolean {
 			try {
-				if (localStorage.getItem(key) === FORGOTTEN) return true;
+				const ordinary = localStorage.getItem(key);
+				if (ordinary === FORGOTTEN) return true;
+				// A tab that missed an identity change still holds the old one. The
+				// ordinary copy is rewritten first then, so it names the current one.
+				const current =
+					(ordinary && parseSavedKeys(ordinary)?.identity.publicKey) ||
+					parseSavedPrivateKeys(localStorage.getItem(privateKey))?.publicKey;
+				if (current && current !== publicKey) return true;
 				const raw = JSON.stringify({
 					version: 1,
 					publicKey,
